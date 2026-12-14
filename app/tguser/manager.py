@@ -1,0 +1,309 @@
+"""Your own Telegram account (a "user client", Telethon) used to read groups you are a member of.
+
+SECURITY: a session string is a full login to your Telegram account. It is read from TG_USER_SESSION or stored
+ENCRYPTED in the database (/setsession). Never put it in git. Use it only for groups you belong to.
+"""
+import asyncio
+import logging
+
+from ..security import decrypt, encrypt
+from . import store
+from .history import FetchStats, HistoryError, fetch_all_group_history, normalize_message
+
+log = logging.getLogger("tguser")
+META_KEY = "tg_user_session_enc"
+
+
+class TgUserError(Exception):
+    """Safe-to-show (Hebrew) error."""
+
+
+class TgUser:
+    def __init__(self, hub, client_factory=None):
+        self.hub = hub
+        self.s = hub.s
+        self._factory = client_factory          # tests inject a fake client here
+        self._client = None
+        self._lock = asyncio.Lock()
+        self.live_chats: set[int] = set()
+
+    # ------------------------------------------------------------------ session
+    def session_string(self) -> str:
+        if self.s.tg_user_session:
+            return self.s.tg_user_session
+        raw = self.hub.db.meta_get(META_KEY, "")
+        return decrypt(self.s.secret_key, raw) if raw else ""
+
+    def configured(self) -> bool:
+        return bool(self.s.tg_api_id and self.s.tg_api_hash and self.session_string())
+
+    def set_session(self, session: str) -> None:
+        session = session.strip()
+        if len(session) < 40 or " " in session:
+            raise TgUserError("זה לא נראה כמו מחרוזת סשן. הדרך הקלה: שלח /login וחבר את החשבון ישירות מהבוט.")
+        self.hub.db.meta_set(META_KEY, encrypt(self.s.secret_key, session))
+        self._client = None
+
+    def clear_session(self) -> None:
+        self.hub.db.meta_set(META_KEY, "")
+        self._client = None
+
+    def make_client(self, session: str = ""):
+        """A Telethon client for `session` (empty = a brand-new login). Tests inject a fake through the factory."""
+        if not (self.s.tg_api_id and self.s.tg_api_hash):
+            raise TgUserError("חסרים api_id ו-api_hash. שלח /setapi או /login.")
+        if self._factory:
+            return self._factory(session)
+        try:
+            from telethon import TelegramClient
+            from telethon.sessions import StringSession
+        except ImportError:
+            raise TgUserError("הספרייה telethon לא מותקנת בשרת (pip install telethon).") from None
+        return TelegramClient(StringSession(session or None), self.s.tg_api_id, self.s.tg_api_hash)
+
+    async def client(self):
+        async with self._lock:
+            if self._client is not None:
+                return self._client
+            if not (self.s.tg_api_id and self.s.tg_api_hash):
+                raise TgUserError("חסרים TG_API_ID ו-TG_API_HASH (מ-my.telegram.org).")
+            session = self.session_string()
+            if not session:
+                raise TgUserError("אין חיבור לחשבון הטלגרם. שלח /login וחבר אותו מהבוט.")
+            c = self.make_client(session)
+            await c.connect()
+            if not await c.is_user_authorized():
+                raise TgUserError("הסשן כבר לא מחובר. שלח /login כדי להתחבר מחדש.")
+            self._client = c
+            return c
+
+    async def status(self) -> dict:
+        try:
+            me = await (await self.client()).get_me()
+        except TgUserError as e:
+            return {"connected": False, "error": str(e)}
+        except Exception as e:  # noqa: BLE001
+            return {"connected": False, "error": f"{type(e).__name__}: {e}"}
+        name = " ".join(x for x in (getattr(me, "first_name", ""), getattr(me, "last_name", "")) if x)
+        return {"connected": True, "name": name, "username": getattr(me, "username", "") or "", "id": me.id}
+
+    # ------------------------------------------------------------------ groups
+    async def list_groups(self, limit: int = 60) -> list[dict]:
+        c = await self.client()
+        out = []
+        async for d in c.iter_dialogs(limit=300):
+            if getattr(d, "is_group", False) or getattr(d, "is_channel", False):
+                out.append({"id": d.id, "title": d.name or "", "channel": bool(getattr(d, "is_channel", False)
+                                                                              and not getattr(d, "is_group", False))})
+                if len(out) >= limit:
+                    break
+        return out
+
+    async def resolve(self, ref):
+        """ref: numeric id, @username, t.me link, or a title seen in the dialog list. Returns (entity, chat_id, title)."""
+        c = await self.client()
+        ref = str(ref).strip()
+        target = int(ref) if ref.lstrip("-").isdigit() else ref
+        try:
+            ent = await c.get_entity(target)
+        except Exception as e:  # noqa: BLE001
+            raise TgUserError(f"לא מצאתי את הקבוצה '{ref}': {type(e).__name__}") from e
+        chat_id = ent.id
+        try:
+            from telethon import utils
+            chat_id = utils.get_peer_id(ent)
+        except ImportError:
+            if not self._factory and ref.lstrip("-").isdigit():
+                chat_id = int(ref)
+            elif self._factory:
+                chat_id = getattr(ent, "chat_id", ent.id)
+        title = getattr(ent, "title", None) or getattr(ent, "first_name", "") or ref
+        return ent, chat_id, title
+
+    # ------------------------------------------------------------------ the sync
+    async def sync_group(self, ref, progress=None, should_stop=None, pause: float = 0.5,
+                         sleep=asyncio.sleep) -> tuple[FetchStats, dict]:
+        """Fetch the whole history (or only what is new since the last run). Safe to run again and again."""
+        c = await self.client()
+        ent, chat_id, title = await self.resolve(ref)
+        db = self.hub.db
+        store.upsert_group(db, chat_id, title, getattr(ent, "username", "") or "")
+        start = store.last_id(db, chat_id)
+
+        async def sink(batch):
+            return store.insert_batch(db, chat_id, batch)
+
+        stats, _ = await fetch_all_group_history(
+            c, ent, sink=sink, chat_id=chat_id, start_after_id=start, batch_pause=pause,
+            progress=progress, should_stop=should_stop, sleep=sleep)
+        if not stats.stopped:
+            store.mark_complete(db, chat_id)
+        self.live_chats.add(chat_id)
+        await self.enable_live()
+        return stats, store.group(db, chat_id)
+
+    # ------------------------------------------------------------------ movie catalog helpers
+    async def peer(self, chat_id: int):
+        """Input entity for a chat id. A string session keeps no entity cache, so after a restart the dialog list is
+        read once to learn the access hashes."""
+        c = await self.client()
+        try:
+            return await c.get_input_entity(chat_id)
+        except (ValueError, TypeError, KeyError):
+            if not getattr(self, "_dialogs_loaded", False):
+                self._dialogs_loaded = True
+                async for _ in c.iter_dialogs(limit=None):
+                    pass
+            try:
+                return await c.get_input_entity(chat_id)
+            except (ValueError, TypeError, KeyError):
+                raise TgUserError("החשבון שלך כבר לא רואה את הקבוצה (יצאת ממנה או שהיא נמחקה).") from None
+
+    async def scan_media(self, chat_id: int, progress=None, sleep=asyncio.sleep) -> int:
+        """Read only the videos and files of a group (fast: Telegram filters on its side) and store their details.
+        Remembers where it stopped, so the next run reads only new files. Returns how many rows changed."""
+        c = await self.client()
+        ent = await self.peer(chat_id)
+        try:
+            from telethon.tl.types import InputMessagesFilterDocument, InputMessagesFilterVideo
+            filters = [("video", InputMessagesFilterVideo()), ("doc", InputMessagesFilterDocument())]
+        except ImportError:                       # tests: a fake client without filters
+            filters = [("all", None)]
+        db = self.hub.db
+        changed = 0
+        for tag, flt in filters:
+            mark = f"media_scan:{chat_id}:{tag}"
+            start = int(db.meta_get(mark, "0") or 0)
+            top, batch, seen = start, [], 0
+            while True:
+                try:
+                    async for m in c.iter_messages(ent, filter=flt, min_id=start, wait_time=1):
+                        msg = normalize_message(m, chat_id)
+                        batch.append(msg)
+                        top = max(top, msg.id)
+                        seen += 1
+                        if len(batch) >= 200:
+                            changed += store.upsert_media(db, chat_id, batch)
+                            batch.clear()
+                            if progress:
+                                progress(seen)
+                    break
+                except asyncio.CancelledError:
+                    raise
+                except Exception as e:  # noqa: BLE001
+                    from .history import flood_seconds, is_transient
+                    wait = flood_seconds(e)
+                    if wait is None and not is_transient(e):
+                        raise HistoryError(f"סריקת הקבצים נכשלה: {type(e).__name__}") from e
+                    changed += store.upsert_media(db, chat_id, batch)
+                    batch.clear()
+                    await sleep((wait or 10) + 1)    # then read again from the newest: repeats are harmless upserts
+            changed += store.upsert_media(db, chat_id, batch)
+            db.meta_set(mark, str(top))
+        return changed
+
+    async def _bot_peer(self):
+        if getattr(self, "_bot_ent", None) is None:
+            me = await self.hub.tg.call("getMe")
+            self._bot_ent = await (await self.client()).get_input_entity("@" + me["username"])
+        return self._bot_ent
+
+    async def bridge(self, chat_id: int, msg_id: int, tag: str) -> int:
+        """Re-send a group file to the bot from your own account, by reference (nothing is downloaded or uploaded,
+        any size works). The bot recognizes `tag` in the caption and keeps the file in its library from then on.
+        Returns the id of the message on YOUR side (to hide it afterwards)."""
+        c = await self.client()
+        ent = await self.peer(chat_id)
+        msg = await c.get_messages(ent, ids=msg_id)
+        if not msg or not getattr(msg, "media", None):
+            raise TgUserError("ההודעה עם הקובץ כבר לא קיימת בקבוצה.")
+        caption = (tag + "\n" + (getattr(msg, "message", "") or ""))[:1000]
+        try:
+            sent = await c.send_file(await self._bot_peer(), msg.media, caption=caption)
+        except Exception as e:  # noqa: BLE001
+            name = type(e).__name__
+            if "Forward" in name or "Protected" in name or "noforwards" in str(e).lower():
+                raise TgUserError("הקבוצה חוסמת העברה ושמירה של התוכן שלה (תוכן מוגן), ולכן אי אפשר לשלוח ממנה את הקובץ.") from e
+            raise TgUserError(f"לא הצלחתי להעביר את הקובץ מהקבוצה ({name}).") from e
+        return getattr(sent, "id", 0)
+
+    async def hide_own(self, msg_id: int) -> None:
+        """Delete the bridged copy on your side only (the bot keeps its copy, so it can still send the file)."""
+        try:
+            await (await self.client()).delete_messages(await self._bot_peer(), [msg_id], revoke=False)
+        except Exception as e:  # noqa: BLE001
+            log.info("hide bridged message failed: %s", e)
+
+    async def thumb(self, chat_id: int, msg_id: int) -> bytes | None:
+        """The small preview picture Telegram keeps for a video (used as a poster when TMDB has none)."""
+        c = await self.client()
+        msg = await c.get_messages(await self.peer(chat_id), ids=msg_id)
+        if not msg or not getattr(msg, "media", None):
+            return None
+        data = await c.download_media(msg, file=bytes, thumb=-1)
+        return data or None
+
+    # ------------------------------------------------------------------ live: keep it current while running
+    async def enable_live(self) -> None:
+        """New messages in synced groups are stored as they arrive (so history stays current)."""
+        if self._factory or not self.live_chats:
+            return
+        try:
+            from telethon import events
+        except ImportError:
+            return
+        c = await self.client()
+        if getattr(self, "_live_handler", None):
+            c.remove_event_handler(self._live_handler)
+
+        async def on_new(event):
+            try:
+                chat_id = event.chat_id
+                if chat_id in self.live_chats and event.message:
+                    msg = normalize_message(event.message, chat_id)
+                    store.insert_batch(self.hub.db, chat_id, [msg])
+            except Exception:  # noqa: BLE001 - never let a bad message kill the listener
+                log.exception("live store failed")
+
+        self._live_handler = on_new
+        c.add_event_handler(on_new, events.NewMessage(chats=list(self.live_chats)))
+
+    async def resume_live(self) -> None:
+        """After a restart: keep every already-synced group current again."""
+        if not self.configured():
+            return
+        ids = {g["chat_id"] for g in store.groups(self.hub.db)}
+        if ids:
+            self.live_chats |= ids
+            try:
+                await self.enable_live()
+            except Exception as e:  # noqa: BLE001
+                log.warning("resume_live failed: %s", e)
+
+    async def autosync(self, admin_id: int) -> None:
+        """On startup: scan every group listed in TG_SYNC_GROUPS (and keep already-synced groups live)."""
+        if not self.s.tg_sync_groups:
+            return
+        if not self.configured():
+            await self.hub.tg.send_message(admin_id, "ℹ️ הוגדרו קבוצות לסנכרון (TG_SYNC_GROUPS) אבל חסר סשן או "
+                                                      "TG_API_ID/TG_API_HASH. ראה TGUSER_HE.md.")
+            return
+        for ref in self.s.tg_sync_groups:
+            try:
+                self.hub.jobs.start_sync(admin_id, ref)
+            except Exception as e:  # noqa: BLE001
+                await self.hub.tg.send_message(admin_id, f"⚠️ לא התחלתי סנכרון של {ref}: {e}")
+
+
+def summary_he(stats: FetchStats, g: dict) -> str:
+    def d(x):
+        return x[:10] if x else "?"
+    lines = [f"✅ סנכרון הסתיים: {g['title'] or g['chat_id']}",
+             f"📥 הודעות חדשות: {stats.stored:,} (סה״כ במאגר: {g['total']:,})",
+             f"📅 מ-{d(stats.first_date)} עד {d(stats.last_date)}" if stats.fetched else "📅 לא היו הודעות חדשות"]
+    if stats.flood_waits:
+        lines.append(f"⏳ טלגרם האטה אותנו {stats.flood_waits} פעמים (סה״כ {stats.flood_seconds} שניות המתנה), והסריקה המשיכה לבד")
+    if stats.retries:
+        lines.append(f"🔁 {stats.retries} ניסיונות חוזרים אחרי שגיאות רשת")
+    lines.append(f"⏱ {stats.seconds:.0f} שניות")
+    return "\n".join(lines)

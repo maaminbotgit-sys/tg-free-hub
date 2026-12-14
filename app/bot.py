@@ -1,0 +1,1024 @@
+import logging
+import os
+import re
+import tempfile
+import time
+
+from . import conversations
+from . import files as filelib
+from .admin_ui import AdminUI
+from .apk import ApkError
+from .apk.tg_ui import ApkUI
+from .phone.agent import PhoneError, render_audit
+from .phone.tg_ui import PhoneTgUI
+from .ai.smart import MODE_HE, MODES, TIERS
+from .ai.presets import PRESETS, key_problem
+from .ai.router import AllProvidersFailed, explain
+from .hub import Hub, RateLimited
+from .jobs import JobError
+from .media.common import MediaError
+from .movies import MovieError
+from .telegram import TGError
+from .tguser.history import HistoryError
+from .version import APP_VERSION
+from .tguser import store as tgstore
+from .remote import Remote
+from .tguser.manager import TgUserError
+from .coderepo_ui import CodeRepoUI
+from .update_ui import UpdateUI
+from .updater import UpdateError
+
+log = logging.getLogger("bot")
+
+BTN_SEARCH, BTN_AI, BTN_VIDEO, BTN_DL = "🔎 חיפוש קבצים", "🤖 שאל את ה-AI", "🎬 יצירת סרטון", "⬇️ הורדה מקישור"
+BTN_JOBS, BTN_HIST, BTN_MENU, BTN_ADMIN, BTN_HELP = "📋 המשימות שלי", "💬 ההיסטוריה שלי", "📂 תפריט", "⚙️ ניהול", "❓ עזרה"
+BTN_PHONE, BTN_STOP = "📱 שליטה בטלפון", "🛑 עצירת חירום"
+BTN_MOVIES, BTN_MODEL, BTN_APK = "🎬 הסרטים", "🧠 בחירת מודל", "📱 בניית APK"
+LABELS = {BTN_SEARCH: "search", BTN_AI: "ai", BTN_VIDEO: "video", BTN_DL: "download", BTN_JOBS: "jobs",
+          BTN_HIST: "history", BTN_MENU: "menu", BTN_ADMIN: "admin", BTN_HELP: "help",
+          BTN_PHONE: "phone", BTN_STOP: "stop", BTN_MOVIES: "movies", BTN_MODEL: "model", BTN_APK: "apk"}
+USER_ERRORS = (JobError, MediaError, TgUserError, PhoneError, MovieError, HistoryError, ApkError, UpdateError)
+TIER_ICON = {"fast": "⚡", "balanced": "⚖️", "strong": "🧠"}
+TIER_WORDS = {"fast": "fast", "מהיר": "fast", "balanced": "balanced", "מאוזן": "balanced", "strong": "strong", "חזק": "strong"}
+SECRET_COMMANDS = ("/addkey", "/addlitellm", "/setsession", "/setapi", "/settmdb", "/github", "/coderepo")   # their messages contain secrets: deleted right away
+
+HELP = (
+    "👋 ברוך הבא!\n\n"
+    "• כתוב לי כל שאלה ואענה (עוזר AI)\n"
+    "• /movies - כל הסרטים והסדרות (או /movies שם לחיפוש)\n"
+    "• /model - בחירת המודל שעונה לך (Gemini, Claude, GPT...)\n"
+    "• /search מילות חיפוש - חיפוש קבצים וסרטונים\n"
+    "• /video נושא - יצירת סרטון קצר עם AI (אפשר -l en לשפה, -n 6 למספר סצנות)\n"
+    "• /dl קישור - הורדת קובץ או סרטון מקישור (מנהלים) | /dl קישור audio לשמע בלבד\n"
+    "• /clip קישור התחלה סוף - חיתוך קטע, למשל /clip URL 1:30 2:10 (מנהלים)\n"
+    "• /jobs - המשימות שלי | /cancel מספר - ביטול משימה\n"
+    "• /reset - ניקוי ההקשר של השיחה\n"
+    "• או פתח את האפליקציה בכפתור למטה"
+)
+APK_HELP = (
+    "\n\n📱 מפעל APK (אפליקציות אנדרואיד בחשבון ה-GitHub שלך):\n"
+    "/github טוקן - חיבור GitHub (ההודעה נמחקת) | /github off - ניתוק\n"
+    "/apk - מסך ראשי | /apk new - אפליקציה חדשה (מאתר, zip או תיאור) | /apk list - האפליקציות שלי\n"
+    "שדרג את שם-האפליקציה: מה לשנות - שדרוג לפי תיאור, ישר מהצ'אט"
+)
+ADMIN_HELP = (
+    "\n\n🔧 פקודות מנהל:\n"
+    "/providers - רשימת ספקים ומפתחות\n"
+    "/addkey ספק מפתח [שם] - הוספת מפתח (ספק = gemini, groq, openrouter... או שם ספק קיים)\n"
+    "/addprovider שם סוג כתובת מודל - ספק חדש (סוג: openai / gemini / anthropic)\n"
+    "/setmodel ספק מודל - החלפת מודל ברירת המחדל של ספק\n"
+    "/automodel on|off - מעבר אוטומטי לגרסאות חדשות של המודלים | /refreshmodels - בדיקה עכשיו\n"
+    "/testai [ספק] - בדיקת חיבור\n"
+    "\n🎬 סרטים:\n"
+    "/catalog - עדכון הקטלוג (קריאת קבצים מהקבוצות, פוסטרים וז'אנרים) | /catalog full - בנייה מחדש\n"
+    "/settmdb מפתח - פוסטרים, תקצירים וז'אנרים בעברית מ-TMDB (חינם)\n"
+    "/backup - שליחת גיבוי למסד\n"
+    "\n🛠 ניהול מתוך הצ'אט (בלי גישה לשרת):\n"
+    "/login - חיבור חשבון הטלגרם שלך (טלפון + קוד בלוח מספרים) | /logout - ניתוק\n"
+    "/setapi api_id api_hash - הגדרת מפתחות טלגרם\n"
+    "/settings - הגדרות עם כפתורים | /set שם ערך - שינוי הגדרה\n"
+    "/users | /allow מזהה | /disallow מזהה - מי מורשה להשתמש בבוט\n"
+    "/autosync add|remove קבוצה - קבוצות שנסרקות בכל הפעלה\n"
+    "/logs [שורות] - לוג אחרון | /diag - קובץ אבחון (בלי סודות)\n"
+    "/restart - הפעלה מחדש | /update - עדכון גרסה (שולחים לבוט את קובץ ה-zip)\n"
+    "/coderepo - הקוד של הבוט נשמר ב-GitHub אחרי כל עדכון (/coderepo טוקן לחיבור)\n"
+    "\n🧬 שדרוג עצמי:\n"
+    "/upgrade מה להוסיף - ה-AI כותב תוסף, בודק אותו ושואל אותך מה לעשות\n"
+    "/addcode שם + קוד (או קובץ .py עם הכיתוב /addcode שם) - בדיקת קוד שלך\n"
+    "/versions - הגרסאות | /rollback [0.3] - חזרה לגרסה | /version - מה פעיל\n"
+    "/check - חיפוש באגים בכל הקוד | /menu - תפריט כפתורים\n"
+    "כדי לשחזר: שלח את קובץ הגיבוי עם הכיתוב /restore\n"
+    "קבצים שתשלח לכאן או לערוץ שהבוט מנהל נוספים אוטומטית לאינדקס."
+)
+
+
+def _kb_results(found: list[dict]) -> dict:
+    rows = []
+    for f in found[:10]:
+        icon = {"video": "🎬", "audio": "🎵"}.get(f["kind"], "📄")
+        rows.append([{"text": f"{icon} {f['name'][:45]} · {f['size_h']}", "callback_data": f"send:{f['id']}"}])
+    return {"inline_keyboard": rows}
+
+
+def _kb_movies(found: list[dict]) -> dict:
+    rows = []
+    for f in found[:10]:
+        icon = "📺" if f["type"] == "series" else "🎬"
+        extra = " · ".join(x for x in (str(f["year"]) if f["year"] else "", f["quality"]) if x)
+        rows.append([{"text": f"{icon} {f['title'][:40]}" + (f" · {extra}" if extra else ""), "callback_data": f"mv:{f['id']}"}])
+    return {"inline_keyboard": rows}
+
+
+class Bot:
+    def __init__(self, hub: Hub):
+        self.hub = hub
+        self.tg = hub.tg
+        self.s = hub.s
+        self.admin = AdminUI(hub, self)
+        self.phone_ui = PhoneTgUI(hub, self)
+        self.apk_ui = ApkUI(hub, self)
+        self.update_ui = UpdateUI(hub, self)
+        self.coderepo_ui = CodeRepoUI(hub, self)
+        self.pending: dict[int, str] = {}      # what the next plain message means (search / video / download)
+        self.remote = Remote(hub, self)
+
+    async def handle(self, update: dict) -> None:
+        try:
+            if "callback_query" in update:
+                await self.on_callback(update["callback_query"])
+            elif "channel_post" in update:
+                filelib.index_message(self.hub.db, update["channel_post"])
+            elif "message" in update:
+                await self.on_message(update["message"])
+        except TGError as e:
+            log.warning("telegram error: %s", e)
+        except USER_ERRORS as e:            # a refusal the user should read (limits, missing setup), never a "bug"
+            chat = (update.get("message") or (update.get("callback_query") or {}).get("message") or {}).get("chat", {}).get("id")
+            if chat:
+                try:
+                    await self.tg.send_message(chat, f"❌ {e}")
+                except TGError:
+                    pass
+        except Exception as e:  # noqa: BLE001
+            log.exception("handler crashed")
+            await self.hub.monitor.report(e, "טיפול בהודעה/כפתור")
+
+    # ------------------------------------------------------------------
+    async def on_callback(self, cb: dict) -> None:
+        uid = cb["from"]["id"]
+        data = cb.get("data", "")
+        chat = (cb.get("message") or {}).get("chat", {}).get("id", uid)
+        if data.startswith("lg:") and self.hub.is_admin(uid):
+            toast = await self.remote.on_login_callback(uid, chat, data)
+            await self.tg.call("answerCallbackQuery", callback_query_id=cb["id"], text=(toast or "")[:180])
+            return
+        if data.startswith("ph:") and self.hub.is_admin(uid):
+            toast = await self.phone_ui.on_callback(uid, chat, data)
+            await self.tg.call("answerCallbackQuery", callback_query_id=cb["id"], text=(toast or "")[:180])
+            return
+        if data.startswith("phm:") and self.hub.is_admin(uid):
+            toast = await self.phone_ui.on_manual_callback(uid, chat, data)
+            await self.tg.call("answerCallbackQuery", callback_query_id=cb["id"], text=(toast or "")[:180])
+            return
+        if data.startswith("ad:") and self.hub.is_admin(uid):
+            toast = await self.admin.on_callback(uid, chat, data)
+            await self.tg.call("answerCallbackQuery", callback_query_id=cb["id"], text=(toast or "")[:180])
+            return
+        if data.startswith("ak:") and self.hub.is_allowed(uid) and self.hub.apk.can_use(uid):
+            toast = await self.apk_ui.on_callback(uid, chat, data)
+            await self.tg.call("answerCallbackQuery", callback_query_id=cb["id"], text=(toast or "")[:180])
+            return
+        if data.startswith("cr:") and self.hub.is_admin(uid):
+            toast = await self.coderepo_ui.on_callback(uid, chat, data)
+            await self.tg.call("answerCallbackQuery", callback_query_id=cb["id"], text=(toast or "")[:180])
+            return
+        if data.startswith("up:") and self.hub.is_admin(uid):
+            toast = await self.update_ui.on_callback(uid, chat, data)
+            await self.tg.call("answerCallbackQuery", callback_query_id=cb["id"], text=(toast or "")[:180])
+            return
+        if data.startswith("h:") and self.hub.is_allowed(uid):
+            await self.history_callback(uid, chat, data[2:])
+            await self.tg.call("answerCallbackQuery", callback_query_id=cb["id"])
+            return
+        if data.startswith("sd:") and self.hub.is_admin(uid):
+            toast = await self.hub.selfdev.on_callback(uid, chat, data)
+            await self.tg.call("answerCallbackQuery", callback_query_id=cb["id"], text=(toast or "")[:180])
+            return
+        if data.startswith("x:") and self.hub.is_allowed(uid):
+            _, plugin, payload = (data.split(":", 2) + [""])[:3]
+            await self.hub.plugins.dispatch_callback(plugin, uid, chat, payload)
+            await self.tg.call("answerCallbackQuery", callback_query_id=cb["id"])
+            return
+        if data.startswith("m:") and self.hub.is_allowed(uid):
+            await self.menu_action(uid, chat, data[2:])
+            await self.tg.call("answerCallbackQuery", callback_query_id=cb["id"])
+            return
+        if data.startswith("mdl:") and self.hub.is_allowed(uid):
+            toast = await self.model_pick(uid, chat, data[4:], (cb.get("message") or {}).get("message_id"))
+            await self.tg.call("answerCallbackQuery", callback_query_id=cb["id"], text=(toast or "")[:180])
+            return
+        if data.startswith(("mv:", "mvs:", "mvss:", "mvl:")) and self.hub.is_allowed(uid):
+            await self.movie_callback(uid, chat, data, cb["id"])
+            return
+        if data.startswith("send:") and self.hub.is_allowed(uid):
+            try:
+                name = await filelib.send_file(self.tg, self.hub.db, int(data[5:]), uid, self.s.send_mode)
+                await self.tg.call("answerCallbackQuery", callback_query_id=cb["id"], text=f"נשלח: {name[:100]}")
+            except (LookupError, TGError):
+                await self.tg.call("answerCallbackQuery", callback_query_id=cb["id"],
+                                   text="לא הצלחתי לשלוח. ייתכן שהקובץ הוסר.", show_alert=True)
+        else:
+            await self.tg.call("answerCallbackQuery", callback_query_id=cb["id"])
+
+    async def on_message(self, m: dict) -> None:
+        if m["chat"]["type"] != "private":
+            return
+        uid = m["from"]["id"]
+        chat = m["chat"]["id"]
+        text = (m.get("text") or "").strip()
+        caption = (m.get("caption") or "").strip()
+
+        if not self.hub.is_allowed(uid):
+            await self.tg.send_message(chat, "⛔ אין לך הרשאה להשתמש בבוט הזה. שלחתי למנהל בקשה לאישור.")
+            await self.remote.access_request(m)
+            return
+
+        if self.hub.is_admin(uid) and m.get("contact"):          # "send my number" button of /login
+            return await self.remote.handle_contact(uid, chat, m["contact"])
+        if self.hub.is_admin(uid) and text and self.pending.get(uid, "").startswith("login_") \
+                and not text.startswith("/"):                   # api id/hash, phone, code or 2FA password: never left in the chat
+            return await self.remote.handle_text(uid, chat, self.pending[uid], text, m["message_id"])
+
+        # a group file your own account re-sent for the movie catalog: handled silently
+        if self.hub.is_admin(uid) and filelib.extract_media(m) and "⟦gm:" in caption:
+            await self.hub.movies.on_bridge(m)
+            return
+
+        # APK factory wizard: the zip, the icon picture or a typed answer it is waiting for
+        if self.apk_ui.flows.get(uid):
+            if (m.get("document") or m.get("photo")) and self.apk_ui.wants_media(uid):
+                return await self.apk_ui.on_media(uid, chat, m)
+            if text and not text.startswith("/") and text not in LABELS and self.apk_ui.wants_text(uid):
+                return await self.apk_ui.on_text(uid, chat, text)
+
+        # a new version of the bot itself (tg-free-hub (x.y.z).zip, or any zip with the caption /update)
+        if self.hub.is_admin(uid) and self.update_ui.is_update_file(m):
+            return await self.update_ui.received(uid, chat, m)
+
+        # admin uploads: restore or index
+        if self.hub.is_admin(uid) and filelib.extract_media(m):
+            if caption.startswith("/restore"):
+                return await self.restore(chat, m)
+            media = filelib.extract_media(m)
+            if caption.startswith("/addcode") or (media["name"].endswith(".py") and caption.startswith("/addcode")):
+                if media["size"] > 60_000:
+                    return await self._send(chat, "❌ הקובץ גדול מדי (עד 60KB).")
+                code = (await self.tg.download(media["file_id"])).decode("utf-8", "replace")
+                parts = caption.split()
+                name = parts[1] if len(parts) > 1 else os.path.splitext(media["name"])[0]
+                return await self.hub.selfdev.cmd_addcode(uid, chat, name, code)
+            added = filelib.index_message(self.hub.db, m)
+            await self.tg.send_message(chat, f"✅ נוסף לאינדקס: {added['name']} ({filelib.human_size(added['size'])})"
+                                       if added else "ℹ️ הקובץ כבר קיים באינדקס.")
+            return
+
+        if text in LABELS:
+            self.pending.pop(uid, None)
+            self.apk_ui.cancel(uid)
+            return await self.label_action(uid, chat, LABELS[text])
+        if text.startswith("/"):
+            self.pending.pop(uid, None)
+            if text.lower().split()[0].split("@")[0] not in ("/apk", "/github"):
+                self.apk_ui.cancel(uid)
+            await self.command(uid, chat, text)
+            if text.lower().split()[0].split("@")[0] in SECRET_COMMANDS:  # never leave secrets sitting in the chat
+                try:
+                    await self.tg.call("deleteMessage", chat_id=chat, message_id=m["message_id"])
+                except TGError:
+                    pass
+            return
+        if text and uid in self.pending:
+            return await self.pending_action(uid, chat, self.pending.pop(uid), text)
+        if text and await self.apk_ui.maybe_upgrade_by_name(uid, chat, text):   # "שדרג את X: ..."
+            return
+        if text:
+            return await self.ai(uid, chat, text)
+
+    # ------------------------------------------------------------------
+    def main_keyboard(self, admin: bool, apk: bool | None = None) -> dict:
+        rows = [[{"text": BTN_MOVIES}, {"text": BTN_SEARCH}], [{"text": BTN_AI}, {"text": BTN_MODEL}],
+                [{"text": BTN_VIDEO}, {"text": BTN_DL}], [{"text": BTN_JOBS}, {"text": BTN_HIST}]]
+        if admin if apk is None else apk:
+            rows.append([{"text": BTN_APK}])
+        rows.append([{"text": BTN_ADMIN}, {"text": BTN_HELP}] if admin else [{"text": BTN_MENU}, {"text": BTN_HELP}])
+        if admin and self.s.phone_enabled:
+            rows.append([{"text": BTN_PHONE}, {"text": BTN_STOP}])
+        return {"keyboard": rows, "resize_keyboard": True, "is_persistent": True,
+                "input_field_placeholder": "כתוב שאלה או לחץ על כפתור…"}
+
+    async def label_action(self, uid: int, chat: int, action: str) -> None:
+        admin = self.hub.is_admin(uid)
+        if action == "search":
+            self.pending[uid] = "search"
+            return await self._send(chat, "🔎 מה לחפש? כתוב שם או חלק מהשם של הקובץ או הסרטון.")
+        if action == "ai":
+            return await self._send(chat, "🤖 כתוב את השאלה שלך ואענה. (כל הודעה רגילה נשלחת לעוזר.)")
+        if action == "video":
+            self.pending[uid] = "video"
+            return await self._send(chat, "🎬 על מה יהיה הסרטון? כתוב נושא, למשל: 5 עובדות על החלל")
+        if action == "download":
+            if self.s.download_admin_only and not admin:
+                return await self._send(chat, "⬇️ הורדה מקישורים זמינה למנהלים בלבד.")
+            self.pending[uid] = "download"
+            return await self._send(chat, "⬇️ שלח את הקישור לקובץ או לסרטון.")
+        if action == "jobs":
+            return await self.job_command(uid, chat, "/jobs", "")
+        if action == "history":
+            return await self.history_screen(uid, chat)
+        if action == "movies":
+            return await self.movies_home(uid, chat)
+        if action == "model":
+            return await self.model_menu(uid, chat)
+        if action == "apk":
+            return await self.apk_ui.home(uid, chat)
+        if action == "admin":
+            return await (self.admin.home(chat) if admin else self._send(chat, "⚙️ מסך הניהול למנהלים בלבד."))
+        if action == "menu":
+            return await self.menu(uid, chat)
+        if action in ("phone", "stop"):
+            if not admin:
+                return await self._send(chat, "📱 שליטה בטלפון למנהלים בלבד.")
+            if action == "stop":
+                await self.hub.phone.stop("עצירת חירום מהמקלדת")
+                return await self._send(chat, "🛑 עצרתי. לסוכן אין שליטה במכשיר.")
+            return await self.phone_ui.menu(chat)
+        return await self.command(uid, chat, "/help")
+
+    async def pending_action(self, uid: int, chat: int, kind: str, text: str) -> None:
+        if kind == "search":
+            return await self.command(uid, chat, "/search " + text)
+        if kind == "movies":
+            return await self.movies_search(uid, chat, text)
+        if kind == "phone_goal":
+            return await self.phone_start(chat, text)
+        if kind == "phone_guide":
+            try:
+                await self.hub.phone.guide(text)
+                return await self._send(chat, "✅ קיבלתי את ההנחיה.")
+            except PhoneError as e:
+                return await self._send(chat, f"❌ {e}")
+        jobs = self.hub.jobs
+        try:
+            job = jobs.start_video(uid, text, "he", 6) if kind == "video" else jobs.start_download(uid, text.split()[0])
+        except (JobError, MediaError) as e:
+            return await self._send(chat, f"❌ {e}")
+        await self._send(chat, f"✅ משימה #{job.id} התקבלה. אעדכן כשתסתיים.",
+                         reply_markup={"inline_keyboard": [[{"text": "📋 המשימות שלי", "callback_data": "m:jobs"}]]})
+
+    async def history_screen(self, uid: int, chat: int, n: int = 10) -> None:
+        rows = conversations.messages(self.hub.db, uid, n)
+        total = conversations.count(self.hub.db, uid)
+        await self._send(chat, f"💬 ההיסטוריה שלך ({total:,} הודעות שמורות). האחרונות:\n\n" + conversations.render(rows),
+                         reply_markup={"inline_keyboard": [[{"text": "📤 ייצוא לקובץ", "callback_data": "h:export"},
+                                                            {"text": "🗑 מחיקת ההיסטוריה שלי", "callback_data": "h:forget"}]]})
+
+    async def history_callback(self, uid: int, chat: int, action: str) -> None:
+        if action == "export":
+            await self.tg.send_document_bytes(chat, "my_chat_history.json", conversations.export_json(self.hub.db, uid),
+                                              "ההיסטוריה שלך")
+        elif action == "forget":
+            await self._send(chat, "⚠️ למחוק את כל ההיסטוריה שלך מול הבוט? אי אפשר לבטל.",
+                             reply_markup={"inline_keyboard": [[{"text": "✅ כן, מחק הכול", "callback_data": "h:forgetyes"},
+                                                                {"text": "❌ ביטול", "callback_data": "h:cancel"}]]})
+        elif action == "forgetyes":
+            n = conversations.forget(self.hub.db, uid)
+            await self._send(chat, f"🗑 נמחקו {n} הודעות.")
+        else:
+            await self._send(chat, "בוטל.")
+    async def command(self, uid: int, chat: int, text: str) -> None:
+        parts = text.split(None, 1)
+        cmd = parts[0].split("@")[0].lower()
+        rest = parts[1].strip() if len(parts) > 1 else ""
+        admin = self.hub.is_admin(uid)
+
+        if cmd == "/menu":
+            return await self.menu(uid, chat)
+        if cmd == "/history":
+            return await self.history_screen(uid, chat, int(rest) if rest.isdigit() else 10)
+        if cmd == "/forgetme":
+            return await self.history_callback(uid, chat, "forget")
+        if cmd in ("/start", "/help"):
+            kb = None
+            if self.s.public_url:
+                kb = {"inline_keyboard": [[{"text": "🎬 הסרטים", "web_app": {"url": self.s.public_url + "/movies.html"}},
+                                           {"text": "📂 האפליקציה", "web_app": {"url": self.s.public_url}}]]}
+                if self.hub.apk.can_use(uid):
+                    kb["inline_keyboard"].append([{"text": "📱 מפעל ה-APK", "web_app": {"url": self.s.public_url + "/apk.html"}}])
+            plug = [f"• /{c} - {v[2]}" for c, v in self.hub.plugins.registry.commands.items() if v[2]]
+            extra = ("\n\n🧩 מהתוספים:\n" + "\n".join(plug)) if plug else ""
+            apk = self.hub.apk.can_use(uid)
+            await self._send(chat, HELP + (ADMIN_HELP if admin else "") + (APK_HELP if apk else "") + extra,
+                             reply_markup=kb)
+            if cmd == "/start":
+                await self._send(chat, "👇 הכפתורים הקבועים פעילים למטה. אין צורך להקליד פקודות.",
+                                 reply_markup=self.main_keyboard(admin, apk))
+            return
+        if cmd == "/reset":
+            self.hub.reset_history(uid)
+            return await self._send(chat, "🧹 ההקשר נוקה.")
+        if cmd == "/search":
+            found = filelib.search(self.hub.db, rest, 10)
+            if not found:
+                return await self._send(chat, "לא נמצאו קבצים. נסה מילות חיפוש אחרות.")
+            return await self._send(chat, f"נמצאו {len(found)} תוצאות. לחץ כדי לקבל את הקובץ:",
+                                    reply_markup=_kb_results(found))
+        if cmd == "/ai":
+            return await self.ai(uid, chat, rest) if rest else await self._send(chat, "כתוב: /ai השאלה שלך")
+        if cmd in ("/movies", "/films", "/movie"):
+            return await (self.movies_search(uid, chat, rest) if rest else self.movies_home(uid, chat))
+        if cmd == "/model":
+            return await self.model_menu(uid, chat)
+        if cmd == "/apk":
+            return await self.apk_ui.command(uid, chat, rest)
+        if cmd == "/github":
+            return await self.apk_ui.github_command(uid, chat, rest)
+
+        if cmd in ("/dl", "/clip", "/video", "/jobs", "/cancel"):
+            return await self.job_command(uid, chat, cmd, rest)
+
+        if await self.hub.plugins.dispatch_command(cmd[1:], uid, chat, rest):
+            return
+
+        if not admin:
+            return await self._send(chat, "פקודה לא מוכרת. /help")
+
+        if await self.admin_command(uid, chat, cmd, rest):
+            return
+
+        sd = self.hub.selfdev
+        if cmd == "/upgrade":
+            return await sd.cmd_upgrade(uid, chat, rest)
+        if cmd == "/addcode":
+            name, _, code = rest.partition("\n")
+            first = name.split(None, 1)
+            if len(first) == 2 and not code:          # "/addcode name code on the same line"
+                name, code = first
+            code = re.sub(r"^```(?:python|py)?\s*\n|```\s*$", "", code.strip(), flags=re.M)
+            return await sd.cmd_addcode(uid, chat, name.strip(), code)
+        if cmd == "/versions":
+            return await sd.cmd_versions(chat)
+        if cmd == "/rollback":
+            await sd.rollback(chat, rest)
+            return
+        if cmd == "/version":
+            return await sd.cmd_version(chat)
+        if cmd == "/check":
+            return await sd.cmd_check(chat, quick=rest.strip().lower() == "quick")
+
+        if await self.remote_command(uid, chat, cmd, rest):
+            return
+        if cmd == "/providers":
+            return await self._send(chat, self.render_providers())
+        if cmd == "/addkey":
+            return await self.addkey(chat, m_id=None, rest=rest)
+        if cmd == "/addprovider":
+            parts = rest.split()
+            if len(parts) < 4:
+                return await self._send(chat, "שימוש: /addprovider שם סוג כתובת מודל\nלדוגמה:\n"
+                                        "/addprovider mylocal openai http://host:11434/v1 llama3")
+            try:
+                self.hub.router.add_provider(parts[0], parts[1], parts[2], parts[3])
+                return await self._send(chat, f"✅ הספק {parts[0]} נוצר. עכשיו: /addkey {parts[0]} המפתח")
+            except ValueError as e:
+                return await self._send(chat, f"❌ {e}")
+        if cmd == "/setmodel":
+            parts = rest.split()
+            row = self.hub.db.one("SELECT id FROM providers WHERE name=?", (parts[0],)) if len(parts) == 2 else None
+            if not row:
+                return await self._send(chat, "שימוש: /setmodel שם-ספק מודל")
+            self.hub.router.update_provider(row["id"], model=parts[1])
+            return await self._send(chat, "✅ המודל עודכן.")
+        if cmd == "/automodel":
+            if rest.lower() in ("on", "off", "כן", "לא"):
+                self.hub.router.set_auto_upgrade(rest.lower() in ("on", "כן"))
+            on = self.hub.router.auto_upgrade_on()
+            return await self._send(chat, ("✅ פעיל: כשיוצאת גרסה חדשה של מודל (למשל Gemini 3.8 → 3.9) הבוט עובר אליה לבד "
+                                           "ומודיע לך, עם כפתור להחזרה." if on else
+                                           "⏸ כבוי: הבוט לא עובר לגרסאות חדשות לבד. מודל שהוצא משימוש עדיין מוחלף אוטומטית.")
+                                    + "\nלשינוי: /automodel on או /automodel off")
+        if cmd == "/refreshmodels":
+            await self._send(chat, "🔄 בודק מה כל ספק מציע עכשיו…")
+            ch = await self.hub.router.refresh_models()
+            return await self._send(chat, "✅ הכול מעודכן, לא היה צורך בשינוי." if not ch else
+                                    "✅ עודכנו: " + ", ".join(f"{c['provider']}: {c['new']}" for c in ch))
+        if cmd == "/settmdb":
+            if not rest:
+                return await self._send(chat, "שימוש: /settmdb המפתח\nמפתח חינמי: themoviedb.org ← הרשמה ← Settings ← API "
+                                              "(מתאים גם 'API Key' וגם 'API Read Access Token'). ההודעה עם המפתח נמחקת.")
+            try:
+                self.hub.movies.set_tmdb_key(rest.split()[0])
+                ok = await self.hub.movies.tmdb().check()
+            except MovieError as e:
+                return await self._send(chat, f"❌ {e}")
+            except Exception as e:  # noqa: BLE001 - shown to the admin as-is
+                return await self._send(chat, f"⚠️ המפתח נשמר, אבל הבדיקה מול TMDB נכשלה: {str(e)[:150]}")
+            job = self.hub.jobs.start_catalog(uid, scan=False)
+            return await self._send(chat, ("✅ מפתח TMDB נשמר (מוצפן) ונבדק. " if ok else "✅ נשמר. ") +
+                                    f"מוסיף עכשיו פוסטרים, תקצירים וז'אנרים לכל הסרטים (משימה #{job.id}).")
+        if cmd == "/catalog":
+            arg = rest.strip().lower()
+            job = self.hub.jobs.start_catalog(uid, full=arg == "full", scan=arg != "quick")
+            return await self._send(chat, f"🎬 מעדכן את קטלוג הסרטים (משימה #{job.id}): קורא את פרטי הקבצים מהקבוצות, "
+                                          "מסדר לפי סרטים, סדרות וז'אנרים ומוסיף פוסטרים. אעדכן בסיום. /jobs לסטטוס.")
+        if cmd == "/testai":
+            return await self.testai(chat, rest)
+        if cmd == "/update":
+            return await self.update_ui.screen(chat)
+        if cmd == "/coderepo":
+            return await self.coderepo_ui.command(uid, chat, rest)
+        if cmd == "/backup":
+            return await self.backup(chat)
+        return await self._send(chat, "פקודה לא מוכרת. /help")
+
+    async def admin_command(self, uid: int, chat: int, cmd: str, rest: str) -> bool:
+        """Routing, usage, LiteLLM, Telegram-account and group-history commands. Returns True when handled."""
+        router, db = self.hub.router, self.hub.db
+        parts = rest.split()
+        if cmd == "/admin":
+            await self.admin.home(chat)
+        elif cmd == "/routing":
+            if parts and parts[0] in MODES:
+                router.set_mode(parts[0])
+                await self._send(chat, f"✅ מצב ניתוב: {MODE_HE[parts[0]]}")
+            else:
+                await self.admin.a_routing(uid, chat, "")
+        elif cmd == "/phone":
+            if rest:
+                await self.phone_start(chat, rest)
+            else:
+                await self.phone_ui.menu(chat)
+        elif cmd == "/stop":
+            await self.hub.phone.stop("עצירת חירום (/stop)")
+            await self._send(chat, "🛑 עצרתי. לסוכן אין שליטה במכשיר.")
+        elif cmd == "/phonelog":
+            await self._send(chat, render_audit(self.hub.phone.audit(limit=int(parts[0]) if parts and parts[0].isdigit() else 40)))
+        elif cmd == "/phonemode":
+            if parts and parts[0] in ("all", "critical"):
+                self.s.phone_mode = parts[0]
+                await self._send(chat, f"✅ מצב אישור: {'כל פעולה' if parts[0] == 'all' else 'פעולות קריטיות'} (חל על הסשן הבא)")
+            else:
+                await self._send(chat, "שימוש: /phonemode all|critical")
+        elif cmd == "/doctor":
+            from .doctor import run_doctor
+            await self._send(chat, await run_doctor(self.s, self.tg, online=True))
+        elif cmd == "/usage":
+            await self.admin.a_usage(uid, chat, "")
+        elif cmd == "/setvision":
+            row = db.one("SELECT id FROM providers WHERE name=?", (parts[0],)) if parts else None
+            if not row or len(parts) < 2 or parts[1].lower() not in ("on", "off", "כן", "לא"):
+                await self._send(chat, "שימוש: /setvision ספק on|off\n(מסמן אם המודל של הספק מקבל תמונות. נדרש לשליטה בטלפון)")
+            else:
+                router.update_provider(row["id"], vision=1 if parts[1].lower() in ("on", "כן") else 0)
+                await self._send(chat, "✅ עודכן.")
+        elif cmd in ("/setprice", "/setlimit", "/settier"):
+            row = db.one("SELECT id FROM providers WHERE name=?", (parts[0],)) if parts else None
+            try:
+                if not row:
+                    raise ValueError("שימוש: " + {"/setprice": "/setprice ספק מחיר_קלט מחיר_פלט (דולר למיליון טוקנים)",
+                                                  "/setlimit": "/setlimit ספק טוקנים_ליום (0 = ללא הגבלה)",
+                                                  "/settier": "/settier ספק fast|balanced|strong (או מהיר|מאוזן|חזק)"}[cmd])
+                if cmd == "/setprice":
+                    router.update_provider(row["id"], price_in=float(parts[1]), price_out=float(parts[2]))
+                elif cmd == "/setlimit":
+                    router.update_provider(row["id"], daily_limit=int(parts[1]))
+                else:
+                    router.update_provider(row["id"], tier=TIER_WORDS.get(parts[1].lower(), parts[1].lower()))
+                await self._send(chat, "✅ עודכן.")
+            except (ValueError, IndexError) as e:
+                await self._send(chat, f"❌ {e}")
+        elif cmd == "/addlitellm":
+            await self.addlitellm(chat, parts)
+        elif cmd == "/tguser":
+            st = await self.hub.tguser.status() if self.hub.tguser.configured() else {
+                "connected": False, "error": "עדיין לא הוגדר סשן. ראה TGUSER_HE.md"}
+            await self._send(chat, (f"🔗 מחובר לחשבון: {st['name']} @{st['username']}" if st["connected"]
+                                    else f"❌ לא מחובר: {st['error']}"),
+                             reply_markup={"inline_keyboard": [[{"text": "👥 קבוצות טלגרם", "callback_data": "ad:groups"}]]})
+        elif cmd == "/setsession":
+            try:
+                self.hub.tguser.set_session(rest)
+                st = await self.hub.tguser.status()
+                await self._send(chat, f"✅ הסשן נשמר (מוצפן). " + (f"מחובר כ-{st['name']}." if st["connected"] else f"אבל: {st['error']}"))
+            except TgUserError as e:
+                await self._send(chat, f"❌ {e}")
+        elif cmd == "/groups":
+            await self.admin.a_groups(uid, chat, "")
+        elif cmd == "/syncgroup":
+            if not parts:
+                await self._send(chat, "שימוש: /syncgroup מזהה | @שם_משתמש | קישור\nאו לחץ על 👥 קבוצות טלגרם במסך הניהול.")
+            else:
+                try:
+                    job = self.hub.jobs.start_sync(uid, rest)
+                    await self._send(chat, f"✅ התחלתי סריקה מלאה (משימה #{job.id}). אעדכן בסיום. /jobs לסטטוס.")
+                except JobError as e:
+                    await self._send(chat, f"❌ {e}")
+        elif cmd == "/groupstats":
+            if parts and parts[0].lstrip("-").isdigit():
+                await self.admin.a_gstats(uid, chat, parts[0])
+            else:
+                await self.admin.a_groups(uid, chat, "")
+        elif cmd == "/groupsearch":
+            res = tgstore.search_all(db, rest, 10) if rest else []
+            await self._send(chat, "\n".join(f"[{r['title'] or r['chat_id']}] {r['date'][:10]} {r['sender_name'] or r['sender_id']}: "
+                                              f"{r['text'][:160]}" for r in res) or "לא נמצאו הודעות. (/groupsearch מילים)")
+        elif cmd == "/groupexport":
+            if not parts or not parts[0].lstrip("-").isdigit():
+                await self._send(chat, "שימוש: /groupexport מזהה_קבוצה [csv|json]")
+            else:
+                name, data = tgstore.export(db, int(parts[0]), parts[1] if len(parts) > 1 else "json")
+                await self.tg.send_document_bytes(chat, name, data, "ייצוא היסטוריית הקבוצה")
+        elif cmd == "/forgetgroup":
+            n = tgstore.forget(db, int(parts[0])) if parts and parts[0].lstrip("-").isdigit() else None
+            await self._send(chat, f"🗑 נמחקו {n:,} הודעות." if n is not None else "שימוש: /forgetgroup מזהה_קבוצה")
+        else:
+            return False
+        return True
+
+    async def remote_command(self, uid: int, chat: int, cmd: str, rest: str) -> bool:
+        """Server-side chores, done from the chat. Returns True when handled."""
+        r = self.remote
+        parts = rest.split()
+        if cmd == "/login":
+            await r.login_start(uid, chat)
+        elif cmd == "/logout":
+            await r.on_login_callback(uid, chat, "lg:out")
+        elif cmd == "/setapi":
+            try:
+                if len(parts) != 2:
+                    raise TgUserError("שימוש: /setapi api_id api_hash (מ-my.telegram.org)")
+                r.set_api(parts[0], parts[1])
+                await self._send(chat, "✅ נשמר (מוצפן). עכשיו: /login")
+            except TgUserError as e:
+                await self._send(chat, f"❌ {e}")
+        elif cmd == "/settings":
+            text, kb = r.settings_screen()
+            await self._send(chat, text, reply_markup=kb)
+        elif cmd == "/set":
+            try:
+                if len(parts) < 2:
+                    raise ValueError("שימוש: /set שם ערך   (רשימה: /settings)")
+                val = r.apply_setting(parts[0], rest.split(None, 1)[1])
+                await self._send(chat, f"✅ {parts[0]} = {val}")
+            except ValueError as e:
+                await self._send(chat, f"❌ {e}")
+        elif cmd == "/users":
+            await self._send(chat, r.users_text())
+        elif cmd in ("/allow", "/disallow"):
+            if not parts or not parts[0].lstrip("-").isdigit():
+                await self._send(chat, f"שימוש: {cmd} מזהה_משתמש (מספר). מזהה אפשר לקבל מבקשת הגישה, או מהבוט @userinfobot.")
+            elif cmd == "/allow":
+                r.allow(int(parts[0]))
+                await self._send(chat, "✅ נוסף לרשימת המורשים.")
+            else:
+                await self._send(chat, r.disallow(int(parts[0])))
+        elif cmd == "/autosync":
+            await self._send(chat, r.autosync(parts[0].lower() if parts else "", " ".join(parts[1:])))
+        elif cmd == "/logs":
+            await self._send(chat, r.logs_text(int(parts[0]) if parts and parts[0].isdigit() else 40) or "—")
+        elif cmd == "/diag":
+            await r.send_diag(chat)
+        elif cmd == "/restart":
+            await self._send(chat, "⚠️ להפעיל מחדש את הבוט? זה לוקח כמה שניות.",
+                             reply_markup={"inline_keyboard": [[{"text": "✅ כן, הפעל מחדש", "callback_data": "ad:restartyes"},
+                                                                {"text": "❌ ביטול", "callback_data": "ad:home"}]]})
+        else:
+            return False
+        return True
+
+    async def phone_start(self, chat: int, goal: str) -> None:
+        try:
+            sid = await self.hub.phone.start(goal, chat)
+        except PhoneError as e:
+            return await self._send(chat, f"❌ {e}")
+        await self._send(chat, f"📱 התחלתי משימה #{sid}: {goal}\nאשלח לך צילום מסך והסבר לפני כל פעולה, ושום דבר לא יבוצע בלי אישור.\n"
+                               "לעצירת חירום בכל רגע: הכפתור 🛑 או /stop")
+
+    async def addlitellm(self, chat: int, parts: list[str]) -> None:
+        """/addlitellm <url> <key> [model]  - connect a LiteLLM gateway (or any OpenAI-compatible proxy)."""
+        if len(parts) < 2:
+            return await self._send(chat, "שימוש: /addlitellm כתובת מפתח [מודל]\nלדוגמה:\n"
+                                          "/addlitellm https://my-litellm.up.railway.app sk-xxxx gpt-4o-mini")
+        url, key = parts[0].rstrip("/"), parts[1]
+        model = parts[2] if len(parts) > 2 else ""
+        if not url.startswith(("http://", "https://")):
+            return await self._send(chat, "❌ הכתובת חייבת להתחיל ב-https://")
+        if not url.endswith("/v1"):
+            url += "/v1"
+        router, db = self.hub.router, self.hub.db
+        try:
+            row = db.one("SELECT id FROM providers WHERE name='litellm'")
+            if row:
+                pid = row["id"]
+                router.update_provider(pid, base_url=url, **({"model": model} if model else {}))
+            else:
+                pid = router.add_provider("litellm", "openai", url, model or "auto", 5)
+            router.add_key(pid, key, "litellm")
+        except ValueError as e:
+            return await self._send(chat, f"❌ {e}")
+        if model:
+            return await self._send(chat, f"✅ השער חובר (מודל: {model}). בדיקה: /testai litellm")
+        try:
+            models = [m for m in await router.list_models(pid)
+                      if not re.search(r"embed|whisper|tts|dall|image|moderation|rerank|audio|transcri", m, re.I)]
+        except Exception as e:  # noqa: BLE001
+            return await self._send(chat, f"⚠️ השער נשמר, אבל לא הצלחתי לקבל את רשימת המודלים ({e}).\n"
+                                          "קבע מודל עם /setmodel litellm שם_המודל")
+        if not models:
+            return await self._send(chat, "⚠️ השער לא החזיר מודלים. הוסף מודל בממשק של LiteLLM, ואז /setmodel litellm שם")
+        router.update_provider(pid, model=models[0], vision=1 if re.search(
+            r"gpt-4o|gpt-[5-9]|gemini|claude|vision|-vl|llava|pixtral", models[0], re.I) else 0)
+        await self._send(chat, f"✅ השער חובר. בחרתי את המודל {models[0]}.\nמודלים זמינים: " + ", ".join(models[:15]) +
+                               "\nלהחלפה: /setmodel litellm שם_מודל")
+
+    async def job_command(self, uid: int, chat: int, cmd: str, rest: str) -> None:
+        jobs = self.hub.jobs
+        try:
+            if cmd == "/jobs":
+                rows = jobs.list(uid)
+                if not rows:
+                    return await self._send(chat, "אין משימות.")
+                icon = {"queued": "🕒", "running": "⏳", "done": "✅", "failed": "❌", "cancelled": "🛑"}
+                return await self._send(chat, "\n".join(
+                    f"{icon[r['status']]} #{r['id']} {r['kind']} · {r['label'][:40]} · {r['detail']}" for r in rows))
+            if cmd == "/cancel":
+                ok = rest.strip().isdigit() and jobs.cancel(uid, int(rest))
+                return await self._send(chat, "🛑 מבטל…" if ok else "לא נמצאה משימה פעילה עם המספר הזה.")
+            if cmd == "/dl":
+                parts = rest.split()
+                if not parts:
+                    return await self._send(chat, "שימוש: /dl קישור [audio]")
+                job = jobs.start_download(uid, parts[0], audio="audio" in [x.lower() for x in parts[1:]])
+            elif cmd == "/clip":
+                parts = rest.split()
+                if len(parts) != 3:
+                    return await self._send(chat, "שימוש: /clip קישור התחלה סוף\nלדוגמה: /clip https://... 1:30 2:10")
+                job = jobs.start_clip(uid, *parts)
+            else:  # /video
+                lang = (re.search(r"-l\s+(\w+)", rest) or [None, "he"])[1]
+                n = int((re.search(r"-n\s+(\d+)", rest) or [None, 6])[1])
+                topic = re.sub(r"-[ln]\s+\w+", "", rest).strip()
+                if not topic:
+                    return await self._send(chat, "שימוש: /video הנושא שלך\nלדוגמה: /video 5 עובדות על החלל -n 5")
+                job = jobs.start_video(uid, topic, lang, n)
+        except (JobError, MediaError) as e:
+            return await self._send(chat, f"❌ {e}")
+        await self._send(chat, f"✅ משימה #{job.id} התקבלה. אעדכן כשתסתיים. (/jobs לסטטוס)")
+
+    # ------------------------------------------------------------------ model picker
+    async def model_menu(self, uid: int, chat: int, edit_id: int | None = None) -> None:
+        r = self.hub.router
+        admin = self.hub.is_admin(uid)
+        cat = r.catalog(admin=admin, paid_for_all=self.s.paid_models_for_all)
+        pref = self.hub.model_pref(uid)
+        if not cat:
+            return await self._send(chat, "🧠 עדיין אין מודלים זמינים." + (" הוסף מפתח: /addkey gemini המפתח" if admin else ""))
+        cur = next((c for c in cat if pref and (c["provider_id"], c["model"]) == pref), None)
+        now = f"{cur['label']} ({cur['provider_title']})" if cur else "✨ אוטומטי: הבוט בוחר לכל שאלה את המודל המתאים"
+        lines = ["🧠 בחירת מודל", "", f"עכשיו: {now}", "",
+                 "⚡ מהיר · ⚖️ מאוזן · 🧠 חזק · 💰 בתשלום (מחיר לכל מיליון טוקנים: קלט/פלט)"]
+        if not admin and not self.s.paid_models_for_all:
+            lines.append("מודלים בתשלום זמינים רק למנהל.")
+        rows = [[{"text": ("✅ " if not cur else "") + "✨ אוטומטי (מומלץ)", "callback_data": "mdl:auto"}]]
+        for i, c in enumerate(cat):
+            mark = "✅ " if cur and (c["provider_id"], c["model"]) == (cur["provider_id"], cur["model"]) else ""
+            price = f" · 💰${c['price'][0]:g}/${c['price'][1]:g}" if c["paid"] else (" · חינם" if c["free"] else "")
+            data = f"mdl:{c['provider_id']}:{c['model']}"
+            if len(data.encode()) > 64:
+                data = f"mdl:{c['provider_id']}:#{i}"
+            rows.append([{"text": f"{mark}{TIER_ICON.get(c['tier'], '')} {c['label']}{price}"[:64], "callback_data": data}])
+        text = "\n".join(lines)
+        if edit_id:
+            try:
+                await self.tg.call("editMessageText", chat_id=chat, message_id=edit_id, text=text,
+                                   reply_markup={"inline_keyboard": rows})
+                return
+            except TGError:
+                pass
+        await self._send(chat, text, reply_markup={"inline_keyboard": rows})
+
+    async def model_pick(self, uid: int, chat: int, arg: str, msg_id: int | None) -> str:
+        r = self.hub.router
+        if arg == "auto":
+            r.set_pref(uid, None)
+            await self.model_menu(uid, chat, msg_id)
+            return "אוטומטי"
+        pid, _, model = arg.partition(":")
+        cat = r.catalog(admin=self.hub.is_admin(uid), paid_for_all=self.s.paid_models_for_all)
+        if model.startswith("#") and model[1:].isdigit() and int(model[1:]) < len(cat):
+            model = cat[int(model[1:])]["model"]
+        ok = next((c for c in cat if str(c["provider_id"]) == pid and c["model"] == model), None)
+        if not ok:
+            return "המודל לא זמין לך"
+        r.set_pref(uid, ok["provider_id"], ok["model"])
+        await self.model_menu(uid, chat, msg_id)
+        return f"נבחר: {ok['label']}"
+
+    # ------------------------------------------------------------------ movies
+    def _movies_kb_head(self, admin: bool) -> list:
+        rows = []
+        if self.s.public_url:
+            rows.append([{"text": "🎬 פתח את אפליקציית הסרטים", "web_app": {"url": self.s.public_url + "/movies.html"}}])
+        rows.append([{"text": "🔎 חיפוש סרט או סדרה", "callback_data": "mvl:search"},
+                     {"text": "🆕 נוספו לאחרונה", "callback_data": "mvl:recent"}])
+        if admin:
+            rows.append([{"text": "🛠 עדכון הקטלוג", "callback_data": "ad:cat"}])
+        return rows
+
+    async def movies_home(self, uid: int, chat: int) -> None:
+        mv = self.hub.movies
+        st = mv.stats()
+        admin = self.hub.is_admin(uid)
+        if not st["titles"]:
+            text = "🎬 הקטלוג עדיין ריק."
+            if admin:
+                text += ("\n\nהקטלוג נבנה מהקבוצות שסרקת ומהקבצים ששלחת לבוט. לחץ על 🛠 עדכון הקטלוג "
+                         "(או /catalog), ואם יש לך מפתח TMDB: /settmdb המפתח לפוסטרים וז'אנרים.")
+            return await self._send(chat, text, reply_markup={"inline_keyboard": self._movies_kb_head(admin)})
+        g = mv.genre_counts()[:6]
+        text = (f"🎬 הסרטים שלי\n\n{st['movies']:,} סרטים · {st['series']:,} סדרות · {st['groups']} מקורות"
+                + ("\nז'אנרים מובילים: " + ", ".join(f"{x['name']} ({x['count']:,})" for x in g) if g else "")
+                + "\n\nכתוב /movies ושם הסרט לחיפוש מהיר.")
+        await self._send(chat, text, reply_markup={"inline_keyboard": self._movies_kb_head(admin)})
+
+    async def movies_search(self, uid: int, chat: int, q: str) -> None:
+        found = self.hub.movies.search(q, 10)
+        if not found:
+            return await self._send(chat, f"🔎 לא מצאתי סרט או סדרה בשם \"{q}\". נסה מילה אחרת, באנגלית או בעברית.")
+        await self._send(chat, f"🔎 {len(found)} תוצאות עבור \"{q}\". בחר:", reply_markup=_kb_movies(found))
+
+    async def movie_callback(self, uid: int, chat: int, data: str, cb_id: str) -> None:
+        mv = self.hub.movies
+        kind, _, arg = data.partition(":")
+        if kind == "mvs":                                         # send a file
+            await self.tg.call("answerCallbackQuery", callback_query_id=cb_id, text="📥 שולח את הקובץ…")
+            try:
+                await self.tg.call("sendChatAction", chat_id=chat, action="upload_video")
+            except TGError:
+                pass
+            try:
+                await mv.send(int(arg), uid)
+            except MovieError as e:
+                await self._send(chat, f"❌ {e}")
+            return
+        await self.tg.call("answerCallbackQuery", callback_query_id=cb_id)
+        if kind == "mvl":
+            if arg == "search":
+                self.pending[uid] = "movies"
+                return await self._send(chat, "🔎 איזה סרט או סדרה לחפש? כתוב שם (בעברית או באנגלית).")
+            items = mv.browse(sort="new", limit=10)["items"]
+            return await self._send(chat, "🆕 נוספו לאחרונה:", reply_markup=_kb_movies(items))
+        if kind == "mvss":                                        # episodes of one season
+            mid, _, season = arg.partition(":")
+            it = mv.item(int(mid))
+            if not it:
+                return
+            eps = [x for x in it["sources"] if str(x["season"]) == season][:40]
+            rows = [[{"text": f"📥 {x['label']}" + (f" · {x['quality']}" if x["quality"] else "") +
+                      (f" · {x['size']}" if x["size"] else ""), "callback_data": f"mvs:{x['id']}"}] for x in eps]
+            return await self._send(chat, f"📺 {it['title']} · עונה {season}", reply_markup={"inline_keyboard": rows})
+        it = mv.item(int(arg))
+        if not it:
+            return await self._send(chat, "הכותר לא נמצא.")
+        head = f"{'📺' if it['type'] == 'series' else '🎬'} {it['title']}" + (f" ({it['year']})" if it["year"] else "")
+        meta = " · ".join(x for x in ((f"⭐ {it['rating']:.1f}" if it["rating"] else ""), ", ".join(it["genres"][:3])) if x)
+        body = (it["overview"] or "")[:700]
+        text = "\n".join(x for x in (head, it["title_en"] if it["title_en"] and it["title_en"] != it["title"] else "", meta,
+                                      "", body) if x is not None).strip()
+        if it["type"] == "series" and len(it["sources"]) > 8 and it["seasons"]:
+            rows = [[{"text": f"📂 עונה {n} ({sum(1 for x in it['sources'] if x['season'] == n)} פרקים)",
+                      "callback_data": f"mvss:{it['id']}:{n}"}] for n in it["seasons"][:20]]
+        else:
+            rows = [[{"text": f"📥 {x['label']}" + (f" · {x['quality']}" if x["quality"] else "") +
+                      (f" · {x['size']}" if x["size"] else ""), "callback_data": f"mvs:{x['id']}"}] for x in it["sources"][:10]]
+        kb = {"inline_keyboard": rows}
+        if it["poster"]:
+            try:
+                await self.tg.call("sendPhoto", chat_id=chat, photo=it["poster"].replace("/w342/", "/w500/"),
+                                   caption=text[:1020], reply_markup=kb)
+                return
+            except TGError:
+                pass
+        await self._send(chat, text or it["title"], reply_markup=kb)
+
+    async def menu(self, uid: int, chat: int) -> None:
+        rows = [[{"text": "🎬 הסרטים", "callback_data": "m:movies"}, {"text": "🧠 בחירת מודל", "callback_data": "m:model"}],
+                [{"text": "🔎 חיפוש קבצים", "callback_data": "m:search"}, {"text": "🎬 סרטון עם AI", "callback_data": "m:video"}],
+                [{"text": "📋 המשימות שלי", "callback_data": "m:jobs"}, {"text": "❓ עזרה", "callback_data": "m:help"}]]
+        if self.s.public_url:
+            rows.append([{"text": "📂 פתח את האפליקציה", "web_app": {"url": self.s.public_url}}])
+        rows += self.hub.plugins.menu_rows(self.hub.is_admin(uid))
+        await self._send(chat, f"📋 תפריט (גרסה {APP_VERSION} · תוספים {self.hub.selfdev.active_label()})",
+                         reply_markup={"inline_keyboard": rows})
+
+    async def menu_action(self, uid: int, chat: int, action: str) -> None:
+        if action == "search":
+            return await self._send(chat, "כתוב: /search מילות חיפוש")
+        if action == "video":
+            return await self._send(chat, "כתוב: /video הנושא שלך")
+        if action == "jobs":
+            return await self.job_command(uid, chat, "/jobs", "")
+        if action == "movies":
+            return await self.movies_home(uid, chat)
+        if action == "model":
+            return await self.model_menu(uid, chat)
+        return await self.command(uid, chat, "/help")
+
+    async def _send(self, chat: int, text: str, **kw):
+        await self.tg.send_message(chat, text, **kw)
+
+    # ------------------------------------------------------------------
+    async def ai(self, uid: int, chat: int, text: str) -> None:
+        try:
+            await self.tg.call("sendChatAction", chat_id=chat, action="typing")
+        except TGError:
+            pass
+        try:
+            out = await self.hub.chat(uid, text)
+        except RateLimited:
+            return await self._send(chat, "⏳ יותר מדי הודעות בדקה האחרונה. נסה שוב עוד רגע.")
+        except AllProvidersFailed as e:
+            msg = "😕 כל מנועי ה-AI לא זמינים כרגע."
+            if self.hub.is_admin(uid):
+                seen, why = set(), []
+                for a in e.attempts:
+                    if a.get("provider") not in seen:
+                        seen.add(a.get("provider"))
+                        why.append(f"• {a.get('provider')}: {explain(a)}")
+                msg += "\n" + "\n".join(why[:5]) + "\n\nבדיקה מלאה: /testai · מודלים: /providers"
+            return await self._send(chat, msg)
+        rows = _kb_results(out["files"])["inline_keyboard"] if out["files"] else []
+        rows = _kb_movies(out.get("movies") or [])["inline_keyboard"] + rows
+        reply = out["reply"]
+        if out.get("fallback"):
+            reply += f"\n\n(המודל שבחרת לא ענה, ענה {out['model']} במקומו)"
+        await self._send(chat, reply, **({"reply_markup": {"inline_keyboard": rows[:12]}} if rows else {}))
+
+    def render_providers(self) -> str:
+        provs = self.hub.router.list_providers()
+        if not provs:
+            return "אין ספקים עדיין. הוסף עם:\n/addkey gemini המפתח-שלך\n\nספקים מוכנים: " + ", ".join(
+                k for k in PRESETS if k != "custom")
+        lines = []
+        for p in provs:
+            lines.append(f"{'🟢' if p['enabled'] else '⚪'} {p['name']} · {p['type']} · {p['model']} (עדיפות {p['priority']})")
+            for k in p["keys"]:
+                state = "✅" if k["enabled"] and not k["cooldown"] else ("⏸" if k["cooldown"] else "⚪")
+                extra = f" · מנוחה {k['cooldown']}ש׳" if k["cooldown"] else ""
+                lines.append(f"   {state} {k['hint']} {k['label']}{extra} · שימושים {k['uses']}")
+        return "\n".join(lines)
+
+    async def addkey(self, chat: int, m_id, rest: str) -> None:
+        parts = rest.split()
+        if len(parts) < 2:
+            return await self._send(chat, "שימוש: /addkey ספק מפתח [שם]\nלדוגמה: /addkey groq gsk_xxx")
+        name, key, label = parts[0].lower(), parts[1], " ".join(parts[2:])
+        router = self.hub.router
+        try:
+            row = self.hub.db.one("SELECT id FROM providers WHERE name=?", (name,))
+            if row:
+                router.add_key(row["id"], key, label)
+            elif name in PRESETS and name != "custom":
+                router.add_from_preset(name, key, label)
+            else:
+                return await self._send(chat, "ספק לא מוכר. ספקים מוכנים: " + ", ".join(
+                    k for k in PRESETS if k != "custom") + "\nאו צור ספק חדש עם /addprovider")
+        except ValueError as e:
+            return await self._send(chat, f"❌ {e}")
+        warn = key_problem(name, key) if name in PRESETS else ""
+        await self._send(chat, f"✅ המפתח נוסף ל-{name} (ההודעה עם המפתח נמחקת מהצ'אט)." + (f"\n⚠️ {warn}" if warn else "")
+                         + f"\nבדיקה: /testai {name}")
+
+    async def testai(self, chat: int, name: str) -> None:
+        provs = self.hub.router.list_providers()
+        if name:
+            provs = [p for p in provs if p["name"] == name]
+        if not provs:
+            return await self._send(chat, "לא נמצאו ספקים לבדיקה.")
+        lines = []
+        for p in provs:
+            r = await self.hub.router.test_provider(p["id"])
+            lines.append(f"{'✅' if r['ok'] else '❌'} {p['name']}: " +
+                         (f"{r['model']} · {r['ms']}ms" + (f"\n   🔁 {r['note']}" if r.get("note") else "") if r["ok"] else r["error"]))
+        await self._send(chat, "\n".join(lines))
+
+    async def backup(self, chat: int) -> None:
+        await self.send_backup(chat)
+
+    async def send_backup(self, chat: int) -> None:
+        with tempfile.TemporaryDirectory() as d:
+            path = os.path.join(d, "hub-backup.db")
+            self.hub.db.snapshot(path)
+            with open(path, "rb") as f:
+                data = f.read()
+        name = time.strftime("hub-backup-%Y%m%d-%H%M.db")
+        await self.tg.send_document_bytes(
+            chat, name, data, "גיבוי. מפתחות ה-API מוצפנים ב-SECRET_KEY שלך. לשחזור: שלח אותי חזרה עם הכיתוב /restore")
+        self.hub.db.dirty = False
+        self.hub.db.meta_set("last_backup", str(time.time()))
+
+    async def restore(self, chat: int, m: dict) -> None:
+        media = filelib.extract_media(m)
+        if not media or media["size"] > 15 * 1024 * 1024:
+            return await self._send(chat, "❌ קובץ גיבוי לא תקין או גדול מדי.")
+        data = await self.tg.download(media["file_id"])
+        with tempfile.TemporaryDirectory() as d:
+            path = os.path.join(d, "restore.db")
+            with open(path, "wb") as f:
+                f.write(data)
+            try:
+                stats = self.hub.db.restore_from(path)
+            except Exception as e:
+                return await self._send(chat, f"❌ השחזור נכשל: {e}")
+        await self.hub.selfdev.boot()
+        await self._send(chat, f"✅ שוחזר: {stats['providers']} ספקים, {stats['keys']} מפתחות, {stats['files']} קבצים. "
+                               f"גרסה פעילה: {self.hub.selfdev.active_label()}")

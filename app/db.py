@@ -1,0 +1,392 @@
+import sqlite3
+import threading
+import time
+from pathlib import Path
+
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS providers(
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  name TEXT UNIQUE NOT NULL,
+  type TEXT NOT NULL,                       -- openai | gemini | anthropic
+  base_url TEXT NOT NULL DEFAULT '',
+  model TEXT NOT NULL,
+  priority INTEGER NOT NULL DEFAULT 100,    -- נמוך = קודם
+  enabled INTEGER NOT NULL DEFAULT 1,
+  tier TEXT NOT NULL DEFAULT 'balanced',    -- fast | balanced | strong
+  price_in REAL NOT NULL DEFAULT 0,         -- USD למיליון טוקנים (0 = חינם)
+  price_out REAL NOT NULL DEFAULT 0,
+  daily_limit INTEGER NOT NULL DEFAULT 0,   -- טוקנים ליום (0 = בלי הגבלה)
+  lat_ms REAL NOT NULL DEFAULT 0,           -- ממוצע מתגלגל של זמן תגובה
+  fail_streak INTEGER NOT NULL DEFAULT 0,
+  breaker_until REAL NOT NULL DEFAULT 0,
+  vision INTEGER NOT NULL DEFAULT 0         -- 1 = המודל מקבל תמונות (נדרש לשליטה בטלפון)
+);
+CREATE TABLE IF NOT EXISTS usage_daily(
+  day TEXT NOT NULL,
+  provider_id INTEGER NOT NULL,
+  calls INTEGER NOT NULL DEFAULT 0,
+  tokens_in INTEGER NOT NULL DEFAULT 0,
+  tokens_out INTEGER NOT NULL DEFAULT 0,
+  cost REAL NOT NULL DEFAULT 0,
+  PRIMARY KEY(day, provider_id)
+);
+CREATE TABLE IF NOT EXISTS api_keys(
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  provider_id INTEGER NOT NULL REFERENCES providers(id) ON DELETE CASCADE,
+  label TEXT NOT NULL DEFAULT '',
+  key_enc TEXT NOT NULL,
+  hint TEXT NOT NULL DEFAULT '',
+  enabled INTEGER NOT NULL DEFAULT 1,
+  cooldown_until REAL NOT NULL DEFAULT 0,
+  uses INTEGER NOT NULL DEFAULT 0,
+  fails INTEGER NOT NULL DEFAULT 0,
+  last_used REAL NOT NULL DEFAULT 0,
+  last_error TEXT NOT NULL DEFAULT ''
+);
+CREATE TABLE IF NOT EXISTS files(
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  file_unique_id TEXT UNIQUE,
+  file_id TEXT NOT NULL,
+  name TEXT NOT NULL,
+  caption TEXT NOT NULL DEFAULT '',
+  size INTEGER NOT NULL DEFAULT 0,
+  mime TEXT NOT NULL DEFAULT '',
+  kind TEXT NOT NULL,                       -- document | video | audio
+  chat_id INTEGER NOT NULL,
+  message_id INTEGER NOT NULL,
+  added REAL NOT NULL
+);
+CREATE VIRTUAL TABLE IF NOT EXISTS files_fts USING fts5(
+  name, caption, content='files', content_rowid='id', tokenize='unicode61'
+);
+CREATE TRIGGER IF NOT EXISTS files_ai AFTER INSERT ON files BEGIN
+  INSERT INTO files_fts(rowid, name, caption) VALUES (new.id, new.name, new.caption);
+END;
+CREATE TRIGGER IF NOT EXISTS files_ad AFTER DELETE ON files BEGIN
+  INSERT INTO files_fts(files_fts, rowid, name, caption)
+  VALUES('delete', old.id, old.name, old.caption);
+END;
+CREATE TABLE IF NOT EXISTS chat_history(
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  user_id INTEGER NOT NULL,
+  role TEXT NOT NULL,
+  content TEXT NOT NULL,
+  ts REAL NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_hist ON chat_history(user_id, id);
+CREATE TABLE IF NOT EXISTS otp(
+  user_id INTEGER PRIMARY KEY,
+  code TEXT NOT NULL,
+  expires REAL NOT NULL,
+  tries INTEGER NOT NULL DEFAULT 0
+);
+CREATE TABLE IF NOT EXISTS meta(k TEXT PRIMARY KEY, v TEXT);
+CREATE TABLE IF NOT EXISTS phone_sessions(
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  goal TEXT NOT NULL,
+  state TEXT NOT NULL DEFAULT 'running',
+  mode TEXT NOT NULL DEFAULT 'critical',
+  device TEXT NOT NULL DEFAULT '',
+  started REAL NOT NULL,
+  ended REAL NOT NULL DEFAULT 0,
+  summary TEXT NOT NULL DEFAULT ''
+);
+CREATE TABLE IF NOT EXISTS phone_log(          -- Audit trail: כל מה שקרה, בסדר כרונולוגי
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  sid INTEGER NOT NULL,
+  ts REAL NOT NULL,
+  kind TEXT NOT NULL,                          -- goal | observe | proposal | approved | rejected | action | result | anomaly | guidance | manual | stop | done | error
+  text TEXT NOT NULL DEFAULT '',
+  data TEXT NOT NULL DEFAULT ''
+);
+CREATE INDEX IF NOT EXISTS idx_phonelog ON phone_log(sid, id);
+CREATE TABLE IF NOT EXISTS phone_shots(
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  sid INTEGER NOT NULL,
+  step INTEGER NOT NULL,
+  ts REAL NOT NULL,
+  jpg BLOB NOT NULL
+);
+CREATE TABLE IF NOT EXISTS chat_log(          -- היסטוריית שיחות מלאה (בנפרד מחלון ההקשר ל-AI)
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  user_id INTEGER NOT NULL,
+  role TEXT NOT NULL,                         -- user | assistant
+  content TEXT NOT NULL,
+  ts REAL NOT NULL,
+  provider TEXT NOT NULL DEFAULT '',
+  model TEXT NOT NULL DEFAULT '',
+  tokens INTEGER NOT NULL DEFAULT 0,
+  cost REAL NOT NULL DEFAULT 0
+);
+CREATE INDEX IF NOT EXISTS idx_chatlog_user ON chat_log(user_id, id);
+CREATE TABLE IF NOT EXISTS tg_groups(         -- קבוצות טלגרם שנשלפה להן היסטוריה
+  chat_id INTEGER PRIMARY KEY,
+  title TEXT NOT NULL DEFAULT '',
+  username TEXT NOT NULL DEFAULT '',
+  last_id INTEGER NOT NULL DEFAULT 0,         -- ההודעה האחרונה ששמרנו (להמשך מדויק)
+  total INTEGER NOT NULL DEFAULT 0,
+  first_ts REAL NOT NULL DEFAULT 0,
+  last_ts REAL NOT NULL DEFAULT 0,
+  synced_at REAL NOT NULL DEFAULT 0,
+  complete INTEGER NOT NULL DEFAULT 0         -- 1 = הסריקה מההתחלה עד הסוף הסתיימה
+);
+CREATE TABLE IF NOT EXISTS tg_messages(
+  chat_id INTEGER NOT NULL,
+  msg_id INTEGER NOT NULL,
+  ts REAL NOT NULL,
+  date TEXT NOT NULL,
+  sender_id INTEGER,
+  sender_name TEXT NOT NULL DEFAULT '',
+  text TEXT NOT NULL DEFAULT '',
+  reply_to INTEGER,
+  kind TEXT NOT NULL DEFAULT 'text',
+  PRIMARY KEY(chat_id, msg_id)
+);
+CREATE INDEX IF NOT EXISTS idx_tgm_ts ON tg_messages(chat_id, ts);
+CREATE VIRTUAL TABLE IF NOT EXISTS tg_messages_fts USING fts5(
+  text, content='tg_messages', content_rowid='rowid', tokenize='unicode61'
+);
+CREATE TRIGGER IF NOT EXISTS tgm_ai AFTER INSERT ON tg_messages BEGIN
+  INSERT INTO tg_messages_fts(rowid, text) VALUES (new.rowid, new.text);
+END;
+CREATE TRIGGER IF NOT EXISTS tgm_ad AFTER DELETE ON tg_messages BEGIN
+  INSERT INTO tg_messages_fts(tg_messages_fts, rowid, text) VALUES('delete', old.rowid, old.text);
+END;
+CREATE TABLE IF NOT EXISTS movies(           -- קטלוג הסרטים והסדרות (נבנה מהקבוצות ומהספרייה)
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  key TEXT UNIQUE NOT NULL,                  -- type:normalized-title[:year]
+  type TEXT NOT NULL DEFAULT 'movie',        -- movie | series
+  title TEXT NOT NULL,                       -- שם לתצוגה (עברית כשידוע)
+  title_en TEXT NOT NULL DEFAULT '',
+  orig_title TEXT NOT NULL DEFAULT '',       -- כמו שנקרא מהקובץ/הכיתוב
+  year INTEGER NOT NULL DEFAULT 0,
+  overview TEXT NOT NULL DEFAULT '',
+  poster TEXT NOT NULL DEFAULT '',
+  backdrop TEXT NOT NULL DEFAULT '',
+  rating REAL NOT NULL DEFAULT 0,
+  votes INTEGER NOT NULL DEFAULT 0,
+  tmdb_id INTEGER NOT NULL DEFAULT 0,
+  enriched INTEGER NOT NULL DEFAULT 0,       -- 0 עדיין לא, 1 נמצא ב-TMDB, 2 לא נמצא
+  added REAL NOT NULL DEFAULT 0,             -- מתי הקובץ האחרון שלו פורסם
+  n_sources INTEGER NOT NULL DEFAULT 0,
+  quality TEXT NOT NULL DEFAULT '',
+  hidden INTEGER NOT NULL DEFAULT 0
+);
+CREATE INDEX IF NOT EXISTS idx_movies_added ON movies(hidden, added);
+CREATE TABLE IF NOT EXISTS movie_sources(
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  movie_id INTEGER NOT NULL REFERENCES movies(id) ON DELETE CASCADE,
+  ref TEXT UNIQUE NOT NULL,                  -- g:chat:msg (קבוצה) | f:id (ספריית הבוט)
+  src TEXT NOT NULL,                         -- grp | lib
+  chat_id INTEGER NOT NULL DEFAULT 0,
+  msg_id INTEGER NOT NULL DEFAULT 0,
+  file_row INTEGER NOT NULL DEFAULT 0,       -- files.id: קבצי ספרייה, וגם קבצי קבוצה שכבר הועתקו לבוט
+  name TEXT NOT NULL DEFAULT '',
+  size INTEGER NOT NULL DEFAULT 0,
+  duration INTEGER NOT NULL DEFAULT 0,
+  quality TEXT NOT NULL DEFAULT '',
+  season INTEGER NOT NULL DEFAULT 0,
+  episode INTEGER NOT NULL DEFAULT 0,
+  part INTEGER NOT NULL DEFAULT 0,
+  ts REAL NOT NULL DEFAULT 0
+);
+CREATE INDEX IF NOT EXISTS idx_ms_movie ON movie_sources(movie_id);
+CREATE INDEX IF NOT EXISTS idx_ms_chat ON movie_sources(chat_id, movie_id);
+CREATE TABLE IF NOT EXISTS movie_keys(        -- כל השמות שתחתם כותר מוכר (עברית, אנגלית, עם/בלי שנה)
+  key TEXT PRIMARY KEY,
+  movie_id INTEGER NOT NULL REFERENCES movies(id) ON DELETE CASCADE
+);
+CREATE TABLE IF NOT EXISTS movie_genres(
+  movie_id INTEGER NOT NULL REFERENCES movies(id) ON DELETE CASCADE,
+  genre INTEGER NOT NULL,
+  PRIMARY KEY(movie_id, genre)
+);
+CREATE INDEX IF NOT EXISTS idx_mg_genre ON movie_genres(genre, movie_id);
+CREATE VIRTUAL TABLE IF NOT EXISTS movies_fts USING fts5(
+  title, title_en, orig_title, content='movies', content_rowid='id', tokenize='unicode61'
+);
+CREATE TRIGGER IF NOT EXISTS movies_ai AFTER INSERT ON movies BEGIN
+  INSERT INTO movies_fts(rowid, title, title_en, orig_title) VALUES (new.id, new.title, new.title_en, new.orig_title);
+END;
+CREATE TRIGGER IF NOT EXISTS movies_ad AFTER DELETE ON movies BEGIN
+  INSERT INTO movies_fts(movies_fts, rowid, title, title_en, orig_title)
+  VALUES('delete', old.id, old.title, old.title_en, old.orig_title);
+END;
+CREATE TRIGGER IF NOT EXISTS movies_au AFTER UPDATE OF title, title_en, orig_title ON movies BEGIN
+  INSERT INTO movies_fts(movies_fts, rowid, title, title_en, orig_title)
+  VALUES('delete', old.id, old.title, old.title_en, old.orig_title);
+  INSERT INTO movies_fts(rowid, title, title_en, orig_title) VALUES (new.id, new.title, new.title_en, new.orig_title);
+END;
+CREATE TABLE IF NOT EXISTS versions(
+  n INTEGER PRIMARY KEY,
+  label TEXT NOT NULL,
+  created REAL NOT NULL,
+  description TEXT NOT NULL DEFAULT '',
+  files TEXT NOT NULL,                 -- JSON {plugin_name: source_code}
+  parent INTEGER NOT NULL DEFAULT 0,
+  source TEXT NOT NULL DEFAULT 'ai'    -- ai | user | fix
+);
+CREATE TABLE IF NOT EXISTS apk_apps(          -- מפעל ה-APK: אפליקציה = ריפו apk-<שם> בחשבון ה-GitHub של המשתמש
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  user_id INTEGER NOT NULL,
+  name TEXT NOT NULL,                  -- השם שמתחת לאייקון
+  slug TEXT NOT NULL,                  -- הריפו: apk-<slug>
+  repo TEXT NOT NULL,                  -- owner/apk-slug
+  branch TEXT NOT NULL DEFAULT 'main',
+  package TEXT NOT NULL,               -- com.owner.app - לא משתנה לעולם
+  mode TEXT NOT NULL,                  -- url | web | ai | native
+  url TEXT NOT NULL DEFAULT '',
+  color TEXT NOT NULL DEFAULT '#334155',
+  java TEXT NOT NULL DEFAULT '',
+  version TEXT NOT NULL DEFAULT '',    -- הגרסה האחרונה שנבנתה בהצלחה
+  build INTEGER NOT NULL DEFAULT 0,    -- versionCode האחרון שנוצל
+  pending TEXT NOT NULL DEFAULT '',
+  private INTEGER NOT NULL DEFAULT 1,
+  keystore_enc TEXT NOT NULL DEFAULT '',  -- מפתח החתימה, מוצפן
+  icon TEXT NOT NULL DEFAULT '',       -- אייקון קטן (PNG base64) למיני אפליקציה
+  status TEXT NOT NULL DEFAULT 'new',  -- new | building | ok | failed
+  last_error TEXT NOT NULL DEFAULT '',
+  created REAL NOT NULL,
+  updated REAL NOT NULL,
+  UNIQUE(user_id, repo)
+);
+CREATE TABLE IF NOT EXISTS apk_builds(
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  app_id INTEGER NOT NULL REFERENCES apk_apps(id) ON DELETE CASCADE,
+  version TEXT NOT NULL,
+  code INTEGER NOT NULL,
+  kind TEXT NOT NULL,                  -- create | ai | zip | url | icon | rebuild | fix | java
+  note TEXT NOT NULL DEFAULT '',
+  request_id TEXT NOT NULL,
+  run_id INTEGER NOT NULL DEFAULT 0,
+  run_url TEXT NOT NULL DEFAULT '',
+  status TEXT NOT NULL DEFAULT 'queued',   -- queued | running | ok | failed
+  error TEXT NOT NULL DEFAULT '',
+  log_tail TEXT NOT NULL DEFAULT '',
+  apk_url TEXT NOT NULL DEFAULT '',
+  asset_id INTEGER NOT NULL DEFAULT 0,
+  size INTEGER NOT NULL DEFAULT 0,
+  created REAL NOT NULL,
+  finished REAL NOT NULL DEFAULT 0
+);
+CREATE INDEX IF NOT EXISTS idx_apk_builds_status ON apk_builds(status);
+"""
+
+
+class DB:
+    """Tiny thread-safe sqlite wrapper (single connection, WAL)."""
+
+    def __init__(self, path: str):
+        if path != ":memory:":
+            Path(path).parent.mkdir(parents=True, exist_ok=True)
+        self.path = path
+        self._lock = threading.RLock()
+        self.conn = sqlite3.connect(path, check_same_thread=False)
+        self.conn.row_factory = sqlite3.Row
+        if path != ":memory:":
+            self.conn.execute("PRAGMA journal_mode=WAL")
+        self.conn.execute("PRAGMA foreign_keys=ON")
+        self.conn.executescript(SCHEMA)
+        self._migrate()
+        self.dirty = False
+
+    def _migrate(self) -> None:
+        """Older databases (already running on Railway / Termux) get the new columns added in place."""
+        have = {r["name"] for r in self.conn.execute("PRAGMA table_info(providers)")}
+        for col, ddl in (("tier", "TEXT NOT NULL DEFAULT 'balanced'"), ("price_in", "REAL NOT NULL DEFAULT 0"),
+                         ("price_out", "REAL NOT NULL DEFAULT 0"), ("daily_limit", "INTEGER NOT NULL DEFAULT 0"),
+                         ("lat_ms", "REAL NOT NULL DEFAULT 0"), ("fail_streak", "INTEGER NOT NULL DEFAULT 0"),
+                         ("breaker_until", "REAL NOT NULL DEFAULT 0"), ("vision", "INTEGER NOT NULL DEFAULT 0")):
+            if col not in have:
+                self.conn.execute(f"ALTER TABLE providers ADD COLUMN {col} {ddl}")
+                if col == "vision":   # providers that already exist: the well-known multimodal ones
+                    self.conn.execute("UPDATE providers SET vision=1 WHERE type IN ('gemini','anthropic') OR name='openai'")
+        # file details of group messages (name, size, type, length) - needed by the movie catalog
+        have = {r["name"] for r in self.conn.execute("PRAGMA table_info(tg_messages)")}
+        for col, ddl in (("file_name", "TEXT NOT NULL DEFAULT ''"), ("size", "INTEGER NOT NULL DEFAULT 0"),
+                         ("mime", "TEXT NOT NULL DEFAULT ''"), ("duration", "INTEGER NOT NULL DEFAULT 0")):
+            if col not in have:
+                self.conn.execute(f"ALTER TABLE tg_messages ADD COLUMN {col} {ddl}")
+        have = {r["name"] for r in self.conn.execute("PRAGMA table_info(apk_apps)")}
+        if "icon" not in have:                     # 2.1.0 databases
+            self.conn.execute("ALTER TABLE apk_apps ADD COLUMN icon TEXT NOT NULL DEFAULT ''")
+        self.conn.commit()
+
+    def q(self, sql: str, args: tuple = ()) -> list[sqlite3.Row]:
+        with self._lock:
+            return self.conn.execute(sql, args).fetchall()
+
+    def one(self, sql: str, args: tuple = ()):
+        rows = self.q(sql, args)
+        return rows[0] if rows else None
+
+    def x(self, sql: str, args: tuple = (), mark_dirty: bool = True) -> int:
+        with self._lock:
+            cur = self.conn.execute(sql, args)
+            self.conn.commit()
+            if mark_dirty:
+                self.dirty = True
+            return cur.lastrowid
+
+    def meta_get(self, k: str, default: str = "") -> str:
+        r = self.one("SELECT v FROM meta WHERE k=?", (k,))
+        return r["v"] if r else default
+
+    def meta_set(self, k: str, v: str):
+        self.x(
+            "INSERT INTO meta(k,v) VALUES(?,?) ON CONFLICT(k) DO UPDATE SET v=excluded.v",
+            (k, v),
+            mark_dirty=False,
+        )
+
+    def snapshot(self, dest: str):
+        with self._lock:
+            out = sqlite3.connect(dest)
+            self.conn.backup(out)
+            out.close()
+
+    def _copy_table(self, table: str) -> None:
+        mine = [r["name"] for r in self.conn.execute(f"PRAGMA main.table_info({table})")]
+        theirs = {r["name"] for r in self.conn.execute(f"PRAGMA bk.table_info({table})")}
+        cols = ", ".join(c for c in mine if c in theirs)
+        self.conn.execute(f"INSERT INTO main.{table}({cols}) SELECT {cols} FROM bk.{table}")
+
+    def restore_from(self, backup_path: str) -> dict:
+        """Merge providers/keys/files from a backup file into the live DB (replaces them)."""
+        import sqlite3 as _s
+        probe = _s.connect(backup_path)
+        try:
+            names = {r[0] for r in probe.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+        finally:
+            probe.close()
+        if not {"providers", "api_keys", "files"} <= names:
+            raise ValueError("not a valid backup file")
+        with self._lock:
+            self.conn.execute("ATTACH DATABASE ? AS bk", (backup_path,))
+            try:
+                self.conn.execute("DELETE FROM api_keys")
+                self.conn.execute("DELETE FROM providers")
+                self.conn.execute("DELETE FROM files")
+                self._copy_table("providers")
+                self._copy_table("api_keys")
+                self._copy_table("files")
+                if "versions" in names:
+                    self.conn.execute("DELETE FROM versions")
+                    self._copy_table("versions")
+                    self.conn.execute("INSERT OR REPLACE INTO meta SELECT * FROM bk.meta WHERE k='active_version'")
+                self.conn.commit()
+            except Exception:
+                self.conn.rollback()
+                raise
+            finally:
+                self.conn.execute("DETACH DATABASE bk")
+        self.dirty = False
+        return {
+            "providers": self.one("SELECT COUNT(*) c FROM providers")["c"],
+            "keys": self.one("SELECT COUNT(*) c FROM api_keys")["c"],
+            "files": self.one("SELECT COUNT(*) c FROM files")["c"],
+        }
+
+    @staticmethod
+    def now() -> float:
+        return time.time()

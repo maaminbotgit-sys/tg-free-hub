@@ -1,0 +1,887 @@
+<!doctype html>
+<html lang="he" dir="rtl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#0C0F15" media="(prefers-color-scheme: dark)">
+<meta name="theme-color" content="#F3EFE7" media="(prefers-color-scheme: light)">
+<title>מפעל ה-APK</title>
+<script src="https://telegram.org/js/telegram-web-app.js"></script>
+<script src="config.js"></script>
+<style>
+/* ===== מפעל ה-APK: design tokens ===================================================================
+   Same family as the movies app (ink, warm paper, projector amber, the local Open Sans subset), its own
+   signature: the build line - every GitHub step lights up while the APK is being made. */
+@font-face{font-family:"Hall";src:url(fonts/opensans-he.woff) format("woff");font-weight:300 800;font-stretch:75% 100%;font-display:swap}
+:root{
+  --bg:#0C0F15; --surface:#141922; --raised:#1B2230; --line:rgba(236,230,214,.09); --line-2:rgba(236,230,214,.17);
+  --text:#F2EEE5; --muted:#A1A9B8; --faint:#828A9B;
+  --primary:#F2B54A; --primary-ink:#1B1306; --primary-soft:rgba(242,181,74,.14);
+  --success:#41C48F; --success-soft:rgba(65,196,143,.14); --danger:#F27C84; --danger-soft:rgba(242,124,132,.12);
+  --scrim:rgba(6,8,12,.64);
+  --r-sm:8px; --r-md:12px; --r-lg:18px; --r-xl:24px;
+  --s1:4px; --s2:8px; --s3:12px; --s4:16px; --s5:24px; --s6:32px;
+  --t12:12px; --t14:14px; --t16:16px; --t18:18px; --t20:20px; --t24:24px; --t30:30px;
+  --ease:cubic-bezier(.2,.8,.2,1); --ease-in:cubic-bezier(.4,0,1,1);
+  --safe-t:env(safe-area-inset-top,0px); --safe-b:env(safe-area-inset-bottom,0px);
+  --cta-h:80px;
+  color-scheme:dark;
+}
+:root[data-theme=light]{
+  --bg:#F3EFE7; --surface:#FFFFFF; --raised:#FAF7F0; --line:rgba(30,28,24,.10); --line-2:rgba(30,28,24,.18);
+  --text:#17181C; --muted:#545B69; --faint:#5F6674;
+  --primary:#94590A; --primary-ink:#FFFFFF; --primary-soft:rgba(148,89,10,.11);
+  --success:#1E8A5E; --success-soft:rgba(30,138,94,.10); --danger:#B4232F; --danger-soft:rgba(180,35,47,.08);
+  --scrim:rgba(20,18,14,.46);
+  color-scheme:light;
+}
+*{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
+html,body{margin:0;min-height:100%;background:var(--bg)}
+body{color:var(--text);font:400 var(--t16)/1.65 "Hall",system-ui,-apple-system,"Segoe UI",Arial,sans-serif;
+  -webkit-font-smoothing:antialiased;overscroll-behavior-y:none}
+button,input,textarea{font:inherit;color:inherit}
+button{cursor:pointer;background:none;border:0;padding:0}
+:focus-visible{outline:2px solid var(--primary);outline-offset:2px;border-radius:6px}
+.hidden{display:none!important}
+svg.i{width:20px;height:20px;flex:none;stroke:currentColor;fill:none;stroke-width:2;stroke-linecap:round;stroke-linejoin:round}
+svg.i.s16{width:16px;height:16px} svg.i.s24{width:24px;height:24px}
+.ltr{direction:ltr;unicode-bidi:isolate}
+.num{font-variant-numeric:tabular-nums}
+
+/* ===== shell ===== */
+#app{min-height:100dvh;padding-bottom:calc(var(--cta-h) + var(--safe-b))}
+.top{position:sticky;top:0;z-index:20;display:flex;align-items:center;gap:var(--s2);min-height:56px;
+  padding:calc(var(--s1) + var(--safe-t)) var(--s2) var(--s1) var(--s2);background:color-mix(in srgb,var(--bg) 90%,transparent);
+  backdrop-filter:blur(10px);-webkit-backdrop-filter:blur(10px);border-bottom:1px solid var(--line)}
+.top h1{margin:0;flex:1;min-width:0;font-size:var(--t20);font-weight:800;font-stretch:80%;line-height:1.2;
+  white-space:nowrap;overflow:hidden;text-overflow:ellipsis;padding-inline:var(--s2)}
+.icon-btn{width:44px;height:44px;flex:none;display:grid;place-items:center;border-radius:50%;color:var(--muted)}
+.icon-btn:active{background:var(--raised)}
+.who{display:inline-flex;align-items:center;gap:6px;min-height:32px;padding:0 10px;border-radius:999px;background:var(--raised);
+  color:var(--muted);font-size:var(--t12);font-weight:700}
+main{outline:none;padding:var(--s4)}
+.lead{margin:0 0 var(--s4);color:var(--muted);font-size:var(--t14);max-width:60ch}
+.sec-title{margin:var(--s6) 0 var(--s2);font-size:var(--t14);font-weight:800;color:var(--faint);letter-spacing:0}
+
+/* ===== buttons ===== */
+.btn{display:inline-flex;align-items:center;justify-content:center;gap:var(--s2);min-height:48px;padding:0 var(--s5);
+  border-radius:var(--r-md);font-weight:700;font-size:var(--t16);transition:transform .12s var(--ease),background .15s,opacity .15s}
+.btn:active{transform:scale(.97)}
+.btn.primary{background:var(--primary);color:var(--primary-ink)}
+.btn.ghost{background:color-mix(in srgb,var(--text) 9%,transparent);color:var(--text)}
+.btn.quiet{min-height:44px;padding:0 var(--s3);color:var(--muted);font-weight:600;font-size:var(--t14)}
+.btn.danger{color:var(--danger)}
+.btn.block{width:100%}
+.btn[disabled]{opacity:.5;pointer-events:none}
+.row-btns{display:grid;grid-template-columns:1fr 1fr;gap:var(--s2)}
+.spin{width:18px;height:18px;border-radius:50%;border:2px solid currentColor;border-inline-end-color:transparent;animation:rot .7s linear infinite}
+@keyframes rot{to{transform:rotate(360deg)}}
+.cta{position:fixed;inset-inline:0;bottom:0;z-index:25;padding:var(--s3) var(--s4) calc(var(--s3) + var(--safe-b));
+  background:linear-gradient(to top,var(--bg) 70%,color-mix(in srgb,var(--bg) 0%,transparent))}
+.cta .btn{width:100%;max-width:640px;margin:0 auto;display:flex}
+
+/* ===== app list ===== */
+.list{display:grid;gap:var(--s2)}
+.app-row{position:relative;display:grid;grid-template-columns:52px 1fr auto;gap:var(--s3);align-items:center;width:100%;
+  padding:var(--s3);border-radius:var(--r-lg);background:var(--surface);border:1px solid var(--line);text-align:start;overflow:hidden}
+.app-row:active{background:var(--raised)}
+.app-row .t{min-width:0}
+.app-row b{display:block;font-size:var(--t16);font-weight:700;line-height:1.35;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.app-row small{display:flex;align-items:center;gap:6px;color:var(--muted);font-size:var(--t12);white-space:nowrap;overflow:hidden}
+.app-row>svg{color:var(--faint);transform:scaleX(-1)}
+.app-row .mini{position:absolute;inset-inline:0;bottom:0;height:3px;background:var(--line)}
+.app-row .mini i{display:block;height:100%;background:var(--primary);transition:width .6s var(--ease)}
+.dot{width:8px;height:8px;border-radius:50%;flex:none;background:var(--faint)}
+.dot.ok{background:var(--success)} .dot.failed{background:var(--danger)} .dot.building{background:var(--primary)}
+.appicon{width:52px;height:52px;border-radius:14px;overflow:hidden;display:grid;place-items:center;flex:none;color:#fff;
+  font-weight:800;font-size:22px;font-stretch:85%;box-shadow:0 0 0 1px var(--line) inset}
+.appicon img{width:100%;height:100%;object-fit:cover}
+.appicon.xl{width:76px;height:76px;border-radius:20px;font-size:32px}
+
+/* ===== states ===== */
+.state{display:grid;justify-items:center;text-align:center;gap:var(--s3);padding:var(--s6) var(--s4);color:var(--muted)}
+.state h2{margin:0;color:var(--text);font-size:var(--t24);font-weight:800;font-stretch:80%;line-height:1.2}
+.state p{margin:0;max-width:38ch}
+.state .mark{width:64px;height:64px;border-radius:20px;display:grid;place-items:center;background:var(--primary-soft);color:var(--primary)}
+.sk{background:linear-gradient(90deg,var(--surface) 0%,var(--raised) 50%,var(--surface) 100%);background-size:200% 100%;animation:sk 1.3s linear infinite}
+@keyframes sk{to{background-position:-200% 0}}
+.sk-row{height:78px;border-radius:var(--r-lg)}
+
+/* ===== connect ===== */
+.steps{counter-reset:n;display:grid;gap:var(--s3);margin:var(--s4) 0 var(--s5);padding:0;list-style:none}
+.steps li{counter-increment:n;display:grid;grid-template-columns:32px 1fr;gap:var(--s3);align-items:start;color:var(--muted);font-size:var(--t14)}
+.steps li::before{content:counter(n);width:32px;height:32px;border-radius:50%;display:grid;place-items:center;background:var(--raised);
+  color:var(--text);font-weight:800;font-variant-numeric:tabular-nums}
+.steps b{color:var(--text)}
+
+/* ===== forms ===== */
+.field{display:grid;gap:6px;margin-bottom:var(--s4)}
+.field label,.label{font-size:var(--t14);font-weight:700}
+.field .help{color:var(--faint);font-size:var(--t12);line-height:1.5}
+.input{width:100%;min-height:50px;padding:12px var(--s4);border-radius:var(--r-md);background:var(--surface);border:1px solid var(--line-2);
+  font-size:var(--t16);outline:0;transition:border-color .15s}
+.input:focus{border-color:var(--primary)}
+textarea.input{min-height:132px;resize:vertical;line-height:1.6}
+.input.ltr{text-align:left}
+.prefixed{display:flex;align-items:center;border-radius:var(--r-md);background:var(--surface);border:1px solid var(--line-2);direction:ltr}
+.prefixed:focus-within{border-color:var(--primary)}
+.prefixed span{padding-inline-start:var(--s4);color:var(--faint);font-weight:700}
+.prefixed .input{border:0;background:none;padding-inline-start:2px}
+.ferr{color:var(--danger);font-size:var(--t12)}
+.options{display:grid;gap:var(--s2);margin-bottom:var(--s5)}
+.opt{display:grid;grid-template-columns:44px 1fr 22px;gap:var(--s3);align-items:center;width:100%;padding:var(--s3);border-radius:var(--r-lg);
+  background:var(--surface);border:1px solid var(--line);text-align:start;transition:border-color .15s,background .15s}
+.opt .ic{width:44px;height:44px;border-radius:12px;display:grid;place-items:center;background:var(--raised);color:var(--muted)}
+.opt b{display:block;font-weight:700}
+.opt small{display:block;color:var(--muted);font-size:var(--t12);line-height:1.45}
+.opt .radio{width:22px;height:22px;border-radius:50%;border:2px solid var(--line-2)}
+.opt[aria-checked=true]{border-color:var(--primary);background:color-mix(in srgb,var(--primary) 6%,var(--surface))}
+.opt[aria-checked=true] .ic{background:var(--primary-soft);color:var(--primary)}
+.opt[aria-checked=true] .radio{border:7px solid var(--primary)}
+.drop{display:grid;justify-items:center;gap:6px;width:100%;padding:var(--s5) var(--s4);border-radius:var(--r-lg);border:1.5px dashed var(--line-2);
+  color:var(--muted);text-align:center;font-size:var(--t14)}
+.drop b{color:var(--text)}
+.drop.ok{border-style:solid;border-color:color-mix(in srgb,var(--success) 50%,transparent);background:var(--success-soft)}
+.drop.ok svg{color:var(--success)}
+.iconpick{display:flex;align-items:center;gap:var(--s3)}
+.switch{display:flex;align-items:center;justify-content:space-between;gap:var(--s3);width:100%;min-height:56px;padding:var(--s2) 0;text-align:start}
+.switch .t b{display:block;font-weight:700}
+.switch .t small{color:var(--faint);font-size:var(--t12)}
+.knob{width:48px;height:28px;flex:none;border-radius:999px;background:var(--line-2);position:relative;transition:background .2s}
+.knob::after{content:"";position:absolute;top:3px;inset-inline-start:3px;width:22px;height:22px;border-radius:50%;background:#fff;
+  transition:inset-inline-start .2s var(--ease)}
+.switch[aria-checked=true] .knob{background:var(--primary)}
+.switch[aria-checked=true] .knob::after{inset-inline-start:23px}
+.shortcut{display:flex;align-items:center;gap:var(--s2);width:100%;min-height:52px;padding:0 var(--s4);margin-bottom:var(--s5);border-radius:var(--r-md);
+  background:var(--primary-soft);color:var(--primary);font-weight:700;font-size:var(--t14);text-align:start}
+
+/* ===== app detail ===== */
+.hero{display:grid;grid-template-columns:auto 1fr;gap:var(--s4);align-items:center;margin:var(--s2) 0 var(--s4)}
+.hero h2{margin:0;font-size:var(--t30);font-weight:800;font-stretch:75%;line-height:1.08;overflow-wrap:anywhere}
+.hero p{margin:4px 0 0;color:var(--muted);font-size:var(--t14)}
+.facts{display:flex;flex-wrap:wrap;gap:6px;margin-bottom:var(--s4)}
+.fact{display:inline-flex;align-items:center;gap:5px;min-height:28px;padding:0 10px;border-radius:8px;background:var(--raised);
+  font-size:var(--t12);font-weight:700}
+.card{padding:var(--s4);border-radius:var(--r-lg);background:var(--surface);border:1px solid var(--line);margin-bottom:var(--s4)}
+.card h3{margin:0 0 var(--s1);font-size:var(--t18);font-weight:800;font-stretch:85%;line-height:1.3}
+.card .sub{margin:0 0 var(--s3);color:var(--muted);font-size:var(--t14)}
+.card.fail{border-color:color-mix(in srgb,var(--danger) 40%,transparent);background:var(--danger-soft)}
+.card.fail h3{color:var(--danger);display:flex;align-items:center;gap:var(--s2)}
+.why{white-space:pre-wrap;margin:0 0 var(--s4);font-size:var(--t14);line-height:1.65}
+.actions{display:grid;gap:var(--s2)}
+
+/* the build line: signature moment */
+.line{position:relative;list-style:none;margin:var(--s3) 0 0;padding:0;display:grid}
+.line li{position:relative;display:grid;grid-template-columns:28px 1fr auto;gap:var(--s3);align-items:center;min-height:40px;color:var(--faint);font-size:var(--t14)}
+.line li::before{content:"";position:absolute;inset-inline-start:13px;top:-12px;height:24px;width:2px;background:var(--line-2)}
+.line li:first-child::before{display:none}
+.line .n{position:relative;z-index:1;width:28px;height:28px;border-radius:50%;display:grid;place-items:center;background:var(--raised);
+  border:2px solid var(--line-2)}
+.line li.done{color:var(--text)}
+.line li.done::before{background:var(--success)}
+.line li.done .n{background:var(--success);border-color:var(--success);color:#06140D}
+.line li.now{color:var(--text);font-weight:700}
+.line li.now .n{border-color:var(--primary);background:var(--primary-soft);color:var(--primary)}
+.line li.now .n::after{content:"";position:absolute;inset:-6px;border-radius:50%;border:2px solid var(--primary);opacity:0;animation:pulse 1.6s var(--ease) infinite}
+@keyframes pulse{0%{opacity:.7;transform:scale(.8)}100%{opacity:0;transform:scale(1.25)}}
+.line li.bad{color:var(--danger);font-weight:700}
+.line li.bad .n{background:var(--danger);border-color:var(--danger);color:#fff}
+.line .tm{color:var(--faint);font-size:var(--t12);font-variant-numeric:tabular-nums}
+.bar{height:6px;border-radius:3px;background:var(--line);overflow:hidden;margin-top:var(--s3)}
+.bar i{display:block;height:100%;background:var(--primary);border-radius:3px;transition:width .6s var(--ease)}
+
+.menu{display:grid;border-radius:var(--r-lg);background:var(--surface);border:1px solid var(--line);overflow:hidden;margin-bottom:var(--s4)}
+.menu button,.menu a{display:grid;grid-template-columns:24px 1fr auto;gap:var(--s3);align-items:center;min-height:56px;padding:0 var(--s4);
+  text-align:start;color:var(--text);text-decoration:none;border-top:1px solid var(--line)}
+.menu>:first-child{border-top:0}
+.menu button:active,.menu a:active{background:var(--raised)}
+.menu svg:first-child{color:var(--primary)}
+.menu .chev{color:var(--faint);transform:scaleX(-1)}
+.menu small{color:var(--faint);font-size:var(--t12)}
+.hist{display:grid;gap:var(--s2)}
+.hrow{display:grid;grid-template-columns:auto 1fr auto;gap:var(--s3);align-items:center;padding:var(--s3);border-radius:var(--r-md);background:var(--surface);border:1px solid var(--line)}
+.hrow .v{min-width:64px;text-align:center;padding:4px 8px;border-radius:8px;background:var(--raised);font-weight:800;font-size:var(--t14);font-variant-numeric:tabular-nums}
+.hrow .v.ok{background:var(--success-soft);color:var(--success)} .hrow .v.failed{background:var(--danger-soft);color:var(--danger)}
+.hrow .l{min-width:0}
+.hrow .l b{display:block;font-size:var(--t14);font-weight:700}
+.hrow .l small{display:block;color:var(--muted);font-size:var(--t12);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.mini-btn{width:44px;height:44px;border-radius:12px;display:grid;place-items:center;background:var(--raised);color:var(--text)}
+.mini-btn:active{transform:scale(.94)}
+
+/* ===== sheet ===== */
+.sheet{position:fixed;inset:0;z-index:50;visibility:hidden}
+.sheet.open{visibility:visible}
+.scrim{position:absolute;inset:0;background:var(--scrim);opacity:0;transition:opacity .24s var(--ease)}
+.sheet.open .scrim{opacity:1}
+.panel{position:absolute;inset-inline:0;bottom:0;max-height:92dvh;overflow-y:auto;overscroll-behavior:contain;background:var(--bg);
+  border-radius:var(--r-xl) var(--r-xl) 0 0;transform:translateY(102%);transition:transform .3s var(--ease);
+  padding:var(--s5) var(--s4) calc(var(--s5) + var(--safe-b))}
+.sheet.open .panel{transform:none}
+.sheet.closing .panel{transition:transform .18s var(--ease-in)}
+.panel h3{margin:0 0 var(--s2);font-size:var(--t20);font-weight:800;font-stretch:85%}
+.panel .grab{width:40px;height:4px;border-radius:2px;background:var(--line-2);margin:-12px auto var(--s4)}
+pre.log{margin:0;padding:var(--s3);border-radius:var(--r-md);background:var(--surface);border:1px solid var(--line);direction:ltr;text-align:left;
+  font:12px/1.5 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;white-space:pre-wrap;overflow-wrap:anywhere;max-height:52dvh;overflow:auto}
+@media (min-width:760px){
+  main{max-width:720px;margin:0 auto}
+  .top{padding-inline:max(var(--s2),calc((100vw - 736px) / 2))}
+  .panel{inset-inline:auto;inset-inline-start:50%;width:640px;transform:translate(50%,102%)}
+  .sheet.open .panel{transform:translate(50%,0)}
+}
+#toast{position:fixed;inset-inline:var(--s4);bottom:calc(var(--cta-h) + var(--safe-b) + 8px);z-index:60;padding:12px var(--s4);border-radius:var(--r-md);
+  background:var(--text);color:var(--bg);font-weight:600;font-size:var(--t14);text-align:center;opacity:0;transform:translateY(8px);
+  transition:opacity .2s,transform .2s var(--ease);pointer-events:none;max-width:640px;margin:0 auto}
+#toast.show{opacity:1;transform:none}
+.fade-in{animation:fadein .22s var(--ease)}
+@keyframes fadein{from{opacity:0;transform:translateY(4px)}to{opacity:1;transform:none}}
+@media (hover:hover){
+  .app-row:hover,.opt:hover,.menu button:hover,.menu a:hover{background:var(--raised)}
+  .btn.ghost:hover{background:color-mix(in srgb,var(--text) 14%,transparent)}
+}
+@media (prefers-reduced-motion:reduce){
+  *,*::before,*::after{animation-duration:.01ms!important;animation-iteration-count:1!important;transition-duration:.01ms!important}
+}
+</style>
+</head>
+<body>
+<div id="app">
+  <header class="top" id="top">
+    <button class="icon-btn hidden" id="backBtn" aria-label="חזרה"></button>
+    <h1 id="title">מפעל ה-APK</h1>
+    <span class="who hidden" id="who"></span>
+    <button class="icon-btn hidden" id="setBtn" aria-label="הגדרות"></button>
+  </header>
+  <main id="screen" tabindex="-1"></main>
+  <div class="cta hidden" id="cta"></div>
+</div>
+<div class="sheet" id="sheet" aria-hidden="true">
+  <div class="scrim" data-close></div>
+  <div class="panel" role="dialog" aria-modal="true" id="panel"></div>
+</div>
+<div id="toast" role="status" aria-live="polite"></div>
+
+<script>
+"use strict";
+/* ============================================================ setup */
+const tg = window.Telegram && Telegram.WebApp;
+const BASE = (window.APP_CONFIG && APP_CONFIG.API_BASE || "").replace(/\/$/, "");
+const $ = (s, r = document) => r.querySelector(s);
+const token = localStorage.getItem("hub_token") || "";
+const theme = (tg && tg.colorScheme) || (matchMedia("(prefers-color-scheme: light)").matches ? "light" : "dark");
+document.documentElement.dataset.theme = theme;
+if (tg) {
+  tg.ready(); tg.expand();
+  const bg = theme === "light" ? "#F3EFE7" : "#0C0F15";
+  try { tg.setHeaderColor(bg); tg.setBackgroundColor(bg); } catch {}
+  try { tg.disableVerticalSwipes && tg.disableVerticalSwipes(); } catch {}
+}
+
+/* Lucide icons, one stroke width */
+const ICONS = {
+  plus: '<path d="M5 12h14"/><path d="M12 5v14"/>',
+  back: '<path d="m9 18 6-6-6-6"/>',
+  chev: '<path d="m9 18 6-6-6-6"/>',
+  x: '<path d="M18 6 6 18"/><path d="m6 6 12 12"/>',
+  globe: '<circle cx="12" cy="12" r="10"/><path d="M12 2a14.5 14.5 0 0 0 0 20 14.5 14.5 0 0 0 0-20"/><path d="M2 12h20"/>',
+  pkg: '<path d="M11 21.73a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16V8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73z"/><path d="M12 22V12"/><path d="m3.3 7 7.703 4.734a2 2 0 0 0 1.994 0L20.7 7"/><path d="m7.5 4.27 9 5.15"/>',
+  spark: '<path d="M9.937 15.5A2 2 0 0 0 8.5 14.063l-6.135-1.582a.5.5 0 0 1 0-.962L8.5 9.936A2 2 0 0 0 9.937 8.5l1.582-6.135a.5.5 0 0 1 .963 0L14.063 8.5A2 2 0 0 0 15.5 9.937l6.135 1.581a.5.5 0 0 1 0 .964L15.5 14.063a2 2 0 0 0-1.437 1.437l-1.582 6.135a.5.5 0 0 1-.963 0z"/><path d="M20 3v4"/><path d="M22 5h-4"/><path d="M4 17v2"/><path d="M5 18H3"/>',
+  download: '<path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" x2="12" y1="15" y2="3"/>',
+  upload: '<path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" x2="12" y1="3" y2="15"/>',
+  send: '<path d="M14.536 21.686a.5.5 0 0 0 .937-.024l6.5-19a.496.496 0 0 0-.635-.635l-19 6.5a.5.5 0 0 0-.024.937l7.93 3.18a2 2 0 0 1 1.112 1.11z"/><path d="m21.854 2.147-10.94 10.939"/>',
+  refresh: '<path d="M3 12a9 9 0 0 1 9-9 9.75 9.75 0 0 1 6.74 2.74L21 8"/><path d="M21 3v5h-5"/><path d="M21 12a9 9 0 0 1-9 9 9.75 9.75 0 0 1-6.74-2.74L3 16"/><path d="M8 16H3v5"/>',
+  wrench: '<path d="M14.7 6.3a1 1 0 0 0 0 1.4l1.6 1.6a1 1 0 0 0 1.4 0l3.77-3.77a6 6 0 0 1-7.94 7.94l-6.91 6.91a2.12 2.12 0 0 1-3-3l6.91-6.91a6 6 0 0 1 7.94-7.94l-3.76 3.76z"/>',
+  file: '<path d="M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7Z"/><path d="M14 2v4a2 2 0 0 0 2 2h4"/><path d="M10 9H8"/><path d="M16 13H8"/><path d="M16 17H8"/>',
+  key: '<path d="m15.5 7.5 2.3 2.3a1 1 0 0 0 1.4 0l2.1-2.1a1 1 0 0 0 0-1.4L19 4"/><path d="m21 2-9.6 9.6"/><circle cx="7.5" cy="15.5" r="5.5"/>',
+  trash: '<path d="M3 6h18"/><path d="M19 6v14c0 1-1 2-2 2H7c-1 0-2-1-2-2V6"/><path d="M8 6V4c0-1 1-2 2-2h4c1 0 2 1 2 2v2"/>',
+  settings: '<path d="M20 7h-9"/><path d="M14 17H5"/><circle cx="17" cy="17" r="3"/><circle cx="7" cy="7" r="3"/>',
+  check: '<path d="M20 6 9 17l-5-5"/>',
+  alert: '<path d="m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3"/><path d="M12 9v4"/><path d="M12 17h.01"/>',
+  ext: '<path d="M15 3h6v6"/><path d="M10 14 21 3"/><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/>',
+  image: '<rect width="18" height="18" x="3" y="3" rx="2" ry="2"/><circle cx="9" cy="9" r="2"/><path d="m21 15-3.086-3.086a2 2 0 0 0-2.828 0L6 21"/>',
+  lock: '<rect width="18" height="11" x="3" y="11" rx="2" ry="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/>',
+  phone: '<rect width="14" height="20" x="5" y="2" rx="2" ry="2"/><path d="M12 18h.01"/>',
+  branch: '<line x1="6" x2="6" y1="3" y2="15"/><circle cx="18" cy="6" r="3"/><circle cx="6" cy="18" r="3"/><path d="M18 9a9 9 0 0 1-9 9"/>',
+  cup: '<path d="M10 2v2"/><path d="M14 2v2"/><path d="M16 8a1 1 0 0 1 1 1v8a4 4 0 0 1-4 4H7a4 4 0 0 1-4-4V9a1 1 0 0 1 1-1h14a4 4 0 1 1 0 8h-1"/><path d="M6 2v2"/>',
+  stop: '<circle cx="12" cy="12" r="10"/><rect x="9" y="9" width="6" height="6" rx="1"/>',
+};
+function icon(name, cls = "") {
+  const t = document.createElement("template");
+  t.innerHTML = `<svg class="i ${cls}" viewBox="0 0 24 24" aria-hidden="true">${ICONS[name]}</svg>`;
+  return t.content.firstChild;
+}
+function h(tag, attrs, ...kids) {
+  const el = document.createElement(tag);
+  for (const [k, v] of Object.entries(attrs || {})) {
+    if (k === "class") el.className = v;
+    else if (k === "style") el.style.cssText = v;
+    else if (k.startsWith("on")) el.addEventListener(k.slice(2), v);
+    else if (v === true) el.setAttribute(k, "");
+    else if (v !== false && v != null) el.setAttribute(k, v);
+  }
+  for (const c of kids.flat()) if (c != null && c !== false) el.append(c.nodeType ? c : document.createTextNode(c));
+  return el;
+}
+let toastT;
+function toast(msg) {
+  const t = $("#toast"); t.textContent = msg; t.classList.add("show");
+  clearTimeout(toastT); toastT = setTimeout(() => t.classList.remove("show"), 3200);
+}
+function haptic(kind) { try { tg && tg.HapticFeedback && tg.HapticFeedback.notificationOccurred(kind); } catch {} }
+function tap() { try { tg && tg.HapticFeedback && tg.HapticFeedback.selectionChanged(); } catch {} }
+function headers(json = true) {
+  const hd = json ? { "Content-Type": "application/json" } : {};
+  if (tg && tg.initData) hd["X-Init-Data"] = tg.initData;
+  else if (token) hd["Authorization"] = "Bearer " + token;
+  return hd;
+}
+async function api(path, opts = {}) {
+  let res;
+  try {
+    res = await fetch(BASE + path, { method: opts.method || (opts.body !== undefined ? "POST" : "GET"),
+      headers: headers(), body: opts.body !== undefined ? JSON.stringify(opts.body) : undefined });
+  } catch { throw new Error("אין חיבור לשרת. בדקו את האינטרנט ונסו שוב."); }
+  let data = {};
+  try { data = await res.json(); } catch {}
+  if (res.status === 401) throw Object.assign(new Error("צריך להיכנס דרך הבוט בטלגרם."), { auth: true });
+  if (!res.ok) throw Object.assign(new Error(data.detail || "השרת החזיר שגיאה " + res.status), { status: res.status });
+  return data;
+}
+async function upload(file, kind) {
+  let res;
+  try { res = await fetch(BASE + "/api/apk/upload?kind=" + kind, { method: "POST", headers: headers(false), body: file }); }
+  catch { throw new Error("ההעלאה נכשלה. בדקו את האינטרנט ונסו שוב."); }
+  let data = {};
+  try { data = await res.json(); } catch {}
+  if (!res.ok) throw new Error(data.detail || "ההעלאה נכשלה (" + res.status + ")");
+  return data;
+}
+const ago = (ts) => {
+  const s = Math.max(0, Date.now() / 1000 - ts);
+  if (s < 90) return "עכשיו";
+  if (s < 3600) return `לפני ${Math.round(s / 60)} דק'`;
+  if (s < 86400) return `לפני ${Math.round(s / 3600)} שע'`;
+  return new Intl.DateTimeFormat("he-IL", { day: "numeric", month: "short" }).format(new Date(ts * 1000));
+};
+const mb = (n) => n >= 1048576 ? `${(n / 1048576).toFixed(1)}MB` : `${Math.max(1, Math.round(n / 1024))}KB`;
+const ver = (v) => h("bdi", { class: "num" }, "v" + v);
+function openExternal(url) {
+  try { if (tg && tg.openLink) return tg.openLink(url); } catch {}
+  window.open(url, "_blank", "noopener");
+}
+function appIcon(a, cls = "") {
+  if (a.icon) return h("div", { class: "appicon " + cls }, h("img", { src: a.icon, alt: "" }));
+  const ch = [...(a.name || "A")].find((c) => /[\p{L}\p{N}]/u.test(c)) || "A";
+  return h("div", { class: "appicon " + cls, style: `background:${a.color || "#334155"}` }, ch.toUpperCase());
+}
+
+/* ============================================================ navigation */
+const S = { state: null, view: "home", app: null, poll: null, flow: null };
+const views = [];
+function go(view, arg, how = "push") {
+  clearTimeout(S.poll);
+  S.view = view;
+  if (how === "push") views.push([view, arg]);
+  else if (how === "replace") views[views.length - 1] = [view, arg];
+  syncBack();
+  window.scrollTo(0, 0);
+  if (view === "home") return renderHome();
+  if (view === "new") return renderNew();
+  if (view === "app") return renderApp(arg);
+  if (view === "task") return renderTask(arg);
+}
+function back() {
+  if ($("#sheet").classList.contains("open")) return closeSheet();
+  if (views.length > 1) { views.pop(); const [v, a] = views[views.length - 1]; go(v, a, "none"); }
+  else if (tg && tg.close) tg.close();
+}
+/* Android back / Telegram back: closes an open sheet first, then goes one screen back */
+function syncBack() {
+  const deep = views.length > 1;
+  const sheet = $("#sheet").classList.contains("open");
+  $("#backBtn").classList.toggle("hidden", !deep);
+  try { if (tg && tg.BackButton) (deep || sheet) ? tg.BackButton.show() : tg.BackButton.hide(); } catch {}
+}
+try { tg && tg.BackButton && tg.BackButton.onClick(() => back()); } catch {}
+$("#backBtn").append(icon("back"));
+$("#backBtn").onclick = () => back();
+$("#setBtn").append(icon("settings"));
+$("#setBtn").onclick = () => settingsSheet();
+window.addEventListener("scroll", () => $("#top").classList.toggle("stuck", scrollY > 4), { passive: true });
+
+function screen(...kids) {
+  const m = $("#screen"); m.replaceChildren(...kids);
+  if (S.quiet) return;                         // a live refresh: no animation, the scroll position stays
+  m.classList.remove("fade-in"); void m.offsetWidth; m.classList.add("fade-in");
+}
+function title(t) { $("#title").textContent = t; document.title = t; }
+function cta(btn) {
+  const c = $("#cta");
+  if (!btn) { c.classList.add("hidden"); c.replaceChildren(); return; }
+  c.replaceChildren(btn); c.classList.remove("hidden");
+}
+function stateBox(mark, head, text, action) {
+  return h("div", { class: "state" }, h("div", { class: "mark" }, icon(mark, "s24")), h("h2", {}, head), h("p", {}, text), action || null);
+}
+function failBox(err, retry) {
+  return stateBox("alert", err.auth ? "צריך להיכנס" : "משהו לא עבד", err.message,
+    err.auth ? null : h("button", { class: "btn ghost", onclick: retry }, icon("refresh"), "נסה שוב"));
+}
+
+/* ============================================================ sheet */
+function openSheet(...kids) {
+  const p = $("#panel"); p.replaceChildren(h("div", { class: "grab" }), ...kids);
+  const s = $("#sheet"); s.classList.remove("closing"); s.classList.add("open"); s.setAttribute("aria-hidden", "false");
+  syncBack();
+  setTimeout(() => { const f = p.querySelector("textarea,input:not([type=file])"); if (f) f.focus(); }, 320);
+}
+function closeSheet() {
+  const s = $("#sheet");
+  if (!s.classList.contains("open")) return;
+  s.classList.add("closing"); s.classList.remove("open"); s.setAttribute("aria-hidden", "true");
+  syncBack();
+}
+$("#sheet").addEventListener("click", (e) => { if (e.target.dataset.close !== undefined) closeSheet(); });
+document.addEventListener("keydown", (e) => { if (e.key === "Escape" && $("#sheet").classList.contains("open")) closeSheet(); });
+
+/* ============================================================ home */
+async function loadState() { S.state = await api("/api/apk/state"); return S.state; }
+async function renderHome() {
+  title("מפעל ה-APK");
+  cta(null);
+  $("#who").classList.add("hidden"); $("#setBtn").classList.add("hidden");
+  screen(h("div", { class: "list" }, [0, 1, 2].map(() => h("div", { class: "sk sk-row" }))));
+  let st;
+  try { st = await loadState(); }
+  catch (e) { return screen(failBox(e, renderHome)); }
+  if (!st.connected) return renderConnect(st);
+  $("#who").replaceChildren(icon("branch", "s16"), h("bdi", {}, "@" + st.login)); $("#who").classList.remove("hidden");
+  $("#setBtn").classList.remove("hidden");
+  cta(h("button", { class: "btn primary", onclick: () => { tap(); go("new"); } }, icon("plus"), "אפליקציה חדשה"));
+  if (!st.apps.length) {
+    return screen(stateBox("phone", "עוד אין אפליקציות", "בונים אפליקציית אנדרואיד מאתר, מקובץ zip או מתיאור. הבנייה רצה ב-GitHub שלך, וה-APK מגיע גם לצ'אט.",
+      h("button", { class: "btn quiet", onclick: importRepos }, icon("refresh", "s16"), "ייבוא אפליקציות קיימות מ-GitHub")));
+  }
+  screen(h("p", { class: "lead" }, "כל אפליקציה נבנית בריפו משלה בחשבון ה-GitHub שלך. לחיצה פותחת את הגרסאות והשדרוגים."),
+    h("div", { class: "list" }, st.apps.map(appRow)));
+  if (st.apps.some((a) => a.status === "building")) S.poll = setTimeout(() => S.view === "home" && refreshHome(), 8000);
+}
+async function refreshHome() {
+  try { await loadState(); } catch { return; }
+  if (S.view !== "home") return;
+  const list = $(".list"); if (list) list.replaceChildren(...S.state.apps.map(appRow));
+  if (S.state.apps.some((a) => a.status === "building")) S.poll = setTimeout(() => S.view === "home" && refreshHome(), 8000);
+}
+function statusLine(a) {
+  if (a.status === "building") return [h("span", { class: "dot building" }), "בונה ", ver(a.pending || a.version || "1.0.0"), "…"];
+  if (a.status === "failed") return [h("span", { class: "dot failed" }), "הבנייה האחרונה נכשלה"];
+  if (a.version) return [h("span", { class: "dot ok" }), ver(a.version), ` · ${ago(a.updated)}`];
+  return [h("span", { class: "dot" }), "עוד לא נבנתה"];
+}
+function appRow(a) {
+  return h("button", { class: "app-row", onclick: () => { tap(); go("app", a.id); } },
+    appIcon(a), h("div", { class: "t" }, h("b", {}, a.name), h("small", {}, statusLine(a))), icon("chev"),
+    a.status === "building" ? h("div", { class: "mini" }, h("i", { style: "width:35%" })) : null);
+}
+
+/* ============================================================ connect GitHub */
+function renderConnect(st) {
+  title("מפעל ה-APK");
+  const input = h("input", { class: "input ltr", id: "tok", type: "password", autocomplete: "off", spellcheck: "false",
+    placeholder: "ghp_…", "aria-describedby": "tokHelp", dir: "ltr" });
+  const err = h("div", { class: "ferr", role: "alert" });
+  const btn = h("button", { class: "btn primary block", onclick: async () => {
+    err.textContent = "";
+    if (!input.value.trim()) { err.textContent = "הדבק את הטוקן שהעתקת מ-GitHub."; return; }
+    btn.disabled = true; btn.replaceChildren(h("span", { class: "spin" }), "מתחבר…");
+    try { await api("/api/apk/github", { body: { token: input.value.trim() } }); haptic("success"); input.value = ""; renderHome(); }
+    catch (e) { err.textContent = e.message; haptic("error"); btn.disabled = false; btn.replaceChildren("חיבור"); }
+  } }, "חיבור");
+  screen(
+    h("div", { class: "state", style: "padding-bottom:var(--s4)" }, h("div", { class: "mark" }, icon("phone", "s24")),
+      h("h2", {}, "אפליקציות אנדרואיד מהבוט"),
+      h("p", {}, "מאתר, מקובץ zip או מתיאור. כל אפליקציה בריפו משלה ב-GitHub שלך, וכל שדרוג מותקן על הגרסה הקודמת.")),
+    h("ol", { class: "steps" },
+      h("li", {}, h("span", {}, "לחצו על ", h("b", {}, "יצירת טוקן ב-GitHub"), ". ההרשאות הנכונות כבר מסומנות שם.")),
+      h("li", {}, h("span", {}, "בחרו תוקף ולחצו ", h("b", { class: "ltr" }, "Generate token"), ".")),
+      h("li", {}, h("span", {}, "העתיקו את הטוקן (מתחיל ב-", h("b", { class: "ltr" }, "ghp_"), ") והדביקו כאן."))),
+    h("button", { class: "btn ghost block", style: "margin-bottom:var(--s5)", onclick: () => openExternal(st.token_url) },
+      icon("ext"), "יצירת טוקן ב-GitHub"),
+    h("div", { class: "field" }, h("label", { for: "tok" }, "הטוקן"), input,
+      h("div", { class: "help", id: "tokHelp" }, "הטוקן נשמר מוצפן, ואף אחד אחר לא רואה אותו."), err),
+    btn);
+}
+
+/* ============================================================ settings */
+function settingsSheet() {
+  const st = S.state; if (!st) return;
+  const sw = h("button", { class: "switch", role: "switch", "aria-checked": String(st.private_default), onclick: async () => {
+    const v = sw.getAttribute("aria-checked") !== "true";
+    sw.setAttribute("aria-checked", String(v)); tap();
+    try { await api("/api/apk/settings", { body: { private_default: v } }); st.private_default = v; }
+    catch (e) { toast(e.message); sw.setAttribute("aria-checked", String(!v)); }
+  } }, h("span", { class: "t" }, h("b", {}, "ריפו חדש פרטי"), h("small", {}, "ריפו ציבורי לא נספר במכסת דקות הבנייה של GitHub")),
+    h("span", { class: "knob" }));
+  openSheet(h("h3", {}, "הגדרות"), h("p", { class: "lead" }, h("span", {}, "מחובר ל-GitHub בתור "), h("bdi", {}, "@" + st.login)),
+    sw,
+    h("div", { class: "menu", style: "margin-top:var(--s3)" },
+      h("button", { onclick: () => { closeSheet(); importRepos(); } }, icon("refresh"), h("span", {}, "ייבוא אפליקציות מ-GitHub"), icon("chev", "chev")),
+      h("button", { onclick: disconnect }, icon("x"), h("span", { style: "color:var(--danger)" }, "ניתוק GitHub"), h("span"))));
+}
+async function importRepos() {
+  toast("מחפש ב-GitHub ריפואים apk-*…");
+  try {
+    const r = await api("/api/apk/import", { body: {} });
+    toast(r.added.length ? `יובאו: ${r.added.join(", ")}` : "לא נמצאו ריפואים חדשים לייבוא.");
+    renderHome();
+  } catch (e) { toast(e.message); }
+}
+async function disconnect() {
+  if (tg && tg.showConfirm) {
+    const ok = await new Promise((res) => tg.showConfirm("לנתק את GitHub? הטוקן יימחק מהבוט. הריפואים נשארים.", res));
+    if (!ok) return;
+  }
+  try { await api("/api/apk/github/off", { body: {} }); closeSheet(); toast("GitHub נותק"); renderHome(); }
+  catch (e) { toast(e.message); }
+}
+
+/* ============================================================ new app */
+const MODES = [
+  { id: "url", icon: "globe", t: "אתר", d: "אפליקציה שפותחת כתובת קיימת, עם מסך \"אין חיבור\"" },
+  { id: "zip", icon: "pkg", t: "קובץ zip", d: "אתר (index.html) או פרויקט Android Studio" },
+  { id: "ai", icon: "spark", t: "תיאור", d: "ה-AI כותב את האפליקציה בשבילכם" },
+];
+function renderNew() {
+  title("אפליקציה חדשה");
+  $("#who").classList.add("hidden"); $("#setBtn").classList.add("hidden");
+  const f = S.flow = { mode: "url", name: "", url: "", desc: "", upload: null, uploadInfo: null, icon: null, iconUrl: "",
+    slug: "", slugTouched: false, private: S.state ? S.state.private_default : true };
+  const body = h("div");
+  const go_ = h("button", { class: "btn primary", onclick: submitNew }, "בנייה");
+  cta(go_);
+  const draw = () => { body.replaceChildren(...formParts(f, draw)); validate(); };
+  const validate = () => {
+    const ok = f.name.trim() && (f.mode === "url" ? /\./.test(f.url) : f.mode === "zip" ? !!f.upload : f.desc.trim().length >= 10);
+    go_.disabled = !ok;
+  };
+  f.validate = validate;
+  const parts = [];
+  if (S.state && S.state.self_url) {
+    parts.push(h("button", { class: "shortcut", onclick: () => {
+      tap(); f.mode = "url"; f.url = S.state.self_url; if (!f.name) f.name = "האפליקציה שלי"; draw(); suggestSlug(f, draw);
+    } }, icon("phone"), "האפליקציה של הבוט הזה, כ-APK"));
+  }
+  parts.push(h("div", { class: "label", style: "margin-bottom:var(--s2)" }, "ממה בונים?"));
+  const opts = h("div", { class: "options", role: "radiogroup", "aria-label": "מקור" });
+  const drawOpts = () => opts.replaceChildren(...MODES.map((m) => h("button", { class: "opt", role: "radio", "aria-checked": String(f.mode === m.id),
+    onclick: () => { tap(); f.mode = m.id; drawOpts(); draw(); } },
+    h("span", { class: "ic" }, icon(m.icon)), h("span", {}, h("b", {}, m.t), h("small", {}, m.d)), h("span", { class: "radio" }))));
+  drawOpts();
+  parts.push(opts, body);
+  screen(...parts);
+  draw();
+}
+let slugT;
+function suggestSlug(f, draw) {
+  if (f.slugTouched) return;
+  clearTimeout(slugT);
+  slugT = setTimeout(async () => {
+    try { const r = await api("/api/apk/slug?name=" + encodeURIComponent(f.name || "app")); if (!f.slugTouched) { f.slug = r.slug; f.pkg = r.package; const el = $("#slug"); if (el) el.value = r.slug; const pk = $("#pkg"); if (pk) pk.textContent = r.package; } } catch {}
+  }, 350);
+}
+function formParts(f, draw) {
+  const out = [];
+  const name = h("input", { class: "input", id: "nm", maxlength: "30", value: f.name, autocomplete: "off",
+    oninput: (e) => { f.name = e.target.value; f.validate(); suggestSlug(f, draw); } });
+  out.push(h("div", { class: "field" }, h("label", { for: "nm" }, "שם האפליקציה"), name,
+    h("div", { class: "help" }, "השם שמופיע מתחת לאייקון בטלפון. עד 30 תווים.")));
+  if (f.mode === "url") {
+    out.push(h("div", { class: "field" }, h("label", { for: "url" }, "כתובת האתר"),
+      h("input", { class: "input ltr", id: "url", type: "url", inputmode: "url", dir: "ltr", placeholder: "https://example.com",
+        value: f.url, autocomplete: "url", oninput: (e) => { f.url = e.target.value; f.validate(); } })));
+  } else if (f.mode === "zip") {
+    const pick = h("input", { type: "file", accept: ".zip,application/zip", class: "hidden", id: "zipf" });
+    const drop = h("button", { class: "drop" + (f.upload ? " ok" : ""), onclick: () => pick.click() },
+      f.upload ? [icon("check", "s24"), h("b", {}, f.uploadInfo.mode === "native" ? "פרויקט אנדרואיד" : "אתר"),
+        h("span", {}, `${f.uploadInfo.files} קבצים · ${mb(f.uploadInfo.size)} · לחצו להחלפה`)]
+        : [icon("upload", "s24"), h("b", {}, "בחירת קובץ zip"), h("span", {}, "עד 20MB. אתר: התיקייה עם index.html. אנדרואיד: התיקייה עם settings.gradle.")]);
+    pick.onchange = async () => {
+      const file = pick.files[0]; if (!file) return;
+      drop.replaceChildren(h("span", { class: "spin" }), h("b", {}, "מעלה ובודק…"));
+      try { const r = await upload(file, "zip"); f.upload = r.id; f.uploadInfo = r; haptic("success"); }
+      catch (e) { f.upload = null; toast(e.message); haptic("error"); }
+      draw();
+    };
+    out.push(h("div", { class: "field" }, h("span", { class: "label" }, "הקוד"), drop, pick));
+  } else {
+    out.push(h("div", { class: "field" }, h("label", { for: "desc" }, "תיאור האפליקציה"),
+      h("textarea", { class: "input", id: "desc", maxlength: "4000",
+        placeholder: "למשל: רשימת קניות משפחתית עם קטגוריות, סימון מה נקנה ושיתוף בוואטסאפ. צבעים רגועים, מצב כהה.",
+        oninput: (e) => { f.desc = e.target.value; f.validate(); } }, f.desc),
+      h("div", { class: "help" }, "מה האפליקציה עושה, אילו מסכים יש בה ואיזה סגנון. ככל שתפרטו יותר, התוצאה תהיה מדויקת יותר.")));
+  }
+  if (!(f.mode === "zip" && f.uploadInfo && f.uploadInfo.mode === "native")) {
+    const ipick = h("input", { type: "file", accept: "image/*", class: "hidden" });
+    ipick.onchange = async () => {
+      const file = ipick.files[0]; if (!file) return;
+      try { const r = await upload(file, "image"); f.icon = r.id; f.iconUrl = URL.createObjectURL(file); draw(); }
+      catch (e) { toast(e.message); }
+    };
+    const preview = f.iconUrl ? h("div", { class: "appicon" }, h("img", { src: f.iconUrl, alt: "" }))
+      : appIcon({ name: f.name || "A", color: "#0F766E" });
+    out.push(h("div", { class: "field" }, h("span", { class: "label" }, "אייקון"),
+      h("div", { class: "iconpick" }, preview,
+        h("button", { class: "btn ghost", onclick: () => ipick.click() }, icon("image"), f.icon ? "החלפת תמונה" : "העלאת תמונה"),
+        f.icon ? h("button", { class: "btn quiet", onclick: () => { f.icon = null; f.iconUrl = ""; draw(); } }, "אוטומטי") : null),
+      h("div", { class: "help" }, f.icon ? "התמונה שלכם תהיה האייקון." : "בלי תמונה, האייקון נבנה מהאות הראשונה של השם."), ipick));
+  }
+  out.push(h("div", { class: "field" }, h("label", { for: "slug" }, "שם הריפו ב-GitHub"),
+    h("div", { class: "prefixed" }, h("span", {}, "apk-"),
+      h("input", { class: "input ltr", id: "slug", dir: "ltr", value: f.slug, autocomplete: "off", spellcheck: "false",
+        oninput: (e) => { f.slugTouched = true; f.slug = e.target.value; } })),
+    h("div", { class: "help" }, "חבילה: ", h("bdi", { id: "pkg", class: "ltr" }, f.pkg || "—"), ". אם השם תפוס, יתווסף לו מספר.")));
+  const sw = h("button", { class: "switch", role: "switch", "aria-checked": String(f.private), onclick: () => {
+    f.private = !f.private; sw.setAttribute("aria-checked", String(f.private)); tap(); } },
+    h("span", { class: "t" }, h("b", {}, "ריפו פרטי"), h("small", {}, "רק אתם רואים את הקוד")), h("span", { class: "knob" }));
+  out.push(sw);
+  if (!f.slug) suggestSlug(f, draw);
+  return out;
+}
+async function submitNew() {
+  const f = S.flow;
+  const btn = $("#cta .btn"); btn.disabled = true; btn.replaceChildren(h("span", { class: "spin" }), "שולח…");
+  try {
+    const r = await api("/api/apk/apps", { body: { name: f.name.trim(), mode: f.mode, url: f.url.trim(), description: f.desc,
+      upload: f.upload || "", icon: f.icon || "", slug: f.slugTouched ? f.slug : "", private: f.private } });
+    haptic("success");
+    go("task", { id: r.task, label: f.name.trim() }, "replace");
+  } catch (e) {
+    toast(e.message); haptic("error"); btn.disabled = false; btn.replaceChildren("בנייה");
+  }
+}
+
+/* ============================================================ a long task (AI writing, committing, starting the build) */
+function renderTask({ id, label, appId }) {
+  title(label || "מכין…");
+  cta(null);
+  const text = h("p", { "aria-live": "polite" }, "מתחיל…");
+  screen(h("div", { class: "state" }, h("div", { class: "mark" }, h("span", { class: "spin", style: "width:26px;height:26px" })),
+    h("h2", {}, "מכין את הבנייה"), text,
+    h("p", { style: "color:var(--faint);font-size:var(--t12)" }, "אפשר לסגור את המסך. כשה-APK מוכן הוא נשלח גם לצ'אט.")));
+  const poll = async () => {
+    if (S.view !== "task") return;
+    let t;
+    try { t = await api("/api/apk/tasks/" + id); } catch (e) { text.textContent = e.message; return; }
+    text.textContent = t.text || "";
+    if (t.status === "done") { haptic("success"); go("app", t.app_id, "replace"); return; }
+    if (t.status === "error") {
+      haptic("error");
+      screen(stateBox("alert", "לא הצלחתי להתחיל", t.error,
+        h("button", { class: "btn ghost", onclick: () => back() }, "חזרה")));
+      return;
+    }
+    S.poll = setTimeout(poll, 1500);
+  };
+  poll();
+}
+
+/* ============================================================ one app */
+const WEB_STEPS = ["הורדת הקוד", "קריאת ההגדרות", "הכנת Java", "מפתח החתימה", "הכנת Node", "הכנת Python",
+  "יצירת פרויקט האנדרואיד", "בניית האפליקציה", "חתימה ובדיקה", "פרסום הגרסה"];
+const NATIVE_STEPS = ["הורדת הקוד", "קריאת ההגדרות", "הכנת Java", "מפתח החתימה", "בניית האפליקציה", "חתימה ובדיקה", "פרסום הגרסה"];
+async function renderApp(id, quiet = false) {
+  $("#who").classList.add("hidden"); $("#setBtn").classList.add("hidden");
+  if (!S.app || S.app.app.id !== id) screen(h("div", { class: "sk", style: "height:120px;border-radius:var(--r-lg);margin-bottom:var(--s4)" }),
+    h("div", { class: "sk", style: "height:220px;border-radius:var(--r-lg)" }));
+  let d;
+  try { d = S.app = await api("/api/apk/apps/" + id); }
+  catch (e) { return screen(failBox(e, () => renderApp(id))); }
+  if (S.view !== "app") return;
+  const a = d.app;
+  title(a.name);
+  const last = d.builds[0];
+  const okBuild = d.builds.find((b) => b.status === "ok");
+  const parts = [
+    h("div", { class: "hero" }, appIcon(a, "xl"), h("div", {}, h("h2", {}, a.name),
+      h("p", {}, a.version ? [ver(a.version), " · ", ago(a.updated)] : "עוד לא נבנתה גרסה"))),
+    h("div", { class: "facts" },
+      h("span", { class: "fact" }, icon(a.mode === "url" ? "globe" : a.mode === "ai" ? "spark" : "pkg", "s16"), a.mode_he),
+      h("span", { class: "fact" }, icon("lock", "s16"), a.private ? "ריפו פרטי" : "ריפו ציבורי"),
+      a.mode === "native" ? h("span", { class: "fact" }, icon("cup", "s16"), "Java " + a.java) : null),
+  ];
+  if (d.active) parts.push(buildLine(d.active, a));
+  else if (last && last.status === "failed") parts.push(failCard(last));
+  if (okBuild && !d.active) {
+    parts.push(h("div", { class: "card" }, h("h3", {}, ["הגרסה ", ver(okBuild.version)]),
+      h("p", { class: "sub" }, [okBuild.size ? mb(okBuild.size) : "", okBuild.note ? " · " + okBuild.note : ""].join("")),
+      h("div", { class: "row-btns" },
+        h("button", { class: "btn primary", onclick: (e) => download(okBuild, e.currentTarget) }, icon("download"), "הורדה"),
+        h("button", { class: "btn ghost", onclick: (e) => sendToChat(okBuild, e.currentTarget) }, icon("send"), "לצ'אט"))));
+  }
+  parts.push(h("div", { class: "sec-title" }, "שדרוג"), upgradeMenu(a, !!d.active || d.busy));
+  parts.push(h("div", { class: "sec-title" }, "פרטים"), h("div", { class: "menu" },
+    h("a", { href: "https://github.com/" + a.repo, onclick: (e) => { e.preventDefault(); openExternal("https://github.com/" + a.repo); } },
+      icon("branch"), h("span", {}, h("bdi", { class: "ltr" }, a.repo)), icon("ext", "chev")),
+    h("div", { style: "display:grid;grid-template-columns:24px 1fr;gap:var(--s3);align-items:center;min-height:56px;padding:0 var(--s4);border-top:1px solid var(--line)" },
+      icon("pkg"), h("span", {}, h("small", { style: "display:block" }, "חבילה"), h("bdi", { class: "ltr", style: "font-size:var(--t14)" }, a.package))),
+    a.has_key ? h("button", { onclick: sendKey }, icon("key"), h("span", {}, "גיבוי מפתח החתימה ", h("small", {}, "(נשלח לצ'אט)")), icon("chev", "chev")) : null));
+  if (d.builds.length) {
+    parts.push(h("div", { class: "sec-title" }, "היסטוריה"), h("div", { class: "hist" }, d.builds.map(histRow)));
+  }
+  parts.push(h("div", { style: "margin-top:var(--s5);text-align:center" },
+    h("button", { class: "btn quiet danger", onclick: removeApp }, icon("trash", "s16"), "הסרה מהרשימה")));
+  cta(null);
+  S.quiet = quiet; screen(...parts); S.quiet = false;
+  if (d.active || d.busy) S.poll = setTimeout(() => S.view === "app" && S.app && S.app.app.id === id && renderApp(id, true), 4000);
+
+  async function sendKey() {
+    try { await api(`/api/apk/apps/${a.id}/key`, { body: {} }); toast("המפתח והסיסמה נשלחו לצ'אט. שמרו אותם במקום בטוח."); }
+    catch (e) { toast(e.message); }
+  }
+  async function removeApp() {
+    const ask = "להסיר את " + a.name + " מהרשימה? הריפו ב-GitHub נשאר, ואפשר להחזיר אותו בייבוא.";
+    const ok = tg && tg.showConfirm ? await new Promise((res) => tg.showConfirm(ask, res)) : confirm(ask);
+    if (!ok) return;
+    try { await api("/api/apk/apps/" + a.id, { method: "DELETE" }); toast("הוסרה מהרשימה"); back(); }
+    catch (e) { toast(e.message); }
+  }
+}
+function buildLine(b, a) {
+  const known = a.mode === "native" ? NATIVE_STEPS : WEB_STEPS;
+  const steps = b.steps && b.steps.length ? b.steps.filter((s) => s.conclusion !== "skipped")
+    : known.map((n) => ({ name: n, status: "queued", conclusion: "" }));
+  const done = steps.filter((s) => s.conclusion === "success").length;
+  const elapsed = Math.max(0, Math.round(Date.now() / 1000 - b.created));
+  const items = steps.map((s, i) => {
+    const cls = s.conclusion === "success" ? "done" : s.conclusion === "failure" ? "bad" : s.status === "in_progress" ? "now" : "";
+    return h("li", { class: cls }, h("span", { class: "n" }, cls === "done" ? icon("check", "s16") : cls === "bad" ? icon("x", "s16")
+      : h("span", { class: "num", style: "font-size:var(--t12);font-weight:800" }, String(i + 1))), h("span", {}, s.name),
+      cls === "now" ? h("span", { class: "tm" }, "עכשיו") : h("span"));
+  });
+  return h("div", { class: "card", "aria-live": "polite" },
+    h("h3", {}, ["בונה את ", ver(b.version)]),
+    h("p", { class: "sub" }, b.steps && b.steps.length ? `${b.kind_he} · ${Math.floor(elapsed / 60)}:${String(elapsed % 60).padStart(2, "0")} דקות`
+      : "ממתין שהבנייה תתחיל ב-GitHub…"),
+    h("div", { class: "bar" }, h("i", { style: `width:${Math.max(4, Math.round(done / steps.length * 100))}%` })),
+    h("ol", { class: "line" }, items),
+    h("div", { style: "margin-top:var(--s3)" }, h("button", { class: "btn quiet", onclick: async (e) => {
+      e.currentTarget.disabled = true;
+      try { await api(`/api/apk/builds/${b.id}/cancel`, { body: {} }); toast("הבנייה בוטלה"); renderApp(a.id, true); }
+      catch (err) { toast(err.message); }
+    } }, icon("stop", "s16"), "ביטול הבנייה")));
+}
+function failCard(b) {
+  return h("div", { class: "card fail" }, h("h3", {}, icon("alert"), ["הבנייה של ", ver(b.version), " נכשלה"]),
+    h("p", { class: "why" }, b.error || "הבנייה נכשלה."),
+    h("div", { class: "actions" },
+      h("button", { class: "btn primary", onclick: async (e) => {
+        e.currentTarget.disabled = true;
+        try { const r = await api(`/api/apk/builds/${b.id}/fix`, { body: {} }); go("task", { id: r.task, label: "תיקון אוטומטי" }); }
+        catch (err) { toast(err.message); e.currentTarget.disabled = false; }
+      } }, icon("wrench"), "תיקון אוטומטי"),
+      h("div", { class: "row-btns" },
+        h("button", { class: "btn ghost", onclick: async (e) => {
+          e.currentTarget.disabled = true;
+          try { await api(`/api/apk/builds/${b.id}/retry`, { body: {} }); toast("הבנייה התחילה שוב"); renderApp(S.app.app.id, true); }
+          catch (err) { toast(err.message); e.currentTarget.disabled = false; }
+        } }, icon("refresh"), "נסה שוב"),
+        h("button", { class: "btn ghost", onclick: () => showLog(b) }, icon("file"), "הלוג"))));
+}
+async function showLog(b) {
+  try {
+    const r = await api(`/api/apk/builds/${b.id}/log`);
+    openSheet(h("h3", {}, "מהלוג של הבנייה"), h("pre", { class: "log" }, r.log || r.error || "אין לוג שמור."),
+      r.run_url ? h("button", { class: "btn quiet", style: "margin-top:var(--s3)", onclick: () => openExternal(r.run_url) }, icon("ext", "s16"), "הלוג המלא ב-GitHub") : null);
+  } catch (e) { toast(e.message); }
+}
+function histRow(b) {
+  const st = b.status === "ok" ? "ok" : b.status === "failed" ? "failed" : "";
+  return h("div", { class: "hrow" }, h("span", { class: "v " + st }, ver(b.version)),
+    h("div", { class: "l" }, h("b", {}, b.kind_he + (b.status === "failed" ? " · נכשלה" : b.status === "ok" ? "" : " · בתהליך")),
+      h("small", {}, [ago(b.created), b.note ? " · " + b.note : ""].join(""))),
+    b.status === "ok" ? h("button", { class: "mini-btn", "aria-label": "הורדת " + b.version, onclick: (e) => download(b, e.currentTarget) }, icon("download"))
+      : b.status === "failed" ? h("button", { class: "mini-btn", "aria-label": "הלוג", onclick: () => showLog(b) }, icon("file")) : h("span"));
+}
+function upgradeMenu(a, busy) {
+  const row = (ic, label, sub, fn) => h("button", { onclick: () => {
+    if (busy) return toast("יש בנייה פעילה. חכו שתסתיים, או בטלו אותה.");
+    tap(); fn();
+  } }, icon(ic), h("span", {}, label, sub ? h("small", { style: "display:block" }, sub) : null), icon("chev", "chev"));
+  const items = [
+    row("spark", "שדרוג לפי תיאור", "ה-AI משנה את הקוד לפי מה שתכתבו", () => upgradeText(a)),
+    row("pkg", "קוד חדש מקובץ zip", "מחליף את הקוד. המפתח והחבילה נשארים", () => upgradeZip(a)),
+  ];
+  if (a.mode !== "native") {
+    items.push(row("globe", "כתובת חדשה", a.mode === "url" ? a.url : "הופך את האפליקציה לאתר עטוף", () => upgradeUrl(a)));
+    items.push(row("image", "אייקון חדש", null, () => upgradeIcon(a)));
+  } else {
+    items.push(row("cup", `מעבר ל-Java ${a.java === "21" ? "17" : "21"}`, "כשהבנייה נכשלת בגלל גרסת Java", () => startUpgrade(a, { kind: "java" })));
+  }
+  items.push(row("refresh", "בנייה מחדש", "אותו קוד, גרסה חדשה", () => startUpgrade(a, { kind: "rebuild" })));
+  return h("div", { class: "menu" }, items);
+}
+async function startUpgrade(a, body) {
+  try { const r = await api(`/api/apk/apps/${a.id}/upgrade`, { body }); closeSheet(); go("task", { id: r.task, label: a.name }); }
+  catch (e) { toast(e.message); haptic("error"); }
+}
+function upgradeText(a) {
+  const ta = h("textarea", { class: "input", id: "req", maxlength: "4000", placeholder: "למשל: תוסיף מצב כהה וכפתור שיתוף בראש המסך" });
+  openSheet(h("h3", {}, "מה לשנות ב-" + a.name + "?"), h("div", { class: "field" }, h("label", { for: "req", class: "hidden" }, "השינוי"), ta),
+    h("button", { class: "btn primary block", onclick: () => ta.value.trim().length >= 3 ? startUpgrade(a, { kind: "ai", request: ta.value.trim() }) : toast("כתבו מה לשנות.") },
+      icon("spark"), "שדרוג"));
+}
+function upgradeUrl(a) {
+  const inp = h("input", { class: "input ltr", type: "url", dir: "ltr", inputmode: "url", value: a.url || "", placeholder: "https://" });
+  openSheet(h("h3", {}, "כתובת חדשה"), h("div", { class: "field" }, inp),
+    h("button", { class: "btn primary block", onclick: () => startUpgrade(a, { kind: "url", url: inp.value.trim() }) }, "שמירה ובנייה"));
+}
+function filePicker(accept, cb) {
+  const i = h("input", { type: "file", accept, class: "hidden" });
+  document.body.append(i);
+  i.onchange = () => { const f = i.files[0]; i.remove(); if (f) cb(f); };
+  i.click();
+}
+function upgradeZip(a) {
+  filePicker(".zip,application/zip", async (file) => {
+    toast("מעלה ובודק את הקובץ…");
+    try {
+      const r = await upload(file, "zip");
+      const ok = tg && tg.showConfirm ? await new Promise((res) => tg.showConfirm(
+        `להחליף את הקוד של ${a.name} ב${r.mode === "native" ? "פרויקט אנדרואיד" : "אתר"} (${r.files} קבצים)?`, res)) : true;
+      if (ok) startUpgrade(a, { kind: "zip", upload: r.id });
+    } catch (e) { toast(e.message); }
+  });
+}
+function upgradeIcon(a) {
+  filePicker("image/*", async (file) => {
+    try { const r = await upload(file, "image"); startUpgrade(a, { kind: "icon", icon: r.id }); } catch (e) { toast(e.message); }
+  });
+}
+async function download(b, btn) {
+  if (btn) btn.disabled = true;
+  try {
+    const r = await api(`/api/apk/builds/${b.id}/link`);
+    const url = new URL(BASE + r.path, location.href).href;
+    if (tg && tg.downloadFile && tg.isVersionAtLeast && tg.isVersionAtLeast("8.0")) {
+      tg.downloadFile({ url, file_name: r.file_name });
+    } else if (tg && tg.openLink) {
+      tg.openLink(url);
+    } else {
+      const a = h("a", { href: url, download: r.file_name }); document.body.append(a); a.click(); a.remove();
+    }
+  } catch (e) { toast(e.message); }
+  if (btn) btn.disabled = false;
+}
+async function sendToChat(b, btn) {
+  btn.disabled = true;
+  try { await api(`/api/apk/builds/${b.id}/send`, { body: {} }); haptic("success"); toast("נשלח לצ'אט עם הבוט"); }
+  catch (e) { toast(e.message); }
+  btn.disabled = false;
+}
+
+/* ============================================================ start */
+views.push(["home", null]);
+const startApp = new URLSearchParams(location.hash.slice(1)).get("app");
+renderHome().then(() => { if (startApp && S.state && S.state.connected) go("app", Number(startApp)); });
+</script>
+</body>
+</html>

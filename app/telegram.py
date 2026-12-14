@@ -1,0 +1,84 @@
+import os
+
+import httpx
+
+
+class TGError(Exception):
+    def __init__(self, method: str, description: str, code: int = 0):
+        super().__init__(f"{method}: {description}")
+        self.method = method
+        self.description = description
+        self.code = code
+
+
+class TG:
+    def __init__(self, token: str, client: httpx.AsyncClient):
+        self.token = token
+        self.client = client
+        self.base = f"https://api.telegram.org/bot{token}/"
+
+    async def call(self, method: str, http_timeout: float = 30, **params):
+        try:
+            r = await self.client.post(self.base + method, json=params, timeout=http_timeout)
+            data = r.json()
+        except (httpx.HTTPError, ValueError) as e:
+            raise TGError(method, f"network error: {type(e).__name__}") from None
+        if not data.get("ok"):
+            raise TGError(method, data.get("description", "unknown error"), data.get("error_code", 0))
+        return data["result"]
+
+    async def send_message(self, chat_id: int, text: str, **kw):
+        # Telegram caps messages at 4096 chars
+        chunks = [text[i:i + 4000] for i in range(0, len(text), 4000)] or [""]
+        last = None
+        for i, c in enumerate(chunks):
+            extra = kw if i == len(chunks) - 1 else {}
+            last = await self.call("sendMessage", chat_id=chat_id, text=c, **extra)
+        return last
+
+    async def send_document_bytes(self, chat_id: int, filename: str, data: bytes, caption: str = "",
+                                  reply_markup: dict | None = None):
+        import json as _json
+        files = {"document": (filename, data)}
+        form = {"chat_id": str(chat_id), "caption": caption[:1020]}
+        if reply_markup:
+            form["reply_markup"] = _json.dumps(reply_markup)
+        r = await self.client.post(self.base + "sendDocument", data=form, files=files,
+                                   timeout=60 + len(data) // 200_000)
+        j = r.json()
+        if not j.get("ok"):
+            raise TGError("sendDocument", j.get("description", "unknown"), j.get("error_code", 0))
+        return j["result"]
+
+    async def send_photo_bytes(self, chat_id: int, data: bytes, caption: str = "", reply_markup: dict | None = None):
+        import json as _json
+        form = {"chat_id": str(chat_id), "caption": caption[:1020]}
+        if reply_markup:
+            form["reply_markup"] = _json.dumps(reply_markup)
+        r = await self.client.post(self.base + "sendPhoto", data=form, files={"photo": ("screen.jpg", data)}, timeout=60)
+        j = r.json()
+        if not j.get("ok"):
+            raise TGError("sendPhoto", j.get("description", "unknown"), j.get("error_code", 0))
+        return j["result"]
+
+    async def download(self, file_id: str) -> bytes:
+        info = await self.call("getFile", file_id=file_id)
+        r = await self.client.get(
+            f"https://api.telegram.org/file/bot{self.token}/{info['file_path']}", timeout=60
+        )
+        r.raise_for_status()
+        return r.content
+
+    async def send_file_path(self, chat_id: int, path: str, caption: str = "", as_video: bool = False):
+        """Upload a local file with the plain Bot API (limit: 50MB). Returns the sent message dict."""
+        method, field = ("sendVideo", "video") if as_video else ("sendDocument", "document")
+        data = {"chat_id": str(chat_id), "caption": caption[:1000]}
+        if as_video:
+            data["supports_streaming"] = "true"
+        with open(path, "rb") as f:
+            r = await self.client.post(self.base + method, data=data,
+                                       files={field: (os.path.basename(path), f)}, timeout=900)
+        j = r.json()
+        if not j.get("ok"):
+            raise TGError(method, j.get("description", "unknown"), j.get("error_code", 0))
+        return j["result"]

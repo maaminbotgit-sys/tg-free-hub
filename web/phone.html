@@ -1,0 +1,202 @@
+<!doctype html>
+<html lang="he" dir="rtl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>שליטה בטלפון</title>
+<script src="https://telegram.org/js/telegram-web-app.js"></script>
+<link href="https://fonts.googleapis.com/css2?family=Rubik:wght@400;500;700&display=swap" rel="stylesheet">
+<script src="config.js"></script>
+<style>
+:root{
+  --bg:var(--tg-theme-bg-color,#f2f5f8); --card:var(--tg-theme-secondary-bg-color,#fff);
+  --ink:var(--tg-theme-text-color,#17212b); --mute:var(--tg-theme-hint-color,#6b7a8a);
+  --accent:var(--tg-theme-button-color,#0b6e6e); --accent-ink:var(--tg-theme-button-text-color,#fff);
+  --line:color-mix(in srgb,var(--ink) 12%,transparent); --warn:#b7791f; --bad:#c0392b; --ok:#1e8e5a;
+  --safe-b:env(safe-area-inset-bottom,0px);
+}
+*{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
+html,body{margin:0;min-height:100%}
+body{background:var(--bg);color:var(--ink);font:16px/1.5 Rubik,system-ui,-apple-system,"Segoe UI",Arial,sans-serif;
+  padding:0 12px calc(86px + var(--safe-b))}
+button,input,textarea{font:inherit;color:inherit}
+header{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:14px 0 8px}
+header h1{font-size:20px;margin:0}
+.chip{border:1px solid var(--line);border-radius:99px;padding:2px 12px;font-size:14px;background:var(--card)}
+.chip.awaiting_approval,.chip.needs_help{border-color:var(--warn);color:var(--warn)}
+.chip.executing,.chip.thinking{border-color:var(--accent);color:var(--accent)}
+.chip.manual{border-color:var(--bad);color:var(--bad)}
+.chip.done{border-color:var(--ok);color:var(--ok)}
+.field{width:100%;padding:12px 14px;border-radius:12px;border:1px solid var(--line);background:var(--card)}
+.btn{background:var(--accent);color:var(--accent-ink);border:0;border-radius:12px;padding:11px 16px;font-weight:500;cursor:pointer}
+.btn.ghost{background:none;color:var(--accent);border:1px solid var(--line)}
+.btn.ok{background:var(--ok)} .btn.no{background:none;color:var(--bad);border:1px solid var(--bad)}
+.btn:disabled{opacity:.5}
+.row{display:flex;gap:8px;flex-wrap:wrap;align-items:center}
+.hint{color:var(--mute);font-size:13px}
+.stage{display:flex;justify-content:center;background:#0e1620;border-radius:16px;padding:8px;position:relative}
+#screen{max-height:58vh;max-width:100%;border-radius:10px;display:block;touch-action:manipulation}
+#screen.manual{outline:3px solid var(--bad);cursor:crosshair}
+.banner{display:none;position:absolute;inset-inline:8px;top:8px;background:var(--bad);color:#fff;border-radius:10px;padding:4px 10px;font-size:14px;text-align:center}
+.banner.on{display:block}
+.card{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:12px;margin-top:10px}
+.card h3{margin:0 0 6px;font-size:17px}
+.card.attn{border-color:var(--warn);box-shadow:0 0 0 2px color-mix(in srgb,var(--warn) 25%,transparent)}
+.flag{color:var(--bad);font-weight:500}
+.log{max-height:260px;overflow:auto;font-size:14px;margin-top:6px}
+.log div{padding:4px 0;border-bottom:1px solid var(--line)}
+.hidden{display:none!important}
+#estop{position:fixed;inset-inline:12px;bottom:calc(12px + var(--safe-b));height:58px;border-radius:16px;border:0;
+  background:#d62828;color:#fff;font-size:20px;font-weight:700;box-shadow:0 6px 20px rgba(214,40,40,.45);cursor:pointer;z-index:10}
+#toast{position:fixed;inset-inline:16px;bottom:calc(86px + var(--safe-b));background:var(--ink);color:var(--bg);padding:10px 14px;
+  border-radius:12px;opacity:0;transition:.2s;pointer-events:none;text-align:center}
+#toast.show{opacity:1}
+:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+</style>
+</head>
+<body>
+<header><h1>📱 שליטה בטלפון</h1><span id="chip" class="chip">מתחבר…</span></header>
+<div id="warn" class="card hidden"></div>
+
+<div class="stage"><div id="banner" class="banner">🖐 שליטה ידנית פעילה: לחיצה על התמונה מבצעת לחיצה במכשיר</div>
+  <img id="screen" alt="מסך הטלפון" width="360" src="data:image/gif;base64,R0lGODlhAQABAAAAACH5BAEKAAEALAAAAAABAAEAAAICTAEAOw=="></div>
+
+<div id="approval" class="card attn hidden"></div>
+
+<div class="card">
+  <h3>משימה חדשה</h3>
+  <div class="row"><input id="goal" class="field" style="flex:1;min-width:200px" placeholder="למשל: פתח הגדרות והפעל Wi-Fi" aria-label="משימה">
+    <button id="start" class="btn">▶️ התחל</button></div>
+  <p class="hint">הסוכן יציע צעד אחד בכל פעם, ויחכה לאישור שלך. הוא ינתח צילומי מסך (הם נשלחים לספק ה-AI).</p>
+</div>
+
+<div class="card">
+  <div class="row" style="justify-content:space-between"><h3 style="margin:0">שליטה ידנית</h3>
+    <button id="manualBtn" class="btn ghost">🖐 קח שליטה</button></div>
+  <div id="manualBar" class="row hidden" style="margin-top:8px">
+    <button class="btn ghost" data-key="back">⬅️ חזרה</button><button class="btn ghost" data-key="home">🏠 בית</button>
+    <button class="btn ghost" data-key="recent">🗂 אחרונות</button>
+    <button class="btn ghost" data-swipe="up">🔼 גלול למעלה</button><button class="btn ghost" data-swipe="down">🔽 גלול למטה</button>
+    <input id="typeIn" class="field" style="flex:1;min-width:160px" placeholder="טקסט להקלדה (אנגלית בלי הגדרות נוספות)" dir="ltr">
+    <button id="typeBtn" class="btn ghost">⌨️ הקלד</button>
+    <button id="giveBack" class="btn">↩️ החזר שליטה לסוכן</button>
+  </div>
+</div>
+
+<div class="card"><h3>📜 יומן פעולות</h3><div id="log" class="log"><span class="hint">אין רישומים עדיין.</span></div></div>
+
+<button id="estop" aria-label="עצירת חירום">🛑 עצירת חירום</button>
+<div id="toast" role="status" aria-live="polite"></div>
+
+<script>
+"use strict";
+const tg = window.Telegram && Telegram.WebApp; if (tg) { tg.ready(); tg.expand(); }
+const BASE = (window.APP_CONFIG && APP_CONFIG.API_BASE || "").replace(/\/$/, "");
+const $ = (s) => document.querySelector(s);
+const token = localStorage.getItem("hub_token") || "";
+const NAMES = { idle: "פנוי", thinking: "חושב…", awaiting_approval: "ממתין לאישורך", executing: "מבצע", manual: "שליטה ידנית",
+  needs_help: "ממתין להנחיה", stopped: "נעצר", done: "הסתיים", error: "שגיאה", hello: "מחובר" };
+let state = { state: "idle", pending: null, sid: 0, manual: false };
+
+function h(tag, attrs, ...kids) {
+  const el = document.createElement(tag);
+  for (const [k, v] of Object.entries(attrs || {})) {
+    if (k === "class") el.className = v; else if (k.startsWith("on")) el.addEventListener(k.slice(2), v);
+    else if (v != null && v !== false) el.setAttribute(k, v === true ? "" : v);
+  }
+  for (const c of kids.flat()) if (c != null && c !== false) el.append(c.nodeType ? c : document.createTextNode(c));
+  return el;
+}
+let tt; function toast(m) { const t = $("#toast"); t.textContent = m; t.classList.add("show"); clearTimeout(tt); tt = setTimeout(() => t.classList.remove("show"), 2800); }
+async function api(path, body, method) {
+  const headers = { "Content-Type": "application/json" };
+  if (tg && tg.initData) headers["X-Init-Data"] = tg.initData; else if (token) headers["Authorization"] = "Bearer " + token;
+  const r = await fetch(BASE + path, { method: method || (body ? "POST" : "GET"), headers, body: body ? JSON.stringify(body) : undefined });
+  let d = {}; try { d = await r.json(); } catch {}
+  if (!r.ok) throw new Error(d.detail || "שגיאה " + r.status);
+  return d;
+}
+const act = (fn) => async () => { try { await fn(); } catch (e) { toast(e.message); } };
+
+/* ---- rendering ---- */
+function setState(s, extra) {
+  state = { ...state, ...extra, state: s };
+  const chip = $("#chip"); chip.textContent = NAMES[s] || s; chip.className = "chip " + s;
+  const manual = s === "manual";
+  $("#screen").classList.toggle("manual", manual); $("#banner").classList.toggle("on", manual);
+  $("#manualBar").classList.toggle("hidden", !manual);
+  $("#manualBtn").textContent = manual ? "↩️ החזר שליטה לסוכן" : "🖐 קח שליטה";
+  $("#start").disabled = !["idle", "done", "stopped", "error"].includes(s);
+  if (!["awaiting_approval", "needs_help"].includes(s)) $("#approval").classList.add("hidden");
+}
+function showPending(p) {
+  const box = $("#approval"); box.classList.remove("hidden");
+  const isProblem = p.kind === "problem" || p.kind === "question";
+  const guide = h("input", { class: "field", placeholder: "הנחיה חדשה לסוכן…", style: "margin-top:8px" });
+  const sendGuide = act(async () => { if (guide.value.trim()) { await api("/api/phone/guide", { text: guide.value }); guide.value = ""; toast("ההנחיה נשלחה"); } });
+  box.replaceChildren(
+    h("h3", {}, isProblem ? "⚠️ עצרתי: " + (p.kind === "question" ? "שאלה" : "זיהיתי בעיה") : "🤖 צעד " + p.step + ": לאישורך"),
+    h("div", {}, isProblem ? p.what : "▶️ אני עומד: " + p.what),
+    p.why ? h("div", { class: "hint" }, "💭 למה: " + p.why) : null,
+    p.observation ? h("div", { class: "hint" }, "👁 אני רואה: " + p.observation) : null,
+    p.approve_what ? h("div", {}, "✅ מה אתה מאשר: " + p.approve_what) : null,
+    ...(p.flags || []).map((f) => h("div", { class: "flag" }, "⚠️ שים לב: " + f)),
+    isProblem ? null : h("div", { class: "hint" }, "הסימון האדום בתמונה מראה בדיוק איפה תתבצע הפעולה. שום דבר לא יבוצע לפני שתאשר."),
+    h("div", { class: "row", style: "margin-top:10px" },
+      isProblem ? h("button", { class: "btn", onclick: act(() => api("/api/phone/retry", { step: p.step })) }, "🔁 נסה שוב")
+                : h("button", { class: "btn ok", onclick: act(() => api("/api/phone/approve", { step: p.step })) }, "✅ אשר ביצוע"),
+      isProblem ? null : h("button", { class: "btn no", onclick: act(() => api("/api/phone/reject", { step: p.step, note: "" })) }, "❌ דחה")),
+    guide, h("button", { class: "btn ghost", style: "margin-top:6px", onclick: sendGuide }, "✏️ שלח הנחיה"));
+  box.scrollIntoView({ behavior: "smooth", block: "nearest" });
+}
+const KIND = { goal: "🎯", observe: "👁", proposal: "💡", approved: "✅", rejected: "❌", action: "▶️", result: "📋", anomaly: "⚠️", guidance: "✏️", manual: "🖐", stop: "🛑", done: "🏁", error: "❌" };
+async function refreshLog() {
+  try {
+    const r = await api("/api/phone/log?limit=120"); const box = $("#log");
+    box.replaceChildren(...(r.log.length ? r.log.map((l) => h("div", {}, new Date(l.ts * 1000).toLocaleTimeString("he-IL") + " " + (KIND[l.kind] || "") + " " + l.text)) : [h("span", { class: "hint" }, "אין רישומים עדיין.")]));
+    box.scrollTop = box.scrollHeight;
+  } catch {}
+}
+
+/* ---- live connection ---- */
+let ws, retry = 0;
+function connect() {
+  const url = (BASE || location.origin).replace(/^http/, "ws") + "/ws/phone";
+  ws = new WebSocket(url);
+  ws.onopen = () => { retry = 0; ws.send(JSON.stringify({ init_data: tg && tg.initData || null, token: token || null, live: true })); };
+  ws.onmessage = (m) => {
+    const ev = JSON.parse(m.data);
+    if (ev.jpg_b64 && (ev.type === "frame" || ev.type === "proposal" || ev.type === "problem")) $("#screen").src = "data:image/jpeg;base64," + ev.jpg_b64;
+    if (ev.type === "hello") { setState(ev.state, { sid: ev.sid }); if (ev.pending) showPending(ev.pending); refreshLog(); }
+    else if (ev.type === "state") { setState(ev.state, { sid: ev.sid }); refreshLog(); if (ev.summary) toast(ev.summary); }
+    else if (ev.type === "proposal" || ev.type === "problem") { setState(ev.state); showPending(ev); refreshLog(); if (navigator.vibrate) navigator.vibrate(120); }
+    else if (ev.type === "alert") toast(ev.text);
+  };
+  ws.onclose = (e) => { $("#chip").textContent = e.code >= 4400 ? "אין הרשאה" : "מנותק, מתחבר מחדש…"; if (e.code < 4400) setTimeout(connect, Math.min(1000 * ++retry, 8000)); };
+}
+
+/* ---- controls ---- */
+$("#start").onclick = act(async () => { const g = $("#goal").value.trim(); if (!g) return toast("כתוב משימה"); await api("/api/phone/start", { goal: g }); toast("התחלתי. מחכה לצעד הראשון"); });
+$("#estop").onclick = async () => { try { await api("/api/phone/stop", {}); toast("🛑 נעצר. לסוכן אין שליטה במכשיר"); } catch (e) { toast(e.message); } };
+$("#manualBtn").onclick = act(() => api("/api/phone/manual", { on: state.state !== "manual" }));
+$("#giveBack").onclick = act(() => api("/api/phone/manual", { on: false }));
+document.querySelectorAll("[data-key]").forEach((b) => b.onclick = act(() => api("/api/phone/manual-action", { kind: "key", key: b.dataset.key })));
+document.querySelectorAll("[data-swipe]").forEach((b) => b.onclick = act(() => api("/api/phone/manual-action", { kind: "swipe", x: 500, y: b.dataset.swipe === "down" ? 700 : 300, x2: 500, y2: b.dataset.swipe === "down" ? 300 : 700 })));
+$("#typeBtn").onclick = act(async () => { const t = $("#typeIn").value; if (t) { await api("/api/phone/manual-action", { kind: "type", text: t }); $("#typeIn").value = ""; } });
+$("#screen").addEventListener("click", act(async (e) => {
+  if (state.state !== "manual") return;                          // taps on the picture only act in manual mode
+  const r = e.target.getBoundingClientRect();
+  const x = Math.round(((e.clientX - r.left) / r.width) * 1000), y = Math.round(((e.clientY - r.top) / r.height) * 1000);
+  await api("/api/phone/manual-action", { kind: "tap", x, y });
+}));
+(async () => {
+  try {
+    const st = await api("/api/phone/status");
+    if (!st.enabled) { const w = $("#warn"); w.classList.remove("hidden"); w.textContent = "⚠️ השליטה בטלפון כבויה בשרת. הגדר PHONE_ENABLED=true (ראה PHONE_HE.md)."; }
+    setState(st.state, { sid: st.sid });
+  } catch (e) { $("#chip").textContent = "אין חיבור"; toast(e.message + ". פתח דרך הבוט או התחבר באפליקציה"); }
+  connect(); setInterval(refreshLog, 6000);
+})();
+</script>
+</body>
+</html>

@@ -1,0 +1,367 @@
+"""Admin screens inside the bot. Every button label is Hebrew. Callback data is `ad:<action>[:<arg>]`."""
+import time
+
+from . import conversations, insights
+from .ai.smart import MODE_HE, MODES, TIER_HE
+from .files import human_size
+from .tguser import store as tgstore
+from .telegram import TGError
+from .tguser.manager import TgUserError
+from .jobs import JobError
+from .movies import MovieError
+
+
+def _kb(rows):
+    return {"inline_keyboard": rows}
+
+
+def _b(text, data):
+    return {"text": text, "callback_data": data}
+
+
+BACK = [_b("⬅️ חזרה לתפריט הניהול", "ad:home")]
+
+
+class AdminUI:
+    def __init__(self, hub, bot):
+        self.hub = hub
+        self.bot = bot
+
+    async def say(self, chat, text, rows=None):
+        await self.hub.tg.send_message(chat, text, **({"reply_markup": _kb(rows)} if rows else {}))
+
+    # ------------------------------------------------------------------ entry
+    async def home(self, chat: int) -> None:
+        rows = [
+            [_b("📊 סקירה כללית", "ad:overview"), _b("🧠 מודלים ומפתחות", "ad:models")],
+            [_b("🎬 קטלוג הסרטים", "ad:movies"), _b("🎯 בחירת מודל לשיחה", "ad:pick")],
+            [_b("📱 מפעל APK", "ad:apk"), _b("⬆️ עדכון גרסה", "ad:update")],
+            [_b("💾 הקוד ב-GitHub", "ad:coderepo")],
+            [_b("🔀 מצב ניתוב", "ad:routing"), _b("📈 שימוש ועלויות", "ad:usage")],
+            [_b("💬 שיחות משתמשים", "ad:convs"), _b("👥 קבוצות טלגרם", "ad:groups")],
+            [_b("🧬 שדרוגים וגרסאות", "ad:selfdev"), _b("🩺 בדיקת באגים", "ad:check")],
+            [_b("💾 גיבוי עכשיו", "ad:backup"), _b("🧪 בדיקת חיבורי AI", "ad:testai")],
+            [_b("🔑 חיבור חשבון טלגרם", "ad:login"), _b("🔧 הגדרות", "ad:settings")],
+            [_b("👤 משתמשים", "ad:users"), _b("📜 לוג אחרון", "ad:logs")],
+            [_b("🧾 קובץ אבחון", "ad:diag"), _b("🔄 הפעלה מחדש", "ad:restart")],
+            [_b("🩺 בדיקת תקינות מלאה", "ad:doctor")] + ([_b("📱 שליטה בטלפון", "ad:phone")] if self.hub.s.phone_enabled else []),
+        ]
+        if self.hub.s.public_url:
+            rows.append([{"text": "🖥 פתח את לוח הניהול המלא", "web_app": {"url": self.hub.s.public_url}}])
+        await self.say(chat, "⚙️ מסך ניהול. מה תרצה לעשות?", rows)
+
+    async def on_callback(self, uid: int, chat: int, data: str) -> str:
+        parts = data.split(":", 2)
+        action, arg = parts[1], (parts[2] if len(parts) > 2 else "")
+        fn = getattr(self, "a_" + action, None)
+        if not fn:
+            return "פעולה לא מוכרת"
+        try:
+            return await fn(uid, chat, arg) or ""
+        except TgUserError as e:
+            await self.say(chat, f"❌ {e}", [BACK])
+            return "שגיאה"
+        except TGError as e:
+            await self.say(chat, f"❌ טלגרם: {e.description[:120]}", [BACK])
+            return "שגיאה"
+        except (JobError, MovieError) as e:
+            await self.say(chat, f"❌ {e}", [BACK])
+            return "לא בוצע"
+
+    # ------------------------------------------------------------------ server chores from the chat
+    async def a_login(self, uid, chat, arg):
+        st = await self.hub.tguser.status() if self.hub.tguser.configured() else None
+        if st and st["connected"]:
+            await self.say(chat, f"🔗 מחובר כ-{st['name']} @{st['username']}",
+                           [[_b("🔁 חבר חשבון אחר", "lg:re0"), _b("🚪 נתק", "lg:out")], BACK])
+        else:
+            await self.bot.remote.login_start(uid, chat)
+
+    async def a_settings(self, uid, chat, arg):
+        text, kb = self.bot.remote.settings_screen()
+        await self.hub.tg.send_message(chat, text, reply_markup=kb)
+
+    async def a_tog(self, uid, chat, arg):
+        res = self.bot.remote.toggle(arg)
+        text, kb = self.bot.remote.settings_screen()
+        await self.hub.tg.send_message(chat, text, reply_markup=kb)
+        return res
+
+    async def a_users(self, uid, chat, arg):
+        await self.say(chat, self.bot.remote.users_text(), [BACK])
+
+    async def a_allow(self, uid, chat, arg):
+        if arg.lstrip("-").isdigit():
+            self.bot.remote.allow(int(arg))
+            if int(arg) > 0:
+                try:
+                    await self.hub.tg.send_message(int(arg), "✅ אושרה לך גישה לבוט. שלח /start")
+                except TGError:
+                    pass
+        return "אושר"
+
+    async def a_deny(self, uid, chat, arg):
+        if arg.lstrip("-").isdigit():
+            self.bot.remote.deny(int(arg))
+        return "נחסם"
+
+    async def a_logs(self, uid, chat, arg):
+        await self.say(chat, self.bot.remote.logs_text(40), [[_b("🔄 רענן", "ad:logs")], BACK])
+
+    async def a_diag(self, uid, chat, arg):
+        await self.bot.remote.send_diag(chat)
+        return "נשלח"
+
+    async def a_restart(self, uid, chat, arg):
+        await self.bot.command(uid, chat, "/restart")
+
+    async def a_restartyes(self, uid, chat, arg):
+        await self.bot.remote.restart(chat)
+
+    # ------------------------------------------------------------------ screens
+    async def a_home(self, uid, chat, arg):
+        await self.home(chat)
+
+    async def a_overview(self, uid, chat, arg):
+        await self.say(chat, insights.render_text(insights.dashboard(self.hub)),
+                       [[_b("🔄 רענן", "ad:overview")], BACK])
+
+    async def a_models(self, uid, chat, arg):
+        provs = self.hub.router.list_providers()
+        if not provs:
+            await self.say(chat, "אין עדיין ספקי AI.\n\nלהוספה: /addkey gemini המפתח-שלך\nאו חבר שער LiteLLM: "
+                                 "/addlitellm כתובת מפתח מודל", [BACK])
+            return
+        lines = ["🧠 מודלים ומפתחות\n"]
+        for p in provs:
+            state = "🟢" if p["enabled"] else "⚪"
+            if p["breaker"]:
+                state = "🟠"
+            lines.append(f"{state} {p['name']} · {p['model']} · רמה: {TIER_HE.get(p['tier'], p['tier'])} · עדיפות {p['priority']}")
+            for k in p["keys"]:
+                st = "⏸ בהמתנה" if k["cooldown"] else ("✅ פעיל" if k["enabled"] else "⚪ כבוי")
+                lines.append(f"    {k['hint']} {k['label']} · {st} · {k['uses']} שימושים")
+        auto = self.hub.router.auto_upgrade_on()
+        lines.append("\nלהוספת מפתח: /addkey ספק מפתח   ·   מחיר/מגבלה/רמה: /setprice /setlimit /settier")
+        lines.append("ספקים בתשלום מוכנים: anthropic (Claude), openai (GPT), xai (Grok), deepseek. למשל: /addkey anthropic sk-ant-...")
+        lines.append(f"מעבר אוטומטי לגרסאות חדשות: {'פעיל' if auto else 'כבוי'}")
+        await self.say(chat, "\n".join(lines), [[_b("🧪 בדיקת חיבורים", "ad:testai"), _b("🔀 מצב ניתוב", "ad:routing")],
+                                                [_b("🔄 בדוק מודלים חדשים עכשיו", "ad:refreshm"),
+                                                 _b(("⏸ כבה" if auto else "▶️ הפעל") + " עדכון אוטומטי", "ad:autom")], BACK])
+
+    async def a_refreshm(self, uid, chat, arg):
+        ch = await self.hub.router.refresh_models()
+        await self.say(chat, "✅ הכול מעודכן." if not ch else "✅ עודכנו: " + ", ".join(f"{c['provider']} → {c['new']}" for c in ch),
+                       [[_b("🧠 למודלים", "ad:models")], BACK])
+        return "נבדק"
+
+    async def a_autom(self, uid, chat, arg):
+        r = self.hub.router
+        r.set_auto_upgrade(not r.auto_upgrade_on())
+        await self.a_models(uid, chat, "")
+        return "עודכן"
+
+    async def a_mdlundo(self, uid, chat, arg):
+        res = self.hub.router.undo_model(int(arg)) if arg.isdigit() else None
+        if not res:
+            return "אין מה להחזיר"
+        await self.say(chat, f"↩️ הוחזר: {res[0]} → {res[1]}. כדי שהבוט לא יחליף שוב לבד: /automodel off", [BACK])
+        return "הוחזר"
+
+    async def a_pick(self, uid, chat, arg):
+        await self.bot.model_menu(uid, chat)
+
+    async def a_coderepo(self, uid, chat, arg):
+        await self.bot.coderepo_ui.screen(chat)
+
+    async def a_update(self, uid, chat, arg):
+        await self.bot.update_ui.screen(chat)
+
+    async def a_apk(self, uid, chat, arg):
+        await self.bot.apk_ui.home(uid, chat)
+        who = "כל המשתמשים המורשים" if self.hub.s.apk_access == "users" else "מנהלים בלבד"
+        await self.say(chat, f"🔐 מי יכול לבנות APK: {who}. כל משתמש מחבר GitHub משלו, והבנייה רצה בחשבון שלו.",
+                       [[_b("👥 לפתוח לכל המשתמשים" if self.hub.s.apk_access != "users" else "🔒 רק מנהלים",
+                            "ad:apkaccess")], BACK])
+
+    async def a_apkaccess(self, uid, chat, arg):
+        new = "admins" if self.hub.s.apk_access == "users" else "users"
+        self.bot.remote.apply_setting("apk_access", new)
+        await self.say(chat, "✅ מפעל ה-APK פתוח עכשיו לכל המשתמשים המורשים (כל אחד עם GitHub משלו)." if new == "users"
+                       else "✅ מפעל ה-APK זמין עכשיו רק למנהלים.", [BACK])
+        return "עודכן"
+
+    async def a_movies(self, uid, chat, arg):
+        mv = self.hub.movies
+        st = mv.stats()
+        job = self.hub.jobs.active("catalog")
+        lines = ["🎬 קטלוג הסרטים", "",
+                 f"{st['movies']:,} סרטים · {st['series']:,} סדרות · {st['sources']:,} קבצים · {st['groups']} מקורות",
+                 f"עם פוסטר: {st['with_poster']:,}" + (f" · ממתינים ל-TMDB: {st['pending']:,}" if st["tmdb"] else ""),
+                 "TMDB: " + ("מחובר ✅" if st["tmdb"] else "לא מחובר (פוסטרים, תקצירים וז'אנרים בעברית). /settmdb המפתח"),
+                 "חשבון טלגרם: " + ("מחובר ✅ (שליחת סרטים מהקבוצות עובדת)" if self.hub.tguser.configured()
+                                    else "לא מחובר: סרטים מהקבוצות לא יישלחו עד /login")]
+        if job:
+            lines.append(f"\n⏳ עדכון רץ עכשיו: {job.detail}")
+        rows = [[_b("🛠 עדכון הקטלוג", "ad:cat"), _b("♻️ בנייה מחדש", "ad:catfull")]]
+        if self.hub.s.public_url:
+            rows.append([{"text": "🎬 פתח את אפליקציית הסרטים", "web_app": {"url": self.hub.s.public_url + "/movies.html"}}])
+        await self.say(chat, "\n".join(lines), rows + [BACK])
+
+    async def a_cat(self, uid, chat, arg):
+        job = self.hub.jobs.start_catalog(uid, full=arg == "full")
+        await self.say(chat, f"🎬 מעדכן את הקטלוג (משימה #{job.id}). אעדכן בסיום.", [[_b("📋 המשימות שלי", "m:jobs")], BACK])
+        return "התחיל"
+
+    async def a_catfull(self, uid, chat, arg):
+        return await self.a_cat(uid, chat, "full")
+
+    async def a_routing(self, uid, chat, arg):
+        cur = self.hub.router.mode()
+        rows = [[_b(("✅ " if m == cur else "") + MODE_HE[m], f"ad:mode:{m}")] for m in MODES]
+        await self.say(chat, "🔀 איך הבוט בוחר איזה מודל לנסות קודם?\n\n"
+                             "• חכם: שאלות פשוטות למודלים מהירים וזולים, שאלות מורכבות (קוד, ניתוח) לחזקים\n"
+                             "• לפי עדיפות: הסדר שהגדרת\n• הכי מהיר / הכי זול: לפי המדידות והמחירים\n"
+                             "• פיזור עומסים: מחלק את העבודה בין הספקים\n\nמצב נוכחי מסומן ב-✅.", rows + [BACK])
+
+    async def a_mode(self, uid, chat, arg):
+        self.hub.router.set_mode(arg)
+        await self.a_routing(uid, chat, "")
+        return f"מצב: {MODE_HE[arg]}"
+
+    async def a_usage(self, uid, chat, arg):
+        rep = self.hub.router.usage_report()
+        if not rep:
+            await self.say(chat, "אין נתוני שימוש עדיין.", [BACK])
+            return
+        lines = ["📈 שימוש ועלויות\n"]
+        for r in rep:
+            lim = f" · מגבלה יומית {r['daily_limit']:,}" if r["daily_limit"] else ""
+            lat = f" · ~{r['lat_ms']}ms" if r["lat_ms"] else ""
+            lines.append(f"• {r['name']}: היום {r['today_calls']} קריאות, {r['today_tokens']:,} טוקנים, ${r['today_cost']}"
+                         f"  |  סה״כ {r['total_calls']} קריאות, ${r['total_cost']}{lat}{lim}")
+        await self.say(chat, "\n".join(lines), [[_b("🔄 רענן", "ad:usage")], BACK])
+
+    async def a_testai(self, uid, chat, arg):
+        provs = self.hub.router.list_providers()
+        if not provs:
+            await self.say(chat, "אין ספקים לבדיקה.", [BACK])
+            return
+        out = []
+        for p in provs:
+            r = await self.hub.router.test_provider(p["id"])
+            out.append(f"{'✅' if r['ok'] else '❌'} {p['name']}: " +
+                       (f"{r['model']} · {r['ms']}ms" + (f"\n   🔁 {r['note']}" if r.get("note") else "") if r["ok"] else r["error"]))
+        await self.say(chat, "\n".join(out), [BACK])
+
+    async def a_phone(self, uid, chat, arg):
+        await self.bot.phone_ui.menu(chat)
+
+    async def a_doctor(self, uid, chat, arg):
+        from .doctor import run_doctor
+        await self.say(chat, await run_doctor(self.hub.s, self.hub.tg, online=True), [BACK])
+
+    async def a_backup(self, uid, chat, arg):
+        await self.bot.send_backup(chat)
+        return "נשלח"
+
+    async def a_check(self, uid, chat, arg):
+        await self.hub.selfdev.cmd_check(chat, quick=True)
+
+    async def a_selfdev(self, uid, chat, arg):
+        sd = self.hub.selfdev
+        await self.say(chat, f"🧬 שדרוג עצמי · גרסה פעילה: {sd.active_label()}\n"
+                             "כדי להוסיף יכולת: /upgrade מה להוסיף\nאו שלח קוד עם /addcode שם",
+                       [[_b("📦 כל הגרסאות", "ad:versions"), _b("↩️ חזרה לגרסה קודמת", "ad:rollback")], BACK])
+
+    async def a_versions(self, uid, chat, arg):
+        await self.hub.selfdev.cmd_versions(chat)
+
+    async def a_rollback(self, uid, chat, arg):
+        await self.hub.selfdev.rollback(chat, "")
+
+    # ------------------------------------------------------------------ conversations
+    async def a_convs(self, uid, chat, arg):
+        us = conversations.users(self.hub.db, 8)
+        if not us:
+            await self.say(chat, "עדיין אין שיחות שמורות.", [BACK])
+            return
+        rows = []
+        for u in us:
+            when = time.strftime("%d/%m %H:%M", time.localtime(u["last_ts"]))
+            rows.append([_b(f"👤 {u['user_id']} · {u['n']} הודעות · {when}", f"ad:conv:{u['user_id']}")])
+        await self.say(chat, f"💬 שיחות משתמשים ({conversations.count(self.hub.db):,} הודעות שמורות). בחר משתמש:", rows + [BACK])
+
+    async def a_conv(self, uid, chat, arg):
+        target = int(arg)
+        rows = conversations.messages(self.hub.db, target, 12)
+        await self.say(chat, f"💬 השיחה האחרונה עם {target}:\n\n" + conversations.render(rows, 200),
+                       [[_b("📤 ייצוא הכול לקובץ", f"ad:convexp:{target}"), _b("🗑 מחיקת השיחות שלו", f"ad:convdel:{target}")],
+                        [_b("⬅️ לרשימת המשתמשים", "ad:convs")]])
+
+    async def a_convexp(self, uid, chat, arg):
+        data = conversations.export_json(self.hub.db, int(arg))
+        await self.hub.tg.send_document_bytes(chat, f"chat_{arg}.json", data, "היסטוריית שיחה")
+        return "נשלח"
+
+    async def a_convdel(self, uid, chat, arg):
+        n = conversations.forget(self.hub.db, int(arg))
+        await self.say(chat, f"🗑 נמחקו {n} הודעות של {arg}.", [[_b("⬅️ לרשימת המשתמשים", "ad:convs")]])
+
+    # ------------------------------------------------------------------ telegram groups
+    async def a_groups(self, uid, chat, arg):
+        gs = tgstore.groups(self.hub.db)
+        tgu = self.hub.tguser
+        lines = ["👥 קבוצות טלגרם (היסטוריה מלאה)\n"]
+        rows = []
+        if not tgu.configured():
+            lines.append("⚠️ עדיין אין חיבור לחשבון הטלגרם שלך.\nלחיבור לחץ על 🔑 חיבור חשבון טלגרם או שלח /login "
+                         "ושולחים /setsession).")
+        else:
+            st = await tgu.status()
+            lines.append(f"🔗 מחובר כ: {st.get('name', '')} @{st.get('username', '')}" if st["connected"]
+                         else f"❌ לא מחובר: {st['error']}")
+        for g in gs:
+            first = time.strftime("%d/%m/%Y", time.localtime(g["first_ts"])) if g["first_ts"] else "?"
+            lines.append(f"• {g['title'] or g['chat_id']}: {g['total']:,} הודעות מ-{first}" + ("" if g["complete"] else " (חלקי)"))
+            rows.append([_b(f"🔄 עדכן: {g['title'][:22] or g['chat_id']}", f"ad:gsync:{g['chat_id']}"),
+                         _b("📊 נתונים", f"ad:gstats:{g['chat_id']}")])
+        if tgu.configured():
+            rows.append([_b("➕ בחירת קבוצה חדשה לסריקה", "ad:gpick")])
+        await self.say(chat, "\n".join(lines), rows + [BACK])
+
+    async def a_gpick(self, uid, chat, arg):
+        gl = await self.hub.tguser.list_groups(24)
+        if not gl:
+            await self.say(chat, "לא נמצאו קבוצות בחשבון שלך.", [BACK])
+            return
+        rows = [[_b(("📣 " if g["channel"] else "👥 ") + (g["title"][:34] or str(g["id"])), f"ad:gsync:{g['id']}")] for g in gl]
+        await self.say(chat, "בחר קבוצה לסריקה מלאה (מההודעה הראשונה עד היום):", rows + [BACK])
+
+    async def a_gsync(self, uid, chat, arg):
+        job = self.hub.jobs.start_sync(uid, arg)
+        await self.say(chat, f"✅ התחלתי לסרוק את הקבוצה (משימה #{job.id}). זה יכול לקחת זמן בקבוצות גדולות. "
+                             "אפשר לעקוב ב-/jobs ואעדכן בסיום.", [[_b("📋 המשימות שלי", "m:jobs")], BACK])
+        return "התחיל"
+
+    async def a_gstats(self, uid, chat, arg):
+        cid = int(arg)
+        g = tgstore.group(self.hub.db, cid)
+        if not g:
+            return "הקבוצה לא נמצאה"
+        top = tgstore.top_senders(self.hub.db, cid)
+        lines = [f"📊 {g['title'] or cid}", f"סה״כ הודעות: {g['total']:,}",
+                 "הכותבים הפעילים ביותר:"] + [f"  {i}. {t['name'] or t['sender_id']}: {t['n']:,}" for i, t in enumerate(top, 1)]
+        await self.say(chat, "\n".join(lines),
+                       [[_b("📤 ייצוא JSON", f"ad:gexp:json:{cid}"), _b("📤 ייצוא CSV (אקסל)", f"ad:gexp:csv:{cid}")],
+                        [_b("🗑 מחיקת הנתונים של הקבוצה", f"ad:gdel:{cid}")], [_b("⬅️ לקבוצות", "ad:groups")]])
+
+    async def a_gexp(self, uid, chat, arg):
+        fmt, cid = arg.split(":", 1)
+        name, data = tgstore.export(self.hub.db, int(cid), fmt)
+        await self.hub.tg.send_document_bytes(chat, name, data, "ייצוא היסטוריית הקבוצה")
+        return "נשלח"
+
+    async def a_gdel(self, uid, chat, arg):
+        n = tgstore.forget(self.hub.db, int(arg))
+        await self.say(chat, f"🗑 נמחקו {n:,} הודעות של הקבוצה מהמאגר.", [[_b("⬅️ לקבוצות", "ad:groups")]])

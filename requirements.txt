@@ -1,0 +1,11 @@
+fastapi==0.115.6
+uvicorn[standard]==0.34.0
+httpx==0.28.1
+cryptography==44.0.0
+Pillow==11.1.0
+yt-dlp
+edge-tts==7.0.0
+# אופציונלי: העלאת קבצים עד 2GB
+# pyrogram==2.0.106
+# tgcrypto==1.2.5
+telethon
