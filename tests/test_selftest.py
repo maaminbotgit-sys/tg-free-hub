@@ -1,3 +1,4 @@
+import json
 """/selftest (update / APK / code backup checks), the one-tap movies app, and the download quality buttons."""
 import asyncio
 import os
@@ -126,15 +127,20 @@ class MoviesApp(unittest.TestCase):
         run(hub.apk.connect(1, TOKEN))
         b = run(hub.apk.movies_app(1))
         row = hub.apk.app(1, b["app_id"])
-        self.assertEqual((row["name"], row["url"], row["slug"]), ("הסרטים", "https://bot.example.com/movies.html?app=1", "movies"))
+        self.assertEqual((row["name"], row["url"], row["slug"]),
+                         ("סרטים ומוזיקה", "https://bot.example.com/movies.html?app=1", "movies"))
         self.assertIn("octo/apk-movies", gh.repos)
         self.assertTrue(row["icon"])                                # the film icon, not a letter
         gh.finish("octo/apk-movies")
         run(hub.apk.tick())
+        hub.db.x("UPDATE apk_apps SET name='הסרטים' WHERE id=?", (b["app_id"],))   # built before 2.5.0
         b2 = run(hub.apk.movies_app(1))
         self.assertEqual(b2["app_id"], b["app_id"])                 # the same app: a new version, not a new app
         self.assertEqual(b2["version"], "1.0.1")
         self.assertEqual(len(hub.apk.apps(1)), 1)
+        self.assertEqual(hub.apk.app(1, b["app_id"])["name"], "סרטים ומוזיקה")    # one app for movies and music
+        app_json = json.loads(gh.files("octo/apk-movies")["app.json"])
+        self.assertEqual(app_json["name"], "סרטים ומוזיקה")        # the new name reaches the build
 
 
 class DownloadButtons(unittest.TestCase):
@@ -224,7 +230,7 @@ class MenuTests(unittest.TestCase):
         self.assertIn("music", u)
         self.assertIn("dlprefs", u)
         self.assertNotIn("selftest", u)                       # admin tools are not shown to everybody
-        for c in ("selftest", "update", "musicstore", "coderepo", "admin", "music", "apk"):
+        for c in ("selftest", "update", "stores", "coderepo", "admin", "music", "apk", "clean", "start"):
             self.assertIn(c, a)
         self.assertEqual(len(a), len(set(a)))
         src = (ROOT / "app" / "bot.py").read_text() + (ROOT / "app" / "remote.py").read_text()
@@ -250,16 +256,21 @@ class MenuTests(unittest.TestCase):
         import re
         hub, tg, gh, ai = make_apk()
         bot = Bot(hub)
+        from app.admin_ui import TOPICS
         run(bot.admin.home(1))
+        self.assertIn("גרסה", tg.sent[-1][1])
         kb = tg.sent[-1][2]["reply_markup"]["inline_keyboard"]
         datas = [b["callback_data"] for row in kb for b in row if "callback_data" in b]
+        for t in TOPICS:                                   # every topic menu opens, and every button in it has a handler
+            run(bot.admin.a_t(1, 1, t))
+            kb = tg.sent[-1][2]["reply_markup"]["inline_keyboard"]
+            datas += [b["callback_data"] for row in kb for b in row if "callback_data" in b]
         self.assertIn("st:run", datas)
         self.assertIn("ad:music", datas)
         self.assertIn("ad:dlprefs", datas)
         for d in datas:
             if d.startswith("ad:"):
                 self.assertTrue(hasattr(bot.admin, "a_" + d.split(":")[1]), d)
-        self.assertIn("גרסה", tg.sent[-1][1])
 
 
 class FixesFromTheServer(unittest.TestCase):

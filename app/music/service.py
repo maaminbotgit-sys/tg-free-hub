@@ -28,6 +28,31 @@ from .lyrics import Lyrics
 
 log = logging.getLogger("music")
 STORE_META = "music_store"
+GROUPS_META = "music_groups"                 # groups whose songs join the library (scanned with the admin's account)
+BRIDGE_TAG = re.compile(r"⟦mu:(\d+)⟧")
+NAME_SPLIT = re.compile(r"^\s*(.+?)\s+[-–—]\s+(.+?)\s*$")
+AUDIO_EXT = re.compile(r"\.(mp3|m4a|aac|ogg|opus|flac|wav|wma)$", re.I)
+
+
+def song_from_file(title: str, performer: str, duration: int, name: str = "") -> dict | None:
+    """A song file (from a group or the storage channel) -> {title, artist, duration}, or None when it does not look
+    like a song: no length, longer than 15 minutes, a recording / lesson / podcast, or no song and artist names."""
+    duration = int(duration or 0)
+    if duration <= 0 or duration > match.MAX_SONG_SECONDS:
+        return None
+    title, artist = (title or "").strip(), (performer or "").strip()
+    if not (title and artist):                        # "Artist - Song.mp3"
+        base = AUDIO_EXT.sub("", (name or "").strip()).replace("_", " ")
+        m = NAME_SPLIT.match(base)
+        if not m:
+            return None
+        artist, title = (artist or m.group(1)), (title or m.group(2))
+    if re.match(r"^(track|audio|voice|rec|הקלטה|קובץ)[\s_-]*\d*$", title, re.I):
+        return None
+    for text in (title, name or ""):
+        if match.SPEECH.search(text):
+            return None
+    return {"title": title[:200], "artist": artist[:200], "duration": duration}
 SIG_TTL = 6 * 3600
 MAX_SONG_MB = 45                     # longer audio (a 3-hour mix) is not a song
 URL_TTL = 50 * 60                    # Telegram download links live about an hour
@@ -54,6 +79,7 @@ class Music:
         self._urls: dict[str, tuple[float, str, int]] = {}
         self.tasks: dict[str, dict] = {}        # imports from links, followed by the app
         self.lyrics = Lyrics(self.db, lambda: self.http)
+        self._bridges: dict[int, asyncio.Future] = {}
 
     @property
     def http(self):
@@ -80,6 +106,144 @@ class Music:
 
     def clear_store(self) -> None:
         self.db.x("DELETE FROM meta WHERE k=?", (STORE_META,), mark_dirty=False)
+
+    # ================================================================== own songs
+    def _ready_from(self, t: dict, file: dict, chat_id: int, message_id: int, src: str) -> tuple[str, int]:
+        """A song file that is already on Telegram -> a ready row (or the row it duplicates).
+        Returns ("added" | "same" | "filled", track id)."""
+        fu = file.get("file_unique_id") or ""
+        if fu:
+            r = self.db.one("SELECT id FROM music_tracks WHERE file_unique_id=? LIMIT 1", (fu,))
+            if r:
+                return "same", r["id"]
+        same = self._same(t)
+        cols = (file.get("file_id") or "", fu, chat_id, message_id, int(file.get("file_size") or 0),
+                (file.get("mime_type") or "")[:60], os.path.splitext(file.get("file_name") or "")[1].lstrip(".")[:8] or "m4a")
+        if same and same["status"] == "ready":
+            return "same", same["id"]
+        if same:                                      # known by name (a search, an import): now it has a file
+            self.db.x("UPDATE music_tracks SET status='ready', error='', file_id=?, file_unique_id=?, chat_id=?, message_id=?, "
+                      "size=?, mime=?, ext=?, ready_at=? WHERE id=?", (*cols, time.time(), same["id"]))
+            return "filled", same["id"]
+        tid = self._insert({**t, "deezer_id": None})
+        self.db.x("UPDATE music_tracks SET status='ready', file_id=?, file_unique_id=?, chat_id=?, message_id=?, size=?, "
+                  "mime=?, ext=?, ready_at=?, src=? WHERE id=?", (*cols, time.time(), src, tid))
+        return "added", tid
+
+    async def on_store_post(self, post: dict) -> bool:
+        """A song the admin posted or forwarded to the storage channel joins the library (only real songs: a file
+        with a song name and an artist, up to 15 minutes; voice messages and recordings are skipped)."""
+        a = post.get("audio")
+        if not a:
+            return False
+        t = song_from_file(a.get("title", ""), a.get("performer", ""), a.get("duration", 0), a.get("file_name", ""))
+        if not t:
+            return False
+        how, tid = self._ready_from(t, a, post["chat"]["id"], post["message_id"], "store")
+        if how == "added":
+            asyncio.create_task(self._add_cover(tid))
+        return how != "same"
+
+    async def _add_cover(self, tid: int) -> None:
+        """A song without a cover: the catalog's cover, when the catalog knows the same song."""
+        try:
+            r = self.row(tid)
+            if r["cover"]:
+                return
+            d = await self.dz.find(r["artist"], r["title"], r["duration"])
+            if d and match.same_song(dict(r), d, tolerance=6):
+                self.db.x("UPDATE music_tracks SET cover=?, album=CASE WHEN album='' THEN ? ELSE album END, "
+                          "deezer_id=CASE WHEN deezer_id IS NULL AND NOT EXISTS(SELECT 1 FROM music_tracks WHERE deezer_id=?) "
+                          "THEN ? ELSE deezer_id END WHERE id=?",
+                          (d.get("cover", ""), d.get("album", ""), d["deezer_id"], d["deezer_id"], tid))
+        except Exception as e:  # noqa: BLE001 - a song without a cover still plays
+            log.info("cover for %s: %s", tid, e)
+
+    def music_groups(self) -> list[int]:
+        try:
+            return [int(x) for x in json.loads(self.db.meta_get(GROUPS_META, "[]") or "[]")]
+        except (ValueError, TypeError):
+            return []
+
+    def set_music_group(self, chat_id: int, on: bool = True) -> None:
+        cur = set(self.music_groups())
+        cur = cur | {int(chat_id)} if on else cur - {int(chat_id)}
+        self.db.meta_set(GROUPS_META, json.dumps(sorted(cur)))
+
+    async def import_group(self, chat_id: int, progress=None) -> dict:
+        """Songs of a group (read with the admin's account): every new real song joins the library. Nothing is
+        downloaded now: a song is brought from the group to the storage channel the first time someone plays it."""
+        tgu = self.hub.tguser
+        found = await tgu.scan_music(chat_id, progress=progress)
+        added = same = skipped = 0
+        for i, f in enumerate(found, 1):
+            t = song_from_file(f.get("title", ""), f.get("performer", ""), f.get("duration", 0), f.get("name", ""))
+            if not t:
+                skipped += 1
+                continue
+            src = f"grp:{chat_id}:{f['msg_id']}"
+            if self.db.one("SELECT 1 FROM music_tracks WHERE src=?", (src,)) or self._same(t):
+                same += 1
+                continue
+            tid = self._insert({**t, "deezer_id": None})
+            self.db.x("UPDATE music_tracks SET src=?, size=? WHERE id=?", (src, int(f.get("size") or 0), tid))
+            added += 1
+            if progress and i % 50 == 0:
+                progress(f"מוסיף לספרייה: {i:,}/{len(found):,}")
+        self.set_music_group(chat_id, True)
+        if added:
+            asyncio.create_task(self._covers_for_new())
+        return {"found": len(found), "added": added, "same": same, "skipped": skipped}
+
+    async def _covers_for_new(self, limit: int = 400) -> None:
+        for r in self.db.q("SELECT id FROM music_tracks WHERE cover='' AND src!='' ORDER BY id DESC LIMIT ?", (limit,)):
+            await self._add_cover(r["id"])
+
+    async def _from_group(self, r) -> None:
+        """Brings a group song to the storage channel through the admin's account (by reference: nothing is
+        downloaded to the server). The bot receives it with a tag and keeps it."""
+        _, chat_id, msg_id = r["src"].split(":")
+        tgu = self.hub.tguser
+        fut = asyncio.get_running_loop().create_future()
+        self._bridges[r["id"]] = fut
+        try:
+            own = await tgu.bridge(int(chat_id), int(msg_id), f"⟦mu:{r['id']}⟧")
+            await asyncio.wait_for(fut, 120)
+            if own:
+                asyncio.create_task(tgu.hide_own(own))
+        except asyncio.TimeoutError:
+            self._fail(r["id"], "השיר לא הגיע מהקבוצה בזמן. נסו שוב בעוד דקה.")
+        except Exception as e:  # noqa: BLE001 - TgUserError and friends: shown on the song
+            self._fail(r["id"], str(e)[:200] or "לא הצלחתי להביא את השיר מהקבוצה.")
+        finally:
+            self._bridges.pop(r["id"], None)
+
+    async def on_bridge(self, m: dict) -> bool:
+        """The admin's account just sent a group song to the bot: keep it in the storage channel."""
+        t = BRIDGE_TAG.search(m.get("caption") or "")
+        a = m.get("audio") or m.get("document")
+        if not t or not a:
+            return False
+        tid = int(t.group(1))
+        fut = self._bridges.get(tid)
+        st = self.store()
+        try:
+            r = self.row(tid)
+            res = await self.hub.tg.call("sendAudio", chat_id=st["id"], audio=a["file_id"], title=r["title"][:60],
+                                         performer=r["artist"][:60], disable_notification=True) if st else None
+            keep = (res or {}).get("audio") or a
+            self.db.x("UPDATE music_tracks SET status='ready', error='', file_id=?, file_unique_id=?, chat_id=?, "
+                      "message_id=?, size=?, mime=?, ext=?, ready_at=? WHERE id=?",
+                      (keep.get("file_id", a["file_id"]), keep.get("file_unique_id", a.get("file_unique_id", "")),
+                       (res or {}).get("chat", {}).get("id", m["chat"]["id"]), (res or {}).get("message_id", m["message_id"]),
+                       int(keep.get("file_size") or a.get("file_size") or 0), (keep.get("mime_type") or "")[:60],
+                       os.path.splitext(a.get("file_name") or "")[1].lstrip(".")[:8] or "mp3", time.time(), tid))
+            if fut and not fut.done():
+                fut.set_result(True)
+        except (TGError, MusicError) as e:
+            if fut and not fut.done():
+                fut.set_exception(MusicError(f"שמירת השיר במחסן נכשלה: {e}"))
+        return True
 
     # ================================================================== who may bring new songs from YouTube
     @staticmethod
@@ -259,9 +423,17 @@ class Music:
         al = self._alias(r)
         if al:
             return self.view(al, uid)
-        self._check_fetch(uid)
+        if (r["src"] or "").startswith("grp:"):              # a song from a music group: no YouTube, no quota
+            if not self.store():
+                raise MusicError("עוד לא הוגדר ערוץ מחסן לשירים.")
+            if not self.hub.tguser.configured():
+                raise MusicError("השיר נמצא בקבוצה שנסרקה מחשבון הטלגרם של המנהל, ואין כרגע חיבור לחשבון.")
+            job = self._from_group(r)
+        else:
+            self._check_fetch(uid)
+            job = self._fetch(r["id"], uid)
         self.db.x("UPDATE music_tracks SET status='fetching', error='' WHERE id=?", (r["id"],), mark_dirty=False)
-        task = asyncio.create_task(self._fetch(r["id"], uid))
+        task = asyncio.create_task(job)
         self._fetching[r["id"]] = task
         task.add_done_callback(lambda _t, i=r["id"]: self._fetching.pop(i, None))
         return self.view(self.row(r["id"]), uid)

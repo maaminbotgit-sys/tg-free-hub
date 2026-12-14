@@ -47,7 +47,7 @@ class CodeRepoUI:
 
     async def say(self, chat: int, text: str, rows=None):
         kw = {"reply_markup": {"inline_keyboard": rows}} if rows else {}
-        return await self.tg.send_message(chat, text, **kw)
+        return await self.bot._send(chat, text, **kw)          # an answer to a button: a screen (edited in place)
 
     async def screen(self, chat: int) -> None:
         s = self.sync.status()

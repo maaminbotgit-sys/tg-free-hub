@@ -5,6 +5,7 @@ import tempfile
 import time
 
 from . import applogin, conversations
+from . import cards as cardlib
 from . import files as filelib
 from .admin_ui import AdminUI
 from .apk import ApkError
@@ -26,6 +27,8 @@ from .remote import Remote
 from .tguser.manager import TgUserError
 from .coderepo_ui import CodeRepoUI
 from .dl_ui import DownloadUI, parse_args as parse_dl_args
+from .home_ui import NEW_LABELS, HomeUI
+from .stores_ui import StoresUI
 from .music import MusicError
 from .music.tg_ui import MusicUI
 from .syscheck import SelfTestUI
@@ -41,7 +44,8 @@ BTN_MOVIES, BTN_MODEL, BTN_APK, BTN_MUSIC = "🎬 הסרטים", "🧠 בחיר�
 LABELS = {BTN_SEARCH: "search", BTN_AI: "ai", BTN_VIDEO: "video", BTN_DL: "download", BTN_JOBS: "jobs",
           BTN_HIST: "history", BTN_MENU: "menu", BTN_ADMIN: "admin", BTN_HELP: "help",
           BTN_PHONE: "phone", BTN_STOP: "stop", BTN_MOVIES: "movies", BTN_MODEL: "model", BTN_APK: "apk",
-          BTN_MUSIC: "music"}
+          BTN_MUSIC: "music", **NEW_LABELS}
+OLD_LABELS = set(LABELS) - set(NEW_LABELS)
 USER_ERRORS = (JobError, MediaError, TgUserError, PhoneError, MovieError, HistoryError, ApkError, UpdateError, MusicError)
 TIER_ICON = {"fast": "⚡", "balanced": "⚖️", "strong": "🧠"}
 TIER_WORDS = {"fast": "fast", "מהיר": "fast", "balanced": "balanced", "מאוזן": "balanced", "strong": "strong", "חזק": "strong"}
@@ -131,30 +135,38 @@ class Bot:
         self.music_ui = MusicUI(hub, self)
         self.dl_ui = DownloadUI(hub, self)
         self.selftest_ui = SelfTestUI(hub, self)
+        self.home = HomeUI(hub, self)
+        self.stores = StoresUI(hub, self)
         self.pending: dict[int, str] = {}      # what the next plain message means (search / video / download)
         self.remote = Remote(hub, self)
 
     async def handle(self, update: dict) -> None:
+        cb = update.get("callback_query") or {}
+        msg = update.get("message") or cb.get("message") or {}
+        chat = (msg.get("chat") or {}).get("id")
+        cardlib.begin(chat, msg.get("message_id") if cb else None)
         try:
             if "callback_query" in update:
                 await self.on_callback(update["callback_query"])
             elif "channel_post" in update:
                 post = update["channel_post"]
-                if not self.hub.music.is_store((post.get("chat") or {}).get("id")):   # the song storage: never read
+                cid = (post.get("chat") or {}).get("id")
+                if self.hub.music.is_store(cid):          # songs the admin put in the song storage join the library
+                    await self.hub.music.on_store_post(post)
+                elif self.hub.movies.is_store(cid):       # videos in the movie storage join the catalog
+                    await self.hub.movies.on_store_post(post)
+                else:
                     filelib.index_message(self.hub.db, post)
-            elif "my_chat_member" in update:              # added to / removed from a channel (music storage)
-                await self.music_ui.on_my_chat_member(update["my_chat_member"])
+            elif "my_chat_member" in update:              # added to / removed from a channel (storage channels)
+                await self.stores.on_my_chat_member(update["my_chat_member"])
             elif "message" in update:
                 await self.on_message(update["message"])
         except TGError as e:
             log.warning("telegram error: %s", e)
         except USER_ERRORS as e:            # a refusal the user should read (limits, missing setup), never a "bug"
-            chat = (update.get("message") or (update.get("callback_query") or {}).get("message") or {}).get("chat", {}).get("id")
             if chat:
-                try:
-                    await self.tg.send_message(chat, f"❌ {e}")
-                except TGError:
-                    pass
+                uid = ((update.get("message") or {}).get("from") or cb.get("from") or {}).get("id", chat)
+                await self.home.error(uid, chat, str(e))
         except Exception as e:  # noqa: BLE001
             log.exception("handler crashed")
             await self.hub.monitor.report(e, "טיפול בהודעה/כפתור")
@@ -192,8 +204,16 @@ class Bot:
             toast = await self.music_ui.on_callback(uid, chat, data)
             await self.tg.call("answerCallbackQuery", callback_query_id=cb["id"], text=(toast or "")[:180])
             return
+        if data.startswith("sc:") and self.hub.is_admin(uid):
+            toast = await self.stores.on_callback(uid, chat, data)
+            await self.tg.call("answerCallbackQuery", callback_query_id=cb["id"], text=(toast or "")[:180])
+            return
         if data.startswith("st:") and self.hub.is_admin(uid):
             toast = await self.selftest_ui.on_callback(uid, chat, data)
+            await self.tg.call("answerCallbackQuery", callback_query_id=cb["id"], text=(toast or "")[:180])
+            return
+        if data.startswith(("cj:", "hm:", "hp:")) and self.hub.is_allowed(uid):
+            toast = await self.home_callback(uid, chat, data)
             await self.tg.call("answerCallbackQuery", callback_query_id=cb["id"], text=(toast or "")[:180])
             return
         if data.startswith("al:"):
@@ -265,6 +285,13 @@ class Bot:
         if self.hub.is_admin(uid) and filelib.extract_media(m) and "⟦gm:" in caption:
             await self.hub.movies.on_bridge(m)
             return
+        if self.hub.is_admin(uid) and (m.get("audio") or m.get("document")) and "⟦mu:" in caption:
+            await self.hub.music.on_bridge(m)            # a group song your account brought for the song library
+            try:
+                await self.tg.call("deleteMessage", chat_id=chat, message_id=m["message_id"])
+            except TGError:
+                pass
+            return
 
         # APK factory wizard: the zip, the icon picture or a typed answer it is waiting for
         if self.apk_ui.flows.get(uid):
@@ -273,7 +300,9 @@ class Bot:
             if text and not text.startswith("/") and text not in LABELS and self.apk_ui.wants_text(uid):
                 return await self.apk_ui.on_text(uid, chat, text)
 
-        # /musicstore: a post forwarded from the channel that should keep the songs
+        # 📦 storage channels: a post forwarded from the channel picks it
+        if self.hub.is_admin(uid) and self.stores.wants_forward(uid, m):
+            return await self.stores.on_forward(uid, chat, m)
         if self.hub.is_admin(uid) and self.music_ui.wants_forward(uid, m):
             return await self.music_ui.on_forward(uid, chat, m)
 
@@ -301,24 +330,50 @@ class Bot:
         if text in LABELS:
             self.pending.pop(uid, None)
             self.apk_ui.cancel(uid)
-            return await self.label_action(uid, chat, LABELS[text])
+            if text in OLD_LABELS:                       # still the old long keyboard: the new one comes first
+                await self.home.maybe_new_keyboard(uid, chat)
+            await self.label_action(uid, chat, LABELS[text], m.get("from") or {})
+            await self._tidy(chat, m)
+            return
         if text.startswith("/"):
             self.pending.pop(uid, None)
             if text.lower().split()[0].split("@")[0] not in ("/apk", "/github"):
                 self.apk_ui.cancel(uid)
+            self._from = m.get("from") or {}
             await self.command(uid, chat, text)
-            if text.lower().split()[0].split("@")[0] in SECRET_COMMANDS:  # never leave secrets sitting in the chat
-                try:
-                    await self.tg.call("deleteMessage", chat_id=chat, message_id=m["message_id"])
-                except TGError:
-                    pass
+            await self._tidy(chat, m)          # secrets first of all, but every command: the chat keeps only answers
             return
         if text and uid in self.pending:
-            return await self.pending_action(uid, chat, self.pending.pop(uid), text)
+            await self.pending_action(uid, chat, self.pending.pop(uid), text)
+            await self._tidy(chat, m)
+            return
         if text and await self.apk_ui.maybe_upgrade_by_name(uid, chat, text):   # "שדרג את X: ..."
             return
         if text:
             return await self.ai(uid, chat, text)
+
+    async def _tidy(self, chat: int, m: dict) -> None:
+        """The user's own command / button message is deleted once it was handled."""
+        try:
+            await self.tg.call("deleteMessage", chat_id=chat, message_id=m["message_id"])
+        except (TGError, KeyError):
+            pass
+
+    async def home_callback(self, uid: int, chat: int, data: str) -> str:
+        if data.startswith("cj:"):
+            return await self.home.on_job_callback(uid, chat, data)
+        if data.startswith("hp:"):
+            await self.home.help(uid, chat, data[3:] or "home")
+            return ""
+        act = data[3:]
+        if act == "home":
+            await self.home.home(uid, chat)
+        elif act == "reset":
+            self.hub.reset_history(uid)
+            return "🧹 התחלנו שיחה חדשה"
+        else:
+            await self.label_action(uid, chat, act)
+        return ""
 
     # ------------------------------------------------------------------
     def main_keyboard(self, admin: bool, apk: bool | None = None) -> dict:
@@ -331,23 +386,38 @@ class Bot:
         return {"keyboard": rows, "resize_keyboard": True, "is_persistent": True,
                 "input_field_placeholder": "כתוב שאלה או לחץ על כפתור…"}
 
-    async def label_action(self, uid: int, chat: int, action: str) -> None:
+    async def label_action(self, uid: int, chat: int, action: str, who: dict | None = None) -> None:
         admin = self.hub.is_admin(uid)
         if action == "search":
             self.pending[uid] = "search"
-            return await self._send(chat, "🔎 מה לחפש? כתוב שם או חלק מהשם של הקובץ או הסרטון.")
+            return await self._send(chat, "🔎 חיפוש קבצים\nכתבו שם או חלק מהשם של הקובץ או הסרטון.",
+                                    reply_markup={"inline_keyboard": [[{"text": "⬅️ ביטול", "callback_data": "hm:more"}]]})
         if action == "ai":
-            return await self._send(chat, "🤖 כתוב את השאלה שלך ואענה. (כל הודעה רגילה נשלחת לעוזר.)")
+            return await self.home.ai_hint(chat)
         if action == "video":
             self.pending[uid] = "video"
-            return await self._send(chat, "🎬 על מה יהיה הסרטון? כתוב נושא, למשל: 5 עובדות על החלל")
+            return await self._send(chat, "🎬 סרטון עם AI\nעל מה יהיה הסרטון? כתבו נושא, למשל: 5 עובדות על החלל",
+                                    reply_markup={"inline_keyboard": [[{"text": "⬅️ ביטול", "callback_data": "hm:more"}]]})
         if action == "download":
-            if self.s.download_admin_only and not admin:
-                return await self._send(chat, "⬇️ הורדה מקישורים זמינה למנהלים בלבד.")
+            if (self.s.download_admin_only and not admin) or not self.s.enable_downloads:
+                return await self._send(chat, "⬇️ הורדה מקישורים זמינה למנהלים בלבד." if self.s.enable_downloads
+                                        else "⬇️ ההורדות כבויות כרגע.")
             self.pending[uid] = "download"
-            return await self._send(chat, "⬇️ שלח את הקישור לקובץ או לסרטון.")
+            from . import prefs as dlprefs
+            p = dlprefs.get(self.hub, uid)
+            return await self._send(chat, "⬇️ הורדות\nשלחו קישור (יוטיוב, טיקטוק, אינסטגרם, קובץ ישיר…) ואוריד אותו.\n"
+                                          f"ברירת המחדל: וידאו {dlprefs.QUALITY_HE.get(p['video'], p['video'])} · "
+                                          f"שמע {dlprefs.audio_label(p['audio'], p['bitrate'])}",
+                                    reply_markup={"inline_keyboard": [[{"text": "⚙️ איכות ופורמט", "callback_data": "dp:open"},
+                                                                       {"text": "📋 המשימות שלי", "callback_data": "cj:all"}]]})
         if action == "jobs":
-            return await self.job_command(uid, chat, "/jobs", "")
+            return await self.home.jobs(uid, chat)
+        if action == "more":
+            return await self.home.more(uid, chat)
+        if action == "help":
+            return await self.home.help(uid, chat)
+        if action == "home":
+            return await self.home.home(uid, chat)
         if action == "history":
             return await self.history_screen(uid, chat)
         if action == "movies":
@@ -361,7 +431,7 @@ class Bot:
         if action == "admin":
             return await (self.admin.home(chat) if admin else self._send(chat, "⚙️ מסך הניהול למנהלים בלבד."))
         if action == "menu":
-            return await self.menu(uid, chat)
+            return await self.home.more(uid, chat)
         if action in ("phone", "stop"):
             if not admin:
                 return await self._send(chat, "📱 שליטה בטלפון למנהלים בלבד.")
@@ -369,7 +439,7 @@ class Bot:
                 await self.hub.phone.stop("עצירת חירום מהמקלדת")
                 return await self._send(chat, "🛑 עצרתי. לסוכן אין שליטה במכשיר.")
             return await self.phone_ui.menu(chat)
-        return await self.command(uid, chat, "/help")
+        return await self.home.help(uid, chat)
 
     async def pending_action(self, uid: int, chat: int, kind: str, text: str) -> None:
         if kind == "search":
@@ -389,11 +459,10 @@ class Bot:
             words = text.split()
             return await self.dl_ui.ask_or_start(uid, chat, words[0], parse_dl_args(words[1:]))
         try:
-            job = jobs.start_video(uid, text, "he", 6)
+            jobs.start_video(uid, text, "he", 6)            # its live card shows up by itself
         except (JobError, MediaError) as e:
-            return await self._send(chat, f"❌ {e}")
-        await self._send(chat, f"✅ משימה #{job.id} התקבלה. אעדכן כשתסתיים.",
-                         reply_markup={"inline_keyboard": [[{"text": "📋 המשימות שלי", "callback_data": "m:jobs"}]]})
+            return await self.home.error(uid, chat, str(e))
+        await self.hub.cards.drop_screen(chat)
 
     # ------------------------------------------------------------------ signing in to the app outside Telegram
     async def app_login_ask(self, uid: int, chat: int, code: str) -> None:
@@ -450,33 +519,27 @@ class Bot:
         admin = self.hub.is_admin(uid)
 
         if cmd == "/menu":
-            return await self.menu(uid, chat)
+            return await self.home.more(uid, chat)
         if cmd == "/history":
             return await self.history_screen(uid, chat, int(rest) if rest.isdigit() else 10)
         if cmd == "/forgetme":
             return await self.history_callback(uid, chat, "forget")
         if cmd == "/start" and rest.startswith("applogin_"):
             return await self.app_login_ask(uid, chat, rest[len("applogin_"):])
-        if cmd in ("/start", "/help"):
-            kb = None
-            if self.s.public_url:
-                kb = {"inline_keyboard": [[{"text": "🎬 הסרטים", "web_app": {"url": self.s.public_url + "/movies.html"}},
-                                           {"text": "🎵 מוזיקה", "web_app": {"url": self.s.public_url + "/music.html"}}],
-                                          [{"text": "📂 האפליקציה", "web_app": {"url": self.s.public_url}}]]}
-                if self.hub.apk.can_use(uid):
-                    kb["inline_keyboard"].append([{"text": "📱 מפעל ה-APK", "web_app": {"url": self.s.public_url + "/apk.html"}}])
-            plug = [f"• /{c} - {v[2]}" for c, v in self.hub.plugins.registry.commands.items() if v[2]]
-            extra = ("\n\n🧩 מהתוספים:\n" + "\n".join(plug)) if plug else ""
-            apk = self.hub.apk.can_use(uid)
-            await self._send(chat, HELP + (ADMIN_HELP if admin else "") + (APK_HELP if apk else "") + extra,
-                             reply_markup=kb)
-            if cmd == "/start":
-                await self._send(chat, "👇 הכפתורים הקבועים פעילים למטה. אין צורך להקליד פקודות.",
-                                 reply_markup=self.main_keyboard(admin, apk))
-            return
+        if cmd == "/start":
+            who = getattr(self, "_from", {}) or {}
+            return await self.home.home(uid, chat, who.get("first_name", ""), keyboard=True)
+        if cmd == "/help":
+            return await self.home.help(uid, chat, rest.strip() or "home")
+        if cmd in ("/clean", "/clear"):
+            n = await self.home.clean(chat)
+            return await self.hub.cards.screen(chat, f"🧹 נוקו {n} הודעות. הקבצים והתוצאות נשארו." if n else
+                                               "🧹 הצ'אט כבר נקי.", [[{"text": "🏠 מסך הבית", "callback_data": "hm:home"}]])
+        if cmd == "/home":
+            return await self.home.home(uid, chat)
         if cmd == "/reset":
             self.hub.reset_history(uid)
-            return await self._send(chat, "🧹 ההקשר נוקה.")
+            return await self._send(chat, "🧹 ההקשר נוקה: שיחה חדשה, ה-AI לא זוכר את ההודעות הקודמות.")
         if cmd == "/search":
             found = filelib.search(self.hub.db, rest, 10)
             if not found:
@@ -533,6 +596,11 @@ class Bot:
             return await self.selftest_ui.run(uid, chat)
         if cmd == "/musicstore":
             return await self.music_ui.store_command(uid, chat)
+        if cmd in ("/moviestore", "/stores"):
+            if cmd == "/stores":
+                return await self.stores.screen(uid, chat)
+            await self.stores.on_callback(uid, chat, "sc:help:mv")
+            return
 
         if await self.remote_command(uid, chat, cmd, rest):
             return
@@ -581,14 +649,13 @@ class Bot:
                 return await self._send(chat, f"❌ {e}")
             except Exception as e:  # noqa: BLE001 - shown to the admin as-is
                 return await self._send(chat, f"⚠️ המפתח נשמר, אבל הבדיקה מול TMDB נכשלה: {str(e)[:150]}")
-            job = self.hub.jobs.start_catalog(uid, scan=False)
+            self.hub.jobs.start_catalog(uid, scan=False)
             return await self._send(chat, ("✅ מפתח TMDB נשמר (מוצפן) ונבדק. " if ok else "✅ נשמר. ") +
-                                    f"מוסיף עכשיו פוסטרים, תקצירים וז'אנרים לכל הסרטים (משימה #{job.id}).")
+                                    "מוסיף עכשיו פוסטרים, תקצירים וז'אנרים לכל הסרטים. ההתקדמות בכרטיס שמתעדכן לבד.")
         if cmd == "/catalog":
             arg = rest.strip().lower()
-            job = self.hub.jobs.start_catalog(uid, full=arg == "full", scan=arg != "quick")
-            return await self._send(chat, f"🎬 מעדכן את קטלוג הסרטים (משימה #{job.id}): קורא את פרטי הקבצים מהקבוצות, "
-                                          "מסדר לפי סרטים, סדרות וז'אנרים ומוסיף פוסטרים. אעדכן בסיום. /jobs לסטטוס.")
+            self.hub.jobs.start_catalog(uid, full=arg == "full", scan=arg != "quick")
+            return                                   # the job's live card shows the progress
         if cmd == "/testai":
             return await self.testai(chat, rest)
         if cmd == "/update":
@@ -678,9 +745,10 @@ class Bot:
             else:
                 try:
                     job = self.hub.jobs.start_sync(uid, rest)
-                    await self._send(chat, f"✅ התחלתי סריקה מלאה (משימה #{job.id}). אעדכן בסיום. /jobs לסטטוס.")
+                    if job.card and job.active:      # already running: its card moves down to the bottom
+                        await self.hub.jobs.bump(job)
                 except JobError as e:
-                    await self._send(chat, f"❌ {e}")
+                    await self.home.error(uid, chat, str(e))
         elif cmd == "/groupstats":
             if parts and parts[0].lstrip("-").isdigit():
                 await self.admin.a_gstats(uid, chat, parts[0])
@@ -803,12 +871,7 @@ class Bot:
         jobs = self.hub.jobs
         try:
             if cmd == "/jobs":
-                rows = jobs.list(uid)
-                if not rows:
-                    return await self._send(chat, "אין משימות.")
-                icon = {"queued": "🕒", "running": "⏳", "done": "✅", "failed": "❌", "cancelled": "🛑"}
-                return await self._send(chat, "\n".join(
-                    f"{icon[r['status']]} #{r['id']} {r['kind']} · {r['label'][:40]} · {r['detail']}" for r in rows))
+                return await self.home.jobs(uid, chat)
             if cmd == "/cancel":
                 ok = rest.strip().isdigit() and jobs.cancel(uid, int(rest))
                 return await self._send(chat, "🛑 מבטל…" if ok else "לא נמצאה משימה פעילה עם המספר הזה.")
@@ -828,10 +891,10 @@ class Bot:
                 topic = re.sub(r"-[ln]\s+\w+", "", rest).strip()
                 if not topic:
                     return await self._send(chat, "שימוש: /video הנושא שלך\nלדוגמה: /video 5 עובדות על החלל -n 5")
-                job = jobs.start_video(uid, topic, lang, n)
+                jobs.start_video(uid, topic, lang, n)
         except (JobError, MediaError) as e:
-            return await self._send(chat, f"❌ {e}")
-        await self._send(chat, f"✅ משימה #{job.id} התקבלה. אעדכן כשתסתיים. (/jobs לסטטוס)")
+            return await self.home.error(uid, chat, str(e))
+        # the job's live card is the answer
 
     # ------------------------------------------------------------------ model picker
     async def model_menu(self, uid: int, chat: int, edit_id: int | None = None) -> None:
@@ -970,14 +1033,7 @@ class Bot:
         await self._send(chat, text or it["title"], reply_markup=kb)
 
     async def menu(self, uid: int, chat: int) -> None:
-        rows = [[{"text": "🎬 הסרטים", "callback_data": "m:movies"}, {"text": "🧠 בחירת מודל", "callback_data": "m:model"}],
-                [{"text": "🔎 חיפוש קבצים", "callback_data": "m:search"}, {"text": "🎬 סרטון עם AI", "callback_data": "m:video"}],
-                [{"text": "📋 המשימות שלי", "callback_data": "m:jobs"}, {"text": "❓ עזרה", "callback_data": "m:help"}]]
-        if self.s.public_url:
-            rows.append([{"text": "📂 פתח את האפליקציה", "web_app": {"url": self.s.public_url}}])
-        rows += self.hub.plugins.menu_rows(self.hub.is_admin(uid))
-        await self._send(chat, f"📋 תפריט (גרסה {APP_VERSION} · תוספים {self.hub.selfdev.active_label()})",
-                         reply_markup={"inline_keyboard": rows})
+        await self.home.more(uid, chat)              # one menu: "⋯ עוד"
 
     async def menu_action(self, uid: int, chat: int, action: str) -> None:
         if action == "search":
@@ -993,7 +1049,11 @@ class Bot:
         return await self.command(uid, chat, "/help")
 
     async def _send(self, chat: int, text: str, **kw):
-        await self.tg.send_message(chat, text, **kw)
+        """Answers to the user's own action are screens: the newest one replaces the previous one."""
+        mk = kw.pop("reply_markup", None)
+        if kw or (mk and "inline_keyboard" not in mk):        # the reply keyboard, parse modes: a plain message
+            return await self.tg.send_message(chat, text, **kw, **({"reply_markup": mk} if mk else {}))
+        return await self.hub.cards.screen(chat, text, mk["inline_keyboard"] if mk else None)
 
     # ------------------------------------------------------------------
     async def ai(self, uid: int, chat: int, text: str) -> None:
@@ -1020,7 +1080,7 @@ class Bot:
         reply = out["reply"]
         if out.get("fallback"):
             reply += f"\n\n(המודל שבחרת לא ענה, ענה {out['model']} במקומו)"
-        await self._send(chat, reply, **({"reply_markup": {"inline_keyboard": rows[:12]}} if rows else {}))
+        await self.hub.cards.send(chat, reply, rows[:12] if rows else None, kind="ai", keep=True)
 
     def render_providers(self) -> str:
         provs = self.hub.router.list_providers()

@@ -237,7 +237,7 @@ class SelfTestUI:
     def rows(self) -> list:
         rows = [[_b("🧪 ניסוי יבש של עדכון (דקה-שתיים)", "st:dry")]]
         if self.hub.s.public_url.startswith("https://"):
-            rows.append([_b("🎬 בדיקת APK אמיתית: אפליקציית הסרטים", "ak:movies")])
+            rows.append([_b("🎬 בדיקת APK אמיתית: אפליקציית הסרטים והמוזיקה", "ak:movies")])
         rows.append([_b("🔄 להריץ שוב", "st:run")])
         return rows
 

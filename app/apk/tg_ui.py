@@ -3,6 +3,9 @@ import asyncio
 import logging
 import re
 
+import time
+
+from ..cards import Frame, bar, clock
 from ..telegram import TGError
 from . import naming
 from .factory import KIND_HE, MODES_HE, ApkError, check_url
@@ -54,7 +57,7 @@ class ApkUI:
 
     async def say(self, chat: int, text: str, rows=None):
         kw = {"reply_markup": {"inline_keyboard": rows}} if rows else {}
-        return await self.tg.send_message(chat, text, **kw)
+        return await self.bot._send(chat, text, **kw)          # an answer to a button: a screen (edited in place)
 
     def _spawn(self, chat: int, coro) -> None:
         async def guard():
@@ -88,13 +91,56 @@ class ApkUI:
                 except TGError:
                     pass
             await self.tg.send_message(chat, text)
+        update.mid = mid
         return update
 
-    async def _started(self, chat: int, b) -> None:
-        row = self.hub.db.one("SELECT * FROM apk_apps WHERE id=?", (b["app_id"],))
-        await self.say(chat, f"🚀 הבנייה של {row['name']} v{b['version']} התחילה ב-GitHub ({KIND_HE.get(b['kind'], '')}).\n"
-                             "זה לוקח בדרך כלל 5 עד 10 דקות. אשלח לך את ה-APK כשהוא מוכן.",
-                       [[_b("🛑 ביטול הבנייה", f"ak:cancelb:{b['id']}"), _b("📱 האפליקציה", f"ak:app:{row['id']}")]])
+    async def build_frame(self, build_id: int) -> Frame:
+        """The live card of a build: the steps on GitHub, refreshed every 3 seconds until the build ends."""
+        b = self.hub.db.one("SELECT b.*, a.name, a.user_id, a.id aid FROM apk_builds b JOIN apk_apps a ON a.id=b.app_id "
+                            "WHERE b.id=?", (build_id,))
+        if not b:
+            return Frame("הבנייה לא נמצאה.", [], True)
+        head = f"{b['name']} v{b['version']}"
+        took = (b["finished"] or time.time()) - b["created"]
+        app_btn = _b("📱 האפליקציה", f"ak:app:{b['aid']}")
+        if b["status"] == "ok":
+            return Frame(f"✅ {head} מוכנה\n⏱ {clock(took)} · הקובץ נשלח למטה.", [[app_btn, _b("📋 האפליקציות שלי", "ak:list")]],
+                         True)
+        if b["status"] not in ("queued", "running"):
+            err = "\n".join((b["error"] or "").splitlines()[:3])
+            return Frame(f"❌ הבנייה של {head} נכשלה\n{err}".strip(),
+                         [[_b("🛠 תיקון אוטומטי", f"ak:fix:{b['id']}"), _b("🔁 נסה שוב", f"ak:retry:{b['id']}")],
+                          [_b("📄 הלוג", f"ak:log:{b['id']}"), app_btn]], True)
+        lines = [f"🚀 בונה את {head} ב-GitHub", KIND_HE.get(b["kind"], "")]
+        try:
+            steps = await self.f.live_steps(b["user_id"], b)
+        except Exception:  # noqa: BLE001 - GitHub hiccup: the card waits for the next round
+            steps = []
+        p = None
+        if steps:
+            done = sum(1 for x in steps if x["status"] == "completed")
+            p = done / len(steps)
+            cur = next((i for i, x in enumerate(steps) if x["status"] != "completed"), len(steps))
+            for x in steps[max(0, cur - 2):cur + 3]:            # where it is now: two before, two after
+                icon = ("❌" if x["conclusion"] == "failure" else "✅") if x["status"] == "completed" else \
+                    ("⏳" if x["status"] == "in_progress" else "○")
+                lines.append(f"{icon} {x['name']}")
+        else:
+            lines.append("⏳ ממתין ש-GitHub יתחיל (עד דקה)…")
+        lines.append((bar(p) + "  ·  " if p is not None else "") + f"⏱ {clock(took)}  ·  בדרך כלל 5 עד 10 דקות")
+        return Frame("\n".join(x for x in lines if x), [[_b("🛑 ביטול הבנייה", f"ak:cancelb:{b['id']}"), app_btn]], False)
+
+    async def _started(self, chat: int, b, progress=None) -> None:
+        """The build started: one live card (the message that showed the preparation becomes it)."""
+        cards = self.hub.cards
+        fr = await self.build_frame(b["id"])
+        mid = getattr(progress, "mid", None)
+        if not (mid and await cards.edit(chat, mid, fr.text, fr.rows)):
+            mid = await cards.send(chat, fr.text, fr.rows, kind="card")
+        else:
+            cards.record(chat, mid, "card")
+        if mid:
+            cards.live(chat, mid, lambda: self.build_frame(b["id"]), key=f"apk:{b['id']}", title=fr.text.splitlines()[0])
 
     # ------------------------------------------------------------------ entry points
     async def home(self, uid: int, chat: int) -> None:
@@ -112,7 +158,7 @@ class ApkUI:
         apps = self.f.apps(uid)
         priv = self.f.private_default(uid)
         rows = [[_b("➕ אפליקציה חדשה", "ak:new"), _b(f"📋 האפליקציות שלי ({len(apps)})", "ak:list")],
-                [_b("🎬 אפליקציית הסרטים של הבוט" + (" (גרסה חדשה)" if self.f.movies_row(uid) else ""), "ak:movies")],
+                [_b("🎬 אפליקציית הסרטים והמוזיקה" + (" (גרסה חדשה)" if self.f.movies_row(uid) else ""), "ak:movies")],
                 [_b("🔒 ריפו חדש: פרטי" if priv else "🌍 ריפו חדש: ציבורי", "ak:defpriv"),
                  _b("🔄 ייבוא מ-GitHub", "ak:import")],
                 [_b("🔌 ניתוק GitHub", "ak:ghoff")]]
@@ -126,11 +172,11 @@ class ApkUI:
             return await self.home(uid, chat)
         self.f.movies_url()                            # no https address: a clear refusal before anything starts
         again = bool(self.f.movies_row(uid))
-        progress = await self._progress(chat, "🎬 מכין את אפליקציית הסרטים…" if not again else "🎬 מכין גרסה חדשה של אפליקציית הסרטים…")
+        progress = await self._progress(chat, "🎬 מכין את אפליקציית הסרטים והמוזיקה…" if not again else "🎬 מכין גרסה חדשה של אפליקציית הסרטים והמוזיקה (מותקנת על הקודמת)…")
 
         async def go():
             b = await self.f.movies_app(uid, progress=progress)
-            await self._started(chat, b)
+            await self._started(chat, b, progress)
             await self.say(chat, "כשהאפליקציה מותקנת: פותחים אותה, לוחצים \"כניסה דרך טלגרם\" ומאשרים כאן בבוט. "
                                  "זה הכול, פעם אחת.")
         self._spawn(chat, go())
@@ -328,16 +374,14 @@ class ApkUI:
             b = await self.f.create(uid, fl["name"], mode, url=fl.get("url", ""), files=fl.get("files"),
                                     description=fl.get("desc", ""), icon=fl.get("icon"), slug=fl.get("slug", ""),
                                     private=fl.get("private"), progress=progress)
-            await progress("✅ הקוד נשמר בריפו.")
-            await self._started(chat, b)
+            await self._started(chat, b, progress)
         self._spawn(chat, run())
 
     def _upgrade(self, uid: int, chat: int, app_id: int, kind: str, **kw) -> None:
         async def run():
             progress = await self._progress(chat, f"⏳ {KIND_HE.get(kind, 'עדכון')}…")
             b = await self.f.upgrade(uid, int(app_id), kind, progress=progress, **kw)
-            await progress(f"✅ השינויים נשמרו בריפו (v{b['version']}).")
-            await self._started(chat, b)
+            await self._started(chat, b, progress)
         self._spawn(chat, run())
 
     # ------------------------------------------------------------------ lists and screens
@@ -475,7 +519,9 @@ class ApkUI:
             await self.say(chat, f"🗑 {name} הוסרה מהרשימה.", [[_b("📋 האפליקציות שלי", "ak:list")]])
         elif action == "cancelb":
             await f.cancel(uid, int(arg))
-            await self.say(chat, "🛑 הבנייה בוטלה.")
+            if not await self.hub.cards.finish(f"apk:{arg}", "🛑 הבנייה בוטלה.", [[_b("🔁 נסה שוב", f"ak:retry:{arg}")]]):
+                await self.say(chat, "🛑 הבנייה בוטלה.")
+            return "בוטלה"
         elif action == "retry":
             b = await f.retry(uid, int(arg))
             await self._started(chat, b)
@@ -483,8 +529,7 @@ class ApkUI:
             async def run(bid=int(arg)):
                 progress = await self._progress(chat, "🛠 מנסה לתקן…")
                 b = await f.fix(uid, bid, progress=progress)
-                await progress(f"✅ התיקון נשמר בריפו: {b['note'][:200]}")
-                await self._started(chat, b)
+                await self._started(chat, b, progress)
             self._spawn(chat, run())
             return "מתקן"
         elif action == "log":

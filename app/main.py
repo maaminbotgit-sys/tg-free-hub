@@ -188,6 +188,7 @@ def create_app(settings: Settings | None = None, client: httpx.AsyncClient | Non
         if s.admin_ids:
             bg.append(asyncio.create_task(hub.tguser.resume_live()))
             bg.append(asyncio.create_task(app.state.bot.remote.announce_restart()))
+            bg.append(asyncio.create_task(hub.cards.orphans()))     # cards that were live before the restart
             bg.append(asyncio.create_task(hub.tguser.autosync(sorted(s.admin_ids)[0])))
         if s.bot_token and s.public_url:
             bg.append(asyncio.create_task(_setup_telegram(s, tg)))

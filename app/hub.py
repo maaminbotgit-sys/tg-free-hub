@@ -6,6 +6,7 @@ from . import conversations
 from . import files as filelib
 from .ai.router import AIRouter, AllProvidersFailed
 from .apk import Factory
+from .cards import Cards
 from .config import Settings
 from .db import DB
 from .movies import Movies
@@ -38,6 +39,7 @@ class Hub:
         self.tg = tg
         self.router = router
         self._hits: dict[int, deque] = defaultdict(deque)
+        self.cards = Cards(self)
         self.plugins = PluginManager(self)
         self.monitor = Monitor(self)
         self.selfdev = SelfDev(self)

@@ -132,10 +132,8 @@ class MusicUI:
         if action == "nostore":
             await self.say(chat, "בסדר, לא שיניתי כלום.")
             return ""
-        if action == "storehelp":
-            self.waiting_forward.add(uid)
-            await self.say(chat, STORE_HELP)
-            return ""
+        if action == "storehelp":                       # one place for both storage channels
+            return await self.bot.stores.on_callback(uid, chat, "sc:help:mu")
         if action == "yt":
             opts = ("all", "admins", "off")
             cur = self.hub.s.music_youtube
@@ -150,6 +148,4 @@ class MusicUI:
         return ""
 
     async def store_command(self, uid: int, chat: int) -> None:
-        self.waiting_forward.add(uid)
-        cur = self.m.store()
-        await self.say(chat, (f"המחסן הנוכחי: «{cur['title']}».\n\n" if cur else "") + STORE_HELP)
+        await self.bot.stores.on_callback(uid, chat, "sc:help:mu")

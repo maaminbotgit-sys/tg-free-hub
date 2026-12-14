@@ -63,20 +63,17 @@ class DownloadUI:
         await self.start(uid, chat, url, **opts)
 
     async def start(self, uid: int, chat: int, url: str, audio: bool = False, quality: str | None = None,
-                    fmt: str | None = None, bitrate: int | None = None) -> None:
+                    fmt: str | None = None, bitrate: int | None = None, card: int | None = None) -> None:
+        """The download's live card is the answer: the quality question (card) turns into it, or a new one appears."""
         try:
-            job = self.hub.jobs.start_download(uid, url, audio=audio, quality=quality, fmt=fmt, bitrate=bitrate)
+            job = self.hub.jobs.start_download(uid, url, audio=audio, quality=quality, fmt=fmt, bitrate=bitrate,
+                                               card=card)
         except (JobError, MediaError) as e:
-            return await self.say(chat, f"❌ {e}")
-        p = P.get(self.hub, uid)
-        if audio:
-            what = P.audio_label(fmt or p["audio"], bitrate or p["bitrate"])
-        else:
-            what = P.QUALITY_HE[P.cap_quality(self.hub, uid, quality)]
-            if quality and quality != P.cap_quality(self.hub, uid, quality):
-                what += f" (המנהל הגביל עד {P.QUALITY_HE[P.allowed_qualities(self.hub, uid)[-1]]})"
-        await self.say(chat, f"✅ משימה #{job.id} התקבלה ({what}). אעדכן כשתסתיים.",
-                       [[_b("📋 המשימות שלי", "m:jobs"), _b("⚙️ איכות ופורמט", "dp:open")]])
+            return await self.bot.home.error(uid, chat, str(e))
+        if quality and not audio and quality != P.cap_quality(self.hub, uid, quality):
+            job.detail = f"ממתין… (המנהל הגביל את האיכות עד {P.QUALITY_HE[P.allowed_qualities(self.hub, uid)[-1]]})"
+        if not card:
+            await self.hub.cards.drop_screen(chat)            # the "send a link" screen is done
 
     # ------------------------------------------------------------------ defaults
     def prefs_text(self, uid: int) -> str:
@@ -137,14 +134,8 @@ class DownloadUI:
             return "פג תוקף"
         self.links.pop(parts[1], None)
         _, url, _ = got
-        if msg_id:
-            try:
-                await self.hub.tg.call("editMessageReplyMarkup", chat_id=chat, message_id=msg_id,
-                                       reply_markup={"inline_keyboard": []})
-            except TGError:
-                pass
         if parts[2] == "v":
-            await self.start(uid, chat, url, quality=parts[3])
+            await self.start(uid, chat, url, quality=parts[3], card=msg_id)
         else:
-            await self.start(uid, chat, url, audio=True, fmt=parts[3])
+            await self.start(uid, chat, url, audio=True, fmt=parts[3], card=msg_id)
         return "מתחיל"

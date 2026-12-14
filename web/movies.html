@@ -9,6 +9,7 @@
 <script src="https://telegram.org/js/telegram-web-app.js"></script>
 <script src="config.js"></script>
 <script src="applogin.js"></script>
+<script src="pull.js"></script>
 <link rel="icon" href="icons/movies-192.png">
 <link rel="apple-touch-icon" href="icons/movies-192.png">
 <style>
@@ -58,6 +59,12 @@ svg.i.s16{width:16px;height:16px} svg.i.s24{width:24px;height:24px}
 .top.stuck{border-bottom-color:var(--line)}
 .brand{display:flex;align-items:baseline;gap:var(--s2);min-width:0}
 .brand h1{margin:0;font-size:var(--t20);font-weight:800;font-stretch:80%;line-height:1.2}
+/* movies <-> music: one app, two rooms. The current one is lit in its own accent */
+.switch{display:inline-flex;gap:2px;padding:3px;border-radius:999px;background:var(--raised);border:1px solid var(--line)}
+.switch a{display:inline-flex;align-items:center;min-height:38px;padding:0 var(--s4);border-radius:999px;color:var(--muted);
+  font-weight:800;font-size:var(--t16);font-stretch:85%;text-decoration:none;transition:background .18s var(--ease),color .18s}
+.switch a[aria-current=page]{background:var(--surface);color:var(--text);box-shadow:inset 0 -2px 0 var(--primary)}
+.switch a:not([aria-current]):active{background:var(--surface)}
 .brand .count{color:var(--muted);font-size:var(--t12);font-variant-numeric:tabular-nums;white-space:nowrap}
 .icon-btn{width:44px;height:44px;display:grid;place-items:center;border-radius:50%;color:var(--muted)}
 .icon-btn:active{background:var(--raised)}
@@ -286,7 +293,14 @@ main{outline:none}
 <body>
 <div id="app">
   <header class="top" id="top">
-    <div class="brand"><h1>הסרטים</h1><span class="count" id="count"></span></div>
+    <div class="brand">
+      <h1 class="sr">הסרטים</h1>
+      <nav class="switch" aria-label="מעבר בין סרטים למוזיקה">
+        <a href="movies.html" data-go="movies" aria-current="page">סרטים</a>
+        <a href="music.html" data-go="music">מוזיקה</a>
+      </nav>
+      <span class="count" id="count"></span>
+    </div>
     <a class="icon-btn hidden" id="adminLink" href="index.html" aria-label="מסך הניהול"></a>
   </header>
   <main id="screen" tabindex="-1"></main>
@@ -503,25 +517,26 @@ async function viewHome() {
   if (!state.home) v.replaceChildren(skeleton());
   try {
     const d = state.home || (state.home = await api("/api/movies/home"));
-    $("#count").textContent = d.stats.titles ? `${fmt(d.stats.movies)} סרטים · ${fmt(d.stats.series)} סדרות` : "";
+    $("#count").textContent = d.stats.titles ? `${fmt(d.stats.titles)} כותרים` : "";
+    $("#count").title = d.stats.titles ? `${fmt(d.stats.movies)} סרטים · ${fmt(d.stats.series)} סדרות` : "";
     $("#adminLink").classList.toggle("hidden", !d.is_admin);
     if (!d.stats.titles) {
       const act = d.is_admin ? h("button", { class: "btn primary", onclick: rebuild }, icon("refresh"), "בניית הקטלוג") : null;
       return v.replaceChildren(stateBox("עוד אין כאן סרטים",
-        d.is_admin ? "הקטלוג נבנה מהקבוצות שסרקתם ומהקבצים שנשלחו לבוט. בנייה ראשונה לוקחת כמה דקות, ותקבלו הודעה בבוט בסיום." : "המנהל עדיין לא בנה את הקטלוג. נסו שוב מאוחר יותר.", act));
+        d.is_admin ? "הקטלוג נבנה מהקבוצות שסרקתם ומהקבצים שנשלחו לבוט. בנייה ראשונה לוקחת כמה דקות, וההתקדמות מופיעה בבוט בכרטיס שמתעדכן לבד." : "המנהל עדיין לא בנה את הקטלוג. נסו שוב מאוחר יותר.", act));
     }
-    v.replaceChildren(
+    v.replaceChildren(...[                              // (a null child would show the word "null")
       d.hero.length ? hero(d.hero) : null,
       finder(d),
       ...d.rows.filter((r) => r.items.length).map(rowEl),
       d.is_admin && !d.stats.tmdb ? h("p", { class: "note" }, "אין עדיין פוסטרים ותקצירים. מפתח TMDB חינמי מוסיף אותם: שלחו בבוט \u2066/settmdb\u2069 והמפתח.") : null,
       d.is_admin && !d.can_send_groups ? h("p", { class: "note" }, "החשבון שלכם לא מחובר, ולכן סרטים מהקבוצות לא יישלחו. שלחו בבוט \u2066/login\u2069.") : null,
-      h("p", { class: "note", style: "text-align:center;padding-bottom:var(--s5)" }, "נבנה על ידי ×××× ××××"));
+      h("p", { class: "note", style: "text-align:center;padding-bottom:var(--s5)" }, "נבנה על ידי ×××× ××××")].filter(Boolean));
   } catch (e) { fail(v, e, viewHome); }
 }
 async function rebuild(ev) {
   const b = ev.currentTarget; b.disabled = true;
-  try { await api("/api/admin/movies/rebuild", { method: "POST", body: { full: false, scan: true } }); toast("הבנייה התחילה. תקבלו הודעה בבוט כשתסתיים"); }
+  try { await api("/api/admin/movies/rebuild", { method: "POST", body: { full: false, scan: true } }); toast("הבנייה התחילה: ההתקדמות בכרטיס בבוט, מתעדכן כל 3 שניות"); }
   catch (e) { toast(e.message); b.disabled = false; }
 }
 function fail(v, e, retry) {
@@ -570,6 +585,7 @@ function openBrowse(p) {
     h("div", { class: "bar" }, p.type ? null : typeSeg, sortSeg), grid, pg.sentinel, pg.spinner));
   scrollTo(0, 0);
   pg.reset();
+  state.refresh = () => pg.reset();
 }
 function back() {
   if ($("#sheet").classList.contains("open")) return closeSheet();
@@ -770,6 +786,7 @@ document.querySelectorAll(".tabs button").forEach((b) => {
 });
 function setTab(tab, focus, restoring) {
   state.tab = tab;
+  state.refresh = null;                       // the view sets its own refresh when it needs one (a browse page)
   document.querySelectorAll(".tabs button").forEach((b) => b.setAttribute("aria-selected", String(b.dataset.tab === tab)));
   if (!restoring) scrollTo(0, 0);
   if (tab === "home") viewHome();
@@ -789,6 +806,26 @@ function showLogin() {
   $("#app").style.paddingBottom = "0";
   AppLogin.show({ root: $("#screen"), title: "הסרטים", icon: "icons/movies-192.png", base: BASE, onDone: () => location.reload() });
 }
+/* pull down from the top (or come back after a while): fresh catalog */
+window.PullRefresh && PullRefresh({
+  blocked: () => $("#sheet").classList.contains("open") || !!document.querySelector(".login"),
+  onRefresh: async () => {
+    state.home = null;
+    if (state.refresh) return state.refresh();
+    const q = document.querySelector("#screen input[type=search]");
+    if (state.tab === "search" && q && q.value.trim()) { q.dispatchEvent(new Event("input")); return; }
+    await (state.tab === "home" ? viewHome() : state.tab === "genres" ? viewGenres() : state.tab === "groups" ? viewGroups()
+      : (setTab(state.tab, false, true), null));
+  },
+});
+/* the movies <-> music switch: keeps the app mode (outside Telegram) */
+document.querySelectorAll(".switch a[data-go]").forEach(a => {
+  if (APP) a.href = a.getAttribute("href") + "?app=1";
+  a.addEventListener("click", e => {
+    if (a.getAttribute("aria-current")) { e.preventDefault(); return; }
+    try { tg && tg.HapticFeedback && tg.HapticFeedback.selectionChanged(); } catch (_) {}
+  });
+});
 if (APP && window.AppLogin && AppLogin.needed()) showLogin();
 else {
   setTab("home");

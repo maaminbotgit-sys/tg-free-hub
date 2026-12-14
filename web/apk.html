@@ -568,7 +568,7 @@ function renderNew() {
   const parts = [];
   if (S.state && S.state.movies_ready) {
     parts.push(h("button", { class: "shortcut", onclick: buildMovies }, icon("film"),
-      S.state.movies_app ? "אפליקציית הסרטים של הבוט: גרסה חדשה" : "אפליקציית הסרטים של הבוט, בלחיצה אחת"));
+      S.state.movies_app ? "סרטים ומוזיקה: גרסה חדשה (מותקנת על הקודמת)" : "סרטים ומוזיקה באפליקציה אחת, בלחיצה אחת"));
   }
   if (S.state && S.state.self_url) {
     parts.push(h("button", { class: "shortcut", onclick: () => {

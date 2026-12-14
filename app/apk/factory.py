@@ -433,7 +433,8 @@ class Factory(MiniAppMixin):
             self._busy.discard(app_id)
 
     # ================================================================== the bot's own movies app
-    MOVIES_NAME = "הסרטים"
+    MOVIES_NAME = "סרטים ומוזיקה"          # one app, both pages (a switch at the top moves between them)
+    OLD_MOVIES_NAMES = ("הסרטים",)
 
     def movies_url(self) -> str:
         base = (self.hub.s.public_url or "").rstrip("/")
@@ -452,6 +453,8 @@ class Factory(MiniAppMixin):
         url = self.movies_url()
         row = self.movies_row(uid)
         if row:
+            if row["name"] in self.OLD_MOVIES_NAMES:       # 2.5.0: the movies app now holds the music too
+                self.db.x("UPDATE apk_apps SET name=? WHERE id=?", (self.MOVIES_NAME, row["id"]))
             return await self.upgrade(uid, row["id"], "rebuild" if row["url"] == url else "url", url=url,
                                       progress=progress)
         icon = None
@@ -741,7 +744,9 @@ class Factory(MiniAppMixin):
         concl = run.get("conclusion") or "failure"
         if concl == "cancelled":
             self._finish(b["id"], b["app_id"], "failed", "הבנייה בוטלה.", "")
-            await self.hub.tg.send_message(b["user_id"], f"🛑 הבנייה של {b['name']} v{b['version']} בוטלה.")
+            text = f"🛑 הבנייה של {b['name']} v{b['version']} בוטלה."
+            if not await self.hub.cards.finish(f"apk:{b['id']}", text, []):
+                await self.hub.tg.send_message(b["user_id"], text)
             return
         step, log_text = "", ""
         try:
@@ -773,8 +778,10 @@ class Factory(MiniAppMixin):
                  {"text": "📱 האפליקציה", "callback_data": f"ak:app:{b['app_id']}"}]]
         if b["run_url"]:
             rows.append([{"text": "🔗 פתח ב-GitHub", "url": b["run_url"]}])
-        await self.hub.tg.send_message(uid, f"❌ הבנייה של {b['name']} v{b['version']} נכשלה.\n\n{b['error']}",
-                                       reply_markup={"inline_keyboard": rows})
+        text = f"❌ הבנייה של {b['name']} v{b['version']} נכשלה.\n\n{b['error']}"
+        if await self.hub.cards.finish(f"apk:{build_id}", text, rows, repost=True):   # the live card becomes the answer
+            return
+        await self.hub.tg.send_message(uid, text, reply_markup={"inline_keyboard": rows})
 
     async def deliver(self, uid: int, build_id: int) -> None:
         b = self.db.one("SELECT b.*, a.name, a.repo, a.slug, a.id aid FROM apk_builds b "

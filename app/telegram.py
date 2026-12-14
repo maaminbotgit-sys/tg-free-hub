@@ -3,12 +3,17 @@ import os
 import httpx
 
 
+SENT_METHODS = {"sendMessage", "sendDocument", "sendVideo", "sendAudio", "sendPhoto", "sendVoice", "sendAnimation",
+                "copyMessage", "forwardMessage"}
+
+
 class TGError(Exception):
     def __init__(self, method: str, description: str, code: int = 0):
         super().__init__(f"{method}: {description}")
         self.method = method
         self.description = description
         self.code = code
+        self.retry_after = 0
 
 
 class TG:
@@ -16,6 +21,7 @@ class TG:
         self.token = token
         self.client = client
         self.base = f"https://api.telegram.org/bot{token}/"
+        self.on_sent = None          # cards.Cards: remembers the bot's messages (for "🧹 ניקוי הצ'אט")
 
     async def call(self, method: str, http_timeout: float = 30, **params):
         try:
@@ -24,7 +30,14 @@ class TG:
         except (httpx.HTTPError, ValueError) as e:
             raise TGError(method, f"network error: {type(e).__name__}") from None
         if not data.get("ok"):
-            raise TGError(method, data.get("description", "unknown error"), data.get("error_code", 0))
+            err = TGError(method, data.get("description", "unknown error"), data.get("error_code", 0))
+            err.retry_after = (data.get("parameters") or {}).get("retry_after", 0)
+            raise err
+        if self.on_sent and method in SENT_METHODS:
+            try:
+                self.on_sent(method, params, data["result"])
+            except Exception:  # noqa: BLE001 - bookkeeping must never break a send
+                pass
         return data["result"]
 
     async def send_message(self, chat_id: int, text: str, **kw):

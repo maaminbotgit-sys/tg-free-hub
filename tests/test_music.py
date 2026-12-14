@@ -335,10 +335,13 @@ class LibraryTests(unittest.TestCase):
         upd = {"my_chat_member": {"chat": {"id": -100555, "type": "channel", "title": "המחסן"}, "from": {"id": 1},
                                   "new_chat_member": {"status": "administrator", "can_post_messages": True}}}
         run(bot.handle(upd))
-        self.assertIn("להשתמש בו כמחסן", self.tg.sent[-1][1])
-        run(bot.handle({"callback_query": {"id": "c", "from": {"id": 1}, "data": "mu:store:-100555",
+        self.assertIn("הוא מחסן", self.tg.sent[-1][1])                       # movies or songs?
+        datas = [b["callback_data"] for row in self.tg.sent[-1][2]["reply_markup"]["inline_keyboard"] for b in row]
+        self.assertIn("sc:mv:-100555", datas)
+        run(bot.handle({"callback_query": {"id": "c", "from": {"id": 1}, "data": "sc:mu:-100555",
                                             "message": {"chat": {"id": 1}, "message_id": 3}}}))
         self.assertEqual(self.m.store()["id"], -100555)
+        self.assertIsNone(self.hub.movies.store())
         gone = {"my_chat_member": {**upd["my_chat_member"], "new_chat_member": {"status": "kicked"}}}
         run(bot.handle(gone))
         self.assertIsNone(self.m.store())

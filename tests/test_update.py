@@ -115,6 +115,30 @@ class LauncherTests(unittest.TestCase):
             argv, cwd, env = boot.child_command("", "web", "8123")    # no release: the image's code
             self.assertIn(repr(str(boot.ROOT)), argv[-1])
 
+    def test_a_release_writes_updates_where_the_launcher_reads_them(self):
+        """2.4.5 ran from data/releases/2.4.5 and took that folder for the image and the data: an update sent from it
+        was written to data/releases/2.4.5/data/..., which the launcher never reads (no error, no switch)."""
+        with tempfile.TemporaryDirectory() as d:
+            srv = Path(d) / "srv"
+            rel = srv / "data" / "releases" / "2.4.5"
+            for base, v in ((srv, "2.4.4"), (rel, "2.4.5")):
+                (base / "app").mkdir(parents=True)
+                shutil.copy(ROOT / "app" / "boot.py", base / "app" / "boot.py")
+                (base / "app" / "__init__.py").write_text("")
+                (base / "app" / "version.py").write_text(f'APP_VERSION = "{v}"\n')
+            (rel / "data" / "releases").mkdir(parents=True)                    # the stray copy 2.4.5 made
+            env = {k: v for k, v in os.environ.items() if k not in ("HUB_DATA_DIR", "HUB_IMAGE_ROOT")}
+            code = ("import sys; sys.path.insert(0, sys.argv[1]); import app.boot as b; "
+                    "print(b.state_path()); print(b.read_version(b.ROOT)); print(len(b.stray_copies()))")
+            out = []
+            for where in (rel, srv):                                            # the running bot, the launcher
+                out.append(subprocess.run([sys.executable, "-c", code, str(where)], cwd=str(srv), env=env,
+                                          capture_output=True, text=True, check=True).stdout.split("\n"))
+            self.assertEqual(out[0][0], out[1][0])                              # the same state file
+            self.assertEqual(Path(out[0][0]), (srv / "data" / "releases" / "state.json").resolve())
+            self.assertEqual(out[0][1], "2.4.4")                                # the image version, not itself
+            self.assertEqual(out[0][2], "1")
+
     def test_old_launcher_is_detected_before_installing(self):
         with Env():
             hub, tg, exits = make_hub()

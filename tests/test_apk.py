@@ -513,6 +513,11 @@ def msg(uid, text="", mid=10, **extra):
     return {"update_id": 1, "message": m}
 
 
+def shown(tg) -> list[str]:
+    """Every text the user saw: new messages and edits (a live card edits the message that said "preparing")."""
+    return [x[1] for x in tg.sent] + [p.get("text", "") for m, p in tg.calls if m == "editMessageText"]
+
+
 def cb(uid, data):
     return {"update_id": 1, "callback_query": {"id": "q", "from": {"id": uid}, "data": data,
                                                "message": {"message_id": 3, "chat": {"id": uid}}}}
@@ -544,7 +549,7 @@ class ChatTests(unittest.TestCase):
         self.drive(bot, cb(1, "ak:go"))
         self.assertIn("octo/apk-barber-shop", gh.repos)
         self.assertFalse(gh.repos["octo/apk-barber-shop"]["private"])
-        self.assertIn("הבנייה של המספרה v1.0.0 התחילה", tg.sent[-1][1])
+        self.assertTrue(any("בונה את המספרה v1.0.0" in t for t in shown(tg)))
         # free text goes back to the AI chat once the wizard is done
         self.assertEqual(bot.apk_ui.flows, {})
 
@@ -570,7 +575,7 @@ class ChatTests(unittest.TestCase):
         ai.answers["edit"].append("=== FILE: www/index.html ===\n<html>v2</html>\n=== END FILE ===\n=== NOTE ===\nכותרת\n")
         self.drive(bot, msg(1, "שדרג את Portfolio: תוסיף כותרת גדולה"))
         self.assertEqual(gh.files("octo/apk-portfolio")["www/index.html"], b"<html>v2</html>")
-        self.assertIn("v1.0.1", tg.sent[-1][1])
+        self.assertTrue(any("v1.0.1" in t for t in shown(tg)))
         # a sentence that only looks like a command, with no such app, still goes to the AI
         self.assertFalse(run(bot.apk_ui.maybe_upgrade_by_name(1, 1, "שדרג את המחשב: יותר זיכרון")))
 
@@ -602,9 +607,9 @@ class ChatTests(unittest.TestCase):
         for want in ("ak:upai:", "ak:upzip:", "ak:upurl:", "ak:upicon:", "ak:rebuild:", "ak:key:"):
             self.assertTrue(any(d and d.startswith(want) for d in datas), want)
         self.drive(bot, cb(1, f"ak:retry:{b['id']}"))
-        self.assertIn("התחילה", tg.sent[-1][1])
+        self.assertIn("בונה את", tg.sent[-1][1])                                  # the build's live card
         self.drive(bot, cb(1, f"ak:cancelb:{hub.apk.active_build(b['app_id'])['id']}"))
-        self.assertIn("בוטלה", tg.sent[-1][1])
+        self.assertIn("בוטלה", shown(tg)[-1])
         self.drive(bot, cb(1, f"ak:log:{b['id']}"))
         self.assertIn("Could not resolve", tg.sent[-1][1])
 

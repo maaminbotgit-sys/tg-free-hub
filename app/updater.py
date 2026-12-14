@@ -297,6 +297,8 @@ class Updater:
     # ------------------------------------------------------------------ after a restart
     async def report_on_start(self, wait: float = 5.0, rounds: int = 60) -> None:
         """Tell the admin why a version did not come up, or that the update worked (once it passed its trial)."""
+        for stray in boot.stray_copies():          # 2.4.5 wrote updates into releases/<v>/data by mistake
+            shutil.rmtree(stray, ignore_errors=True)
         st = boot.load_state()
         f = st.get("failed")
         if f and not f.get("reported"):

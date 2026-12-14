@@ -3,107 +3,170 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#0D0F14" media="(prefers-color-scheme: dark)">
+<meta name="theme-color" content="#F2F1EC" media="(prefers-color-scheme: light)">
 <title>הספרייה</title>
 <script src="https://telegram.org/js/telegram-web-app.js"></script>
-<link rel="preconnect" href="https://fonts.googleapis.com">
-<link href="https://fonts.googleapis.com/css2?family=Rubik:wght@400;500;700&display=swap" rel="stylesheet">
 <script src="config.js"></script>
+<script src="pull.js"></script>
 <style>
+@font-face{font-family:"Hall";src:url(fonts/opensans-he.woff) format("woff");font-weight:300 800;font-stretch:75% 100%;font-display:swap}
+/* the same design language as the movies and music pages; this room's accent is sea-glass */
 :root{
-  --bg:var(--tg-theme-bg-color,#f2f5f8);
-  --card:var(--tg-theme-secondary-bg-color,#ffffff);
-  --ink:var(--tg-theme-text-color,#17212b);
-  --mute:var(--tg-theme-hint-color,#6b7a8a);
-  --accent:var(--tg-theme-button-color,#0b6e6e);
-  --accent-ink:var(--tg-theme-button-text-color,#ffffff);
-  --line:color-mix(in srgb,var(--ink) 12%,transparent);
-  --warn:#b7791f; --bad:#c0392b; --ok:#1e8e5a;
-  --safe-b:env(safe-area-inset-bottom,0px);
+  --bg:#0D0F14; --surface:#151922; --raised:#1C2230; --line:rgba(232,236,234,.09); --line-2:rgba(232,236,234,.17);
+  --text:#F1F2EE; --muted:#A2AAB7; --faint:#838B9B;
+  --primary:#5CCBB8; --primary-ink:#06201B; --primary-soft:rgba(92,203,184,.13);
+  --ok:#45C48E; --warn:#E8B04B; --bad:#F27C84; --scrim:rgba(6,8,12,.64);
+  --r-sm:8px; --r-md:12px; --r-lg:18px;
+  --s1:4px; --s2:8px; --s3:12px; --s4:16px; --s5:24px; --s6:32px;
+  --t12:12px; --t14:14px; --t16:16px; --t18:18px; --t20:20px; --t24:24px;
+  --ease:cubic-bezier(.2,.8,.2,1);
+  --safe-t:env(safe-area-inset-top,0px); --safe-b:env(safe-area-inset-bottom,0px);
+  --nav-h:62px;
+  color-scheme:dark;
+}
+:root[data-theme=light]{
+  --bg:#F2F1EC; --surface:#FFFFFF; --raised:#F8F7F3; --line:rgba(28,30,28,.10); --line-2:rgba(28,30,28,.18);
+  --text:#16181B; --muted:#535A66; --faint:#5E6572;
+  --primary:#0E7466; --primary-ink:#FFFFFF; --primary-soft:rgba(14,116,102,.10);
+  --ok:#1E8A5E; --warn:#94600A; --bad:#B4232F; --scrim:rgba(20,18,14,.46);
+  color-scheme:light;
 }
 *{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
 html,body{height:100%;margin:0}
-body{background:var(--bg);color:var(--ink);font:16px/1.5 Rubik,system-ui,-apple-system,"Segoe UI",Arial,sans-serif;
-  display:flex;flex-direction:column;overflow:hidden}
+body{background:var(--bg);color:var(--text);font:400 var(--t16)/1.6 "Hall",system-ui,-apple-system,"Segoe UI",Arial,sans-serif;
+  -webkit-font-smoothing:antialiased;display:flex;flex-direction:column;overflow:hidden;overscroll-behavior-y:none}
 button,input,select,textarea{font:inherit;color:inherit}
-header{padding:14px 16px 8px;display:flex;align-items:baseline;justify-content:space-between;gap:12px}
-header h1{font-size:22px;font-weight:700;margin:0}
-header span{color:var(--mute);font-size:14px}
-main{flex:1;overflow-y:auto;padding:0 12px 16px;-webkit-overflow-scrolling:touch}
-nav{display:flex;border-top:1px solid var(--line);background:var(--card);padding-bottom:var(--safe-b)}
-nav button{flex:1;background:none;border:0;padding:12px 4px;color:var(--mute);font-weight:500;
-  border-top:3px solid transparent;cursor:pointer}
-nav button[aria-selected=true]{color:var(--accent);border-top-color:var(--accent)}
-:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+button{cursor:pointer}
+:focus-visible{outline:2px solid var(--primary);outline-offset:2px;border-radius:6px}
 .hidden{display:none!important}
+svg.i{width:20px;height:20px;flex:none;stroke:currentColor;fill:none;stroke-width:2;stroke-linecap:round;stroke-linejoin:round}
 
-.field{width:100%;padding:12px 14px;border-radius:12px;border:1px solid var(--line);background:var(--card)}
-.btn{background:var(--accent);color:var(--accent-ink);border:0;border-radius:12px;padding:10px 16px;font-weight:500;cursor:pointer}
-.btn.ghost{background:none;color:var(--accent);border:1px solid var(--line)}
-.btn.danger{background:none;color:var(--bad);border:1px solid var(--line)}
-.btn.small{padding:6px 10px;font-size:14px;border-radius:9px}
+/* ===== shell ===== */
+header{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:var(--s2) var(--s3);
+  padding:calc(var(--s2) + var(--safe-t)) var(--s4) var(--s3);border-bottom:1px solid var(--line)}
+@media (max-width:560px){header .rooms{flex:1 1 100%}header .rooms a{flex:1;justify-content:center}}
+header .brand{display:flex;align-items:baseline;gap:var(--s2);min-width:0}
+header h1{margin:0;font-size:var(--t20);font-weight:800;font-stretch:80%;line-height:1.2;white-space:nowrap}
+#count{color:var(--muted);font-size:var(--t12);font-variant-numeric:tabular-nums;white-space:nowrap}
+.rooms{display:flex;gap:var(--s1);padding:3px;border-radius:999px;background:var(--raised);border:1px solid var(--line)}
+.rooms a{display:inline-flex;align-items:center;gap:6px;min-height:38px;padding:0 var(--s3);border-radius:999px;
+  color:var(--muted);font-weight:700;font-size:var(--t14);text-decoration:none;white-space:nowrap}
+.rooms a:active{background:var(--surface);color:var(--text)}
+.rooms svg.i{width:16px;height:16px}
+main{flex:1;overflow-y:auto;padding:var(--s3) var(--s4) var(--s5);-webkit-overflow-scrolling:touch}
+@media (min-width:900px){main>*{max-width:860px;margin-inline:auto}}
+nav{display:grid;grid-auto-flow:column;grid-auto-columns:1fr;height:calc(var(--nav-h) + var(--safe-b));padding-bottom:var(--safe-b);
+  background:var(--surface);border-top:1px solid var(--line)}
+nav button{display:flex;flex-direction:column;align-items:center;justify-content:center;gap:2px;background:none;border:0;
+  color:var(--faint);font-size:var(--t12);font-weight:700;min-height:44px}
+nav button[aria-selected=true]{color:var(--text)}
+nav button[aria-selected=true] svg{color:var(--primary)}
+nav button:active{opacity:.7}
+
+/* ===== controls ===== */
+.field{width:100%;min-height:48px;padding:var(--s3) var(--s4);border-radius:var(--r-md);border:1px solid var(--line-2);
+  background:var(--surface);font-size:var(--t16)}
+.field:focus{outline:none;border-color:var(--primary);box-shadow:0 0 0 3px var(--primary-soft)}
+select.field{appearance:none}
+.btn{display:inline-flex;align-items:center;justify-content:center;gap:var(--s2);min-height:48px;padding:0 var(--s5);
+  background:var(--primary);color:var(--primary-ink);border:0;border-radius:var(--r-md);font-weight:800;font-size:var(--t16);
+  transition:transform .12s var(--ease),opacity .15s;text-decoration:none}
+.btn:active{transform:scale(.98)}
+.btn.ghost{background:var(--raised);color:var(--text);border:1px solid var(--line)}
+.btn.danger{background:none;color:var(--bad);border:1px solid var(--line-2)}
+.btn.small{min-height:40px;padding:0 var(--s3);font-size:var(--t14);border-radius:10px;font-weight:700}
 .btn:disabled{opacity:.5}
-.empty{color:var(--mute);text-align:center;padding:40px 16px}
+.empty{color:var(--muted);text-align:center;padding:var(--s6) var(--s4)}
+.hint{font-size:var(--t14);color:var(--muted)}
+a{color:var(--primary)}
+h3{font-size:var(--t18);font-weight:800;font-stretch:85%}
 
-/* file rows: the size is the first thing the eye lands on */
-.file{display:flex;align-items:center;gap:12px;width:100%;text-align:start;background:var(--card);
-  border:1px solid var(--line);border-radius:14px;padding:10px 12px;margin-top:8px;cursor:pointer}
-.file .size{flex:none;min-width:76px;text-align:center;font-weight:700;font-size:17px;line-height:1.15;
-  font-variant-numeric:tabular-nums;color:var(--accent);direction:ltr}
-.file .size small{display:block;font-weight:400;font-size:11px;color:var(--mute)}
+/* ===== search: the size is the first thing the eye lands on ===== */
+.file{display:flex;align-items:center;gap:var(--s3);width:100%;text-align:start;background:var(--surface);
+  border:1px solid var(--line);border-radius:var(--r-md);padding:var(--s3);margin-top:var(--s2)}
+.file:active{background:var(--raised)}
+.file .size{flex:none;min-width:72px;text-align:center;font-weight:800;font-size:var(--t18);line-height:1.15;
+  font-variant-numeric:tabular-nums;color:var(--primary);direction:ltr}
+.file .size small{display:block;font-weight:600;font-size:11px;color:var(--muted)}
 .file .meta{min-width:0;flex:1}
-.file .name{font-weight:500;overflow-wrap:anywhere;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
-.file .sub{color:var(--mute);font-size:13px}
+.file .name{font-weight:600;overflow-wrap:anywhere;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
+.file .sub{color:var(--muted);font-size:var(--t14)}
 .file[aria-busy=true]{opacity:.55}
 
-/* chat */
-#chatLog{display:flex;flex-direction:column;gap:8px;padding-bottom:8px}
-.msg{max-width:88%;padding:9px 13px;border-radius:16px;white-space:pre-wrap;overflow-wrap:anywhere}
-.msg.me{align-self:flex-start;background:var(--accent);color:var(--accent-ink);border-end-start-radius:4px}
-.msg.ai{align-self:flex-end;background:var(--card);border:1px solid var(--line);border-end-end-radius:4px}
-.msg .via{display:block;margin-top:4px;font-size:11px;color:var(--mute)}
-.composer{display:flex;gap:8px;padding:8px 12px;border-top:1px solid var(--line);background:var(--bg)}
+/* ===== chat ===== */
+#chatLog{display:flex;flex-direction:column;gap:var(--s2);padding-bottom:var(--s2)}
+.msg{max-width:88%;padding:var(--s2) var(--s3);border-radius:var(--r-lg);white-space:pre-wrap;overflow-wrap:anywhere}
+.msg.me{align-self:flex-start;background:var(--primary);color:var(--primary-ink);border-end-start-radius:4px}
+.msg.ai{align-self:flex-end;background:var(--surface);border:1px solid var(--line);border-end-end-radius:4px}
+.msg .via{display:block;margin-top:4px;font-size:11px;color:var(--muted)}
+.msg.me .via{color:inherit;opacity:.75}
+.composer{display:flex;gap:var(--s2);padding:var(--s2) var(--s3);border-top:1px solid var(--line);background:var(--bg)}
 .composer textarea{flex:1;resize:none;max-height:120px}
-.mlist{display:grid;gap:6px;margin-top:8px}
-.mitem{display:flex;align-items:center;justify-content:space-between;gap:8px;width:100%;text-align:start;background:var(--card);border:1px solid var(--line);border-radius:12px;padding:10px 12px;cursor:pointer}
-.mitem[aria-pressed=true]{border-color:var(--accent);box-shadow:0 0 0 1px var(--accent) inset}
-.mitem small{color:var(--mute)}
+.mlist{display:grid;gap:6px;margin-top:var(--s2)}
+.mitem{display:flex;align-items:center;justify-content:space-between;gap:var(--s2);width:100%;min-height:48px;text-align:start;
+  background:var(--surface);border:1px solid var(--line);border-radius:var(--r-md);padding:var(--s2) var(--s3)}
+.mitem[aria-pressed=true]{border-color:var(--primary);box-shadow:0 0 0 1px var(--primary) inset}
+.mitem small{color:var(--muted)}
 
-/* admin */
-.prov{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:12px;margin-top:10px}
+/* ===== jobs: the same live card as in the chat, refreshed every 3 seconds ===== */
+.job{background:var(--surface);border:1px solid var(--line);border-radius:var(--r-md);padding:var(--s3);margin-top:var(--s2)}
+.job .head{display:flex;align-items:center;justify-content:space-between;gap:var(--s2)}
+.job .title{font-weight:700;min-width:0;overflow-wrap:anywhere}
+.job .detail{color:var(--muted);font-size:var(--t14);margin-top:2px;overflow-wrap:anywhere}
+.track{height:6px;border-radius:99px;background:var(--raised);margin-top:var(--s2);overflow:hidden}
+.track i{display:block;height:100%;background:var(--primary);border-radius:inherit;transition:width .6s var(--ease)}
+.track.wait i{width:30%;animation:slide 1.4s var(--ease) infinite}
+@keyframes slide{from{transform:translateX(120%)}to{transform:translateX(-330%)}}
+@media (prefers-reduced-motion:reduce){.track.wait i{animation:none;opacity:.5}.track i{transition:none}}
+
+/* ===== admin ===== */
+.prov,.sheet{background:var(--surface);border:1px solid var(--line);border-radius:var(--r-lg);padding:var(--s4);margin-top:var(--s3)}
+.sheet{display:grid;gap:var(--s2)}
+.sheet h3{margin:0}
+.sheet label{font-size:var(--t14);color:var(--muted)}
 .prov.off{opacity:.6}
-.row{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
+.row{display:flex;gap:var(--s2);align-items:center;flex-wrap:wrap}
 .row.between{justify-content:space-between}
-.prov h3{margin:0;font-size:17px}
-.tag{font-size:12px;color:var(--mute);border:1px solid var(--line);border-radius:99px;padding:1px 8px}
-.key{display:flex;align-items:center;gap:8px;padding:8px 0;border-top:1px solid var(--line);font-size:14px}
+.prov h3{margin:0;font-size:var(--t18)}
+.tag{font-size:var(--t12);color:var(--muted);border:1px solid var(--line-2);border-radius:99px;padding:1px var(--s2)}
+.key{display:flex;align-items:center;gap:var(--s2);padding:var(--s2) 0;border-top:1px solid var(--line);font-size:var(--t14)}
 .key code{direction:ltr;font-family:ui-monospace,Menlo,monospace}
 .key .grow{flex:1;min-width:0}
-.st-ok{color:var(--ok)} .st-cool{color:var(--warn)} .st-off{color:var(--mute)}
-.sheet{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:12px;margin-top:10px;display:grid;gap:8px}
-.sheet label{font-size:13px;color:var(--mute)}
-.hint{font-size:13px;color:var(--mute)}
-a{color:var(--accent)}
+.st-ok{color:var(--ok)} .st-cool{color:var(--warn)} .st-off{color:var(--muted)}
+.seg{display:flex;gap:6px;margin:0 0 var(--s3);overflow-x:auto;scrollbar-width:none}
+.seg::-webkit-scrollbar{display:none}
+.seg-b{flex:none;white-space:nowrap;background:var(--surface);border:1px solid var(--line);border-radius:999px;min-height:40px;
+  padding:0 var(--s4);font-weight:700;font-size:var(--t14);color:var(--muted)}
+.seg-b[aria-selected=true]{background:var(--text);color:var(--bg);border-color:var(--text)}
+.cards{display:grid;grid-template-columns:repeat(2,1fr);gap:var(--s2)}
+@media (min-width:700px){.cards{grid-template-columns:repeat(3,1fr)}}
+.card{background:var(--surface);border:1px solid var(--line);border-radius:var(--r-md);padding:var(--s3)}
+.card .big{font-size:var(--t24);font-weight:800;font-stretch:85%;font-variant-numeric:tabular-nums;line-height:1.3}
+.insight{background:var(--surface);border:1px solid var(--line);border-inline-start:4px solid var(--faint);border-radius:10px;
+  padding:var(--s2) var(--s3);margin-top:var(--s2)}
+.insight.bad{border-inline-start-color:var(--bad)} .insight.warn{border-inline-start-color:var(--warn)} .insight.ok{border-inline-start-color:var(--ok)}
+.convlog{display:flex;flex-direction:column;gap:var(--s2);margin-top:var(--s2)}
+.gm{background:var(--surface);border:1px solid var(--line);border-radius:10px;padding:var(--s2) var(--s3);white-space:pre-wrap;overflow-wrap:anywhere}
 
-#toast{position:fixed;inset-inline:16px;bottom:calc(72px + var(--safe-b));background:var(--ink);color:var(--bg);
-  padding:10px 14px;border-radius:12px;opacity:0;transform:translateY(8px);transition:.2s;pointer-events:none;text-align:center;z-index:9}
+#toast{position:fixed;inset-inline:var(--s4);bottom:calc(var(--nav-h) + var(--s3) + var(--safe-b));background:var(--text);color:var(--bg);
+  padding:var(--s3) var(--s4);border-radius:var(--r-md);opacity:0;transform:translateY(8px);transition:.2s var(--ease);
+  pointer-events:none;text-align:center;z-index:9;font-weight:600}
 #toast.show{opacity:1;transform:none}
 @media (prefers-reduced-motion:reduce){#toast{transition:none}}
-.login{max-width:380px;margin:12vh auto 0;display:grid;gap:10px;padding:0 16px}
-.login h2{margin:0 0 4px}
-.seg{display:flex;gap:6px;margin:4px 0 10px;overflow-x:auto}
-.seg-b{flex:1;white-space:nowrap;background:var(--card);border:1px solid var(--line);border-radius:10px;padding:8px 10px;cursor:pointer}
-.seg-b[aria-selected=true]{background:var(--accent);color:var(--accent-ink);border-color:var(--accent)}
-.cards{display:grid;grid-template-columns:repeat(2,1fr);gap:8px}
-.card{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:10px 12px}
-.card .big{font-size:22px;font-weight:700;font-variant-numeric:tabular-nums}
-.insight{background:var(--card);border:1px solid var(--line);border-inline-start:4px solid var(--mute);border-radius:10px;padding:8px 10px;margin-top:8px}
-.insight.bad{border-inline-start-color:var(--bad)} .insight.warn{border-inline-start-color:var(--warn)} .insight.ok{border-inline-start-color:var(--ok)}
-.convlog{display:flex;flex-direction:column;gap:8px;margin-top:8px}
-.gm{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:8px 10px;white-space:pre-wrap;overflow-wrap:anywhere}
+.login{max-width:380px;margin:12vh auto 0;display:grid;gap:var(--s3);padding:0 var(--s4)}
+.login h2{margin:0 0 4px;font-size:var(--t24);font-weight:800;font-stretch:85%}
 </style>
 </head>
 <body>
-<header><h1 id="title">הספרייה</h1><span class="row" style="gap:10px"><span id="count"></span><a class="btn small hidden" id="apkLink" href="apk.html" style="text-decoration:none">📱 APK</a><a class="btn small" href="movies.html" style="text-decoration:none">🎬 הסרטים</a></span></header>
+<header>
+  <div class="brand"><h1 id="title">הספרייה</h1><span id="count"></span></div>
+  <nav class="rooms" aria-label="החדרים של הבוט">
+    <a href="movies.html" data-room="movies"><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><rect x="2" y="2" width="20" height="20" rx="2.2"/><path d="M7 2v20M17 2v20M2 12h20M2 7h5M2 17h5M17 17h5M17 7h5"/></svg>סרטים</a>
+    <a href="music.html" data-room="music"><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M9 18V5l12-2v13"/><circle cx="6" cy="18" r="3"/><circle cx="18" cy="16" r="3"/></svg>מוזיקה</a>
+    <a href="apk.html" id="apkLink" class="hidden" data-room="apk"><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><rect x="5" y="2" width="14" height="20" rx="2"/><path d="M12 18h.01"/></svg>APK</a>
+  </nav>
+</header>
 
 <main id="view"></main>
 
@@ -113,18 +176,25 @@ a{color:var(--accent)}
   <button id="chatSend" class="btn">שלח</button>
 </div>
 
-<nav id="tabs" class="hidden" role="tablist">
-  <button role="tab" data-tab="search" aria-selected="true">חיפוש</button>
-  <button role="tab" data-tab="chat" aria-selected="false">עוזר</button>
-  <button role="tab" data-tab="make" aria-selected="false">יצירה</button>
-  <button role="tab" data-tab="admin" aria-selected="false" id="adminTab" class="hidden">ניהול</button>
+<nav id="tabs" class="hidden" role="tablist" aria-label="ניווט ראשי">
+  <button role="tab" data-tab="search" aria-selected="true"><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m21 21-4.3-4.3"/></svg>חיפוש</button>
+  <button role="tab" data-tab="chat" aria-selected="false"><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>עוזר</button>
+  <button role="tab" data-tab="make" aria-selected="false"><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v12M7 10l5 5 5-5"/><path d="M5 21h14"/></svg>הורדות</button>
+  <button role="tab" data-tab="admin" aria-selected="false" id="adminTab" class="hidden"><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 21v-7M4 10V3M12 21v-9M12 8V3M20 21v-5M20 12V3M1 14h6M9 8h6M17 16h6"/></svg>ניהול</button>
 </nav>
 <div id="toast" role="status" aria-live="polite"></div>
 
 <script>
 "use strict";
 const tg = window.Telegram && Telegram.WebApp;
-if (tg) { tg.ready(); tg.expand(); }
+const theme = (tg && tg.colorScheme) || (matchMedia("(prefers-color-scheme: light)").matches ? "light" : "dark");
+document.documentElement.dataset.theme = theme;
+if (tg) {
+  tg.ready(); tg.expand();
+  try { tg.disableVerticalSwipes && tg.disableVerticalSwipes(); } catch {}
+  try { const bg = theme === "light" ? "#F2F1EC" : "#0D0F14"; tg.setHeaderColor(bg); tg.setBackgroundColor(bg); } catch {}
+}
+if (!(tg && tg.initData)) document.querySelectorAll(".rooms a").forEach((a) => { a.href = a.getAttribute("href") + "?app=1"; });
 const BASE = (window.APP_CONFIG && APP_CONFIG.API_BASE || "").replace(/\/$/, "");
 const $ = (s) => document.querySelector(s);
 const state = { me: null, tab: "search", token: localStorage.getItem("hub_token") || "", providers: [], presets: {} };
@@ -207,7 +277,7 @@ function fileRow(f) {
   const icon = { video: "סרטון", audio: "אודיו" }[f.kind] || "קובץ";
   const el = h("button", { class: "file" },
     h("div", { class: "size" }, num, h("small", {}, unit)),
-    h("div", { class: "meta" }, h("div", { class: "name" }, f.name), h("div", { class: "sub" }, icon + (f.caption ? " · " + f.caption.slice(0, 40) : ""))));
+    h("div", { class: "meta" }, h("div", { class: "name", dir: "auto" }, f.name.replace(/([._])/g, "$1\u200b")), h("div", { class: "sub" }, icon + (f.caption ? " · " + f.caption.slice(0, 40) : ""))));
   el.onclick = async () => {
     el.setAttribute("aria-busy", "true");
     try { await api("/api/send", { method: "POST", body: { id: f.id } }); toast("נשלח לצ'אט שלך עם הבוט"); if (tg) tg.HapticFeedback && tg.HapticFeedback.notificationOccurred("success"); }
@@ -291,7 +361,7 @@ function viewMake() {
   const field = (ph, extra = {}) => h("input", { class: "field", placeholder: ph, dir: "ltr", ...extra });
   const submit = (btn, path, body, ok) => async () => {
     btn.disabled = true;
-    try { await api(path, { method: "POST", body: body() }); toast(ok); refresh(); }
+    try { await api(path, { method: "POST", body: body() }); toast(ok); clearTimeout(jobsT); tick(); }
     catch (e) { toast(e.message); } finally { btn.disabled = false; }
   };
 
@@ -309,16 +379,33 @@ function viewMake() {
   const cBtn = h("button", { class: "btn ghost" }, "חתוך קטע מהקישור");
   cBtn.onclick = submit(cBtn, "/api/jobs/clip", () => ({ url: url.value, start: cs.value, end: ce.value }), "החיתוך התחיל");
 
+  const STATUS = { queued: ["🕒", "ממתין בתור"], running: ["⏳", ""], done: ["✅", "הסתיימה"], failed: ["❌", "נכשלה"], cancelled: ["🛑", "בוטלה"] };
+  const KIND = { download: "הורדה", clip: "חיתוך קטע", video: "סרטון AI", sync: "סריקת קבוצה", catalog: "קטלוג סרטים", music: "ייבוא שירים" };
   async function refresh() {
+    let active = false;
     try {
       const r = await api("/api/jobs");
-      const icon = { queued: "🕒", running: "⏳", done: "✅", failed: "❌", cancelled: "🛑" };
-      list.replaceChildren(...r.jobs.map((j) => h("div", { class: "key" },
-        h("div", { class: "grow" }, `${icon[j.status]} #${j.id} · ${j.label}`, h("div", { class: "hint" }, j.detail || j.status)),
-        ["queued", "running"].includes(j.status) ? h("button", { class: "btn danger small", onclick: async () => { await api("/api/jobs/" + j.id + "/cancel", { method: "POST" }); refresh(); } }, "בטל") : null)));
+      if (!r.jobs.length) { list.replaceChildren(h("p", { class: "empty" }, "אין משימות. הורדות, סריקות ובניות שתתחיל יופיעו כאן ויתעדכנו לבד.")); return false; }
+      list.replaceChildren(...r.jobs.map((j) => {
+        const live = ["queued", "running"].includes(j.status);
+        active = active || live;
+        const [icon, word] = STATUS[j.status] || ["", ""];
+        const pct = j.progress == null ? null : Math.round(j.progress * 100);
+        return h("div", { class: "job" },
+          h("div", { class: "head" },
+            h("div", { class: "title" }, `${icon} ${KIND[j.kind] || j.kind} · #${j.id}`),
+            live ? h("button", { class: "btn danger small", onclick: async () => { await api("/api/jobs/" + j.id + "/cancel", { method: "POST" }); refresh(); } }, "ביטול") : null),
+          h("div", { class: "detail" }, j.label),
+          h("div", { class: "detail" }, j.detail || word),
+          live ? h("div", { class: "track" + (pct == null ? " wait" : ""), role: "progressbar", "aria-valuenow": pct ?? undefined, "aria-valuemin": 0, "aria-valuemax": 100, "aria-label": "התקדמות" },
+            h("i", { style: pct == null ? "" : `width:${Math.max(pct, 2)}%` })) : null);
+      }));
     } catch {}
+    return active;
   }
-  clearInterval(jobsT); jobsT = setInterval(() => state.tab === "make" ? refresh() : clearInterval(jobsT), 4000);
+  // live, like the cards in the chat: every 3 seconds while something runs (and every 15 when nothing does)
+  clearTimeout(jobsT);
+  const tick = async () => { if (state.tab !== "make") return; const a = await refresh(); jobsT = setTimeout(tick, a ? 3000 : 15000); };
 
   v.replaceChildren(
     me.can_video ? h("div", { class: "sheet" }, h("h3", { style: "margin:0" }, "סרטון קצר עם AI"),
@@ -326,8 +413,8 @@ function viewMake() {
     me.can_download ? h("div", { class: "sheet" }, h("h3", { style: "margin:0" }, "הורדה מקישור"),
       h("p", { class: "hint", style: "margin:0" }, "קישור ישיר לקובץ, או דף וידאו נתמך. השתמש רק בתוכן שיש לך זכות להוריד."), url,
       h("label", { class: "row" }, audio, "שמע בלבד (MP3)"), dBtn, cs, ce, cBtn) : null,
-    h("h3", { style: "margin:16px 0 0" }, "משימות"), list);
-  refresh();
+    h("h3", { style: "margin:16px 0 0" }, "המשימות שלי"), list);
+  tick();
 }
 
 /* ---------------- admin: smart management screen ---------------- */
@@ -472,7 +559,7 @@ async function viewMoviesAdmin() {
   const key = h("input", { class: "field", placeholder: "מפתח TMDB (API Key או Read Access Token)", dir: "ltr", type: "password", autocomplete: "off" });
   const saveKey = h("button", { class: "btn" }, "שמירה ובדיקה");
   saveKey.onclick = async () => { saveKey.disabled = true; try { await api("/api/admin/tmdb", { method: "POST", body: { key: key.value } }); toast("נשמר. מוסיף פוסטרים וז'אנרים ברקע"); loadAdmin(); } catch (e) { toast(e.message); } finally { saveKey.disabled = false; } };
-  const run = (full) => async (e) => { e.target.disabled = true; try { await api("/api/admin/movies/rebuild", { method: "POST", body: { full, scan: true } }); toast("העדכון התחיל. תקבל הודעה בבוט בסיום"); } catch (err) { toast(err.message); } finally { e.target.disabled = false; } };
+  const run = (full) => async (e) => { e.target.disabled = true; try { await api("/api/admin/movies/rebuild", { method: "POST", body: { full, scan: true } }); toast("העדכון התחיל: ההתקדמות בכרטיס בבוט, מתעדכן כל 3 שניות"); } catch (err) { toast(err.message); } finally { e.target.disabled = false; } };
   const card = (title, big, sub) => h("div", { class: "card" }, h("div", { class: "hint" }, title), h("div", { class: "big" }, big), h("div", { class: "hint" }, sub || ""));
   return h("div", {},
     h("div", { class: "cards" },
@@ -514,7 +601,7 @@ async function viewGroups() {
   const r = await api("/api/admin/groups");
   const ref = h("input", { class: "field", placeholder: "מזהה, @שם_משתמש או קישור לקבוצה", dir: "ltr" });
   const go = h("button", { class: "btn" }, "📥 סרוק היסטוריה מלאה");
-  go.onclick = async () => { go.disabled = true; try { await api("/api/admin/groups/sync", { method: "POST", body: { url: ref.value } }); toast("הסריקה התחילה. תקבל הודעה בבוט בסיום"); } catch (e) { toast(e.message); } finally { go.disabled = false; } };
+  go.onclick = async () => { go.disabled = true; try { await api("/api/admin/groups/sync", { method: "POST", body: { url: ref.value } }); toast("הסריקה התחילה: ההתקדמות בכרטיס בבוט ובלשונית המשימות"); } catch (e) { toast(e.message); } finally { go.disabled = false; } };
   const box = h("div");
   const rows = r.groups.map((g) => h("div", { class: "prov" },
     h("div", { class: "row between" }, h("h3", {}, g.title || g.chat_id), h("span", { class: "tag" }, g.complete ? "הושלם" : "חלקי")),
@@ -545,9 +632,9 @@ async function openGroup(g, box) {
 /* ---------------- shell ---------------- */
 function setTab(tab) {
   state.tab = tab;
-  document.querySelectorAll("nav button").forEach((b) => b.setAttribute("aria-selected", String(b.dataset.tab === tab)));
+  document.querySelectorAll("#tabs button").forEach((b) => b.setAttribute("aria-selected", String(b.dataset.tab === tab)));
   $("#composer").classList.add("hidden");
-  $("#title").textContent = { search: "הספרייה", chat: "העוזר", make: "יצירה והורדה", admin: "ניהול מודלים" }[tab];
+  $("#title").textContent = { search: "הספרייה", chat: "העוזר", make: "הורדות ומשימות", admin: "ניהול" }[tab];
   if (tab === "search") viewSearch();
   else if (tab === "make") viewMake();
   else if (tab === "chat") viewChat();
@@ -560,13 +647,15 @@ async function boot() {
     if (!(tg && tg.initData) && !state.token) return showLogin();
     $("#view").replaceChildren(h("p", { class: "empty" }, e.message)); return;
   }
-  $("#count").textContent = state.me.files + " קבצים";
+  $("#count").textContent = Number(state.me.files || 0).toLocaleString("he-IL") + " קבצים";
   if (state.me.can_apk) $("#apkLink").classList.remove("hidden");
   $("#tabs").classList.remove("hidden");
   $("#adminTab").classList.toggle("hidden", !state.me.is_admin);
   setTab(state.tab);
 }
-document.querySelectorAll("nav button").forEach((b) => b.addEventListener("click", () => setTab(b.dataset.tab)));
+document.querySelectorAll("#tabs button").forEach((b) => b.addEventListener("click", () => setTab(b.dataset.tab)));
+window.PullRefresh && PullRefresh({ scroller: $("#view"), blocked: () => !state.me,
+  onRefresh: async () => { state.me = await api("/api/me").catch(() => state.me); setTab(state.tab); } });
 $("#chatSend").addEventListener("click", sendChat);
 $("#modelChip").addEventListener("click", openModels);
 $("#chatIn").addEventListener("keydown", (e) => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); sendChat(); } });

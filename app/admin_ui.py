@@ -19,48 +19,86 @@ def _b(text, data):
     return {"text": text, "callback_data": data}
 
 
-BACK = [_b("⬅️ חזרה לתפריט הניהול", "ad:home")]
+BACK = [_b("⬅️ חזרה", "ad:back")]
+
+# the admin screen: five topics, each with its own short menu
+TOPICS = {
+    "content": ("🎬 תוכן", "סרטים, מוזיקה, קבוצות וערוצי המחסן.", [
+        [("🎬 קטלוג הסרטים", "ad:movies"), ("🎵 מוזיקה", "ad:music")],
+        [("👥 קבוצות טלגרם", "ad:groups"), ("📦 ערוצי המחסן", "ad:stores")],
+        [("⬇️ איכות הורדות", "ad:dlprefs")]]),
+    "build": ("🛠 בנייה ועדכונים", "גרסאות, אפליקציות, גיבויים ובדיקות.", [
+        [("⬆️ עדכון גרסה", "ad:update"), ("🧪 בדיקה אמיתית", "st:run")],
+        [("📱 מפעל APK", "ad:apk"), ("💾 הקוד ב-GitHub", "ad:coderepo")],
+        [("💾 גיבוי עכשיו", "ad:backup"), ("🧬 שדרוגים וגרסאות", "ad:selfdev")]]),
+    "ai": ("🧠 מודלים ו-AI", "מודלים, מפתחות, עלויות ושיחות.", [
+        [("🧠 מודלים ומפתחות", "ad:models"), ("🎯 בחירת מודל לשיחה", "ad:pick")],
+        [("🔀 מצב ניתוב", "ad:routing"), ("📈 שימוש ועלויות", "ad:usage")],
+        [("🧪 בדיקת חיבורי AI", "ad:testai"), ("💬 שיחות משתמשים", "ad:convs")]]),
+    "people": ("👤 משתמשים והגדרות", "מי משתמש בבוט, הגדרות וחיבור החשבון.", [
+        [("👤 משתמשים", "ad:users"), ("🔧 הגדרות", "ad:settings")],
+        [("🔑 חיבור חשבון טלגרם", "ad:login")]]),
+    "system": ("🩺 מערכת ותקלות", "כשמשהו לא עובד: בדיקות, לוגים והפעלה מחדש.", [
+        [("📊 סקירה כללית", "ad:overview"), ("🩺 בדיקת תקינות", "ad:doctor")],
+        [("🐞 בדיקת באגים", "ad:check"), ("📜 לוג אחרון", "ad:logs")],
+        [("🧾 קובץ אבחון", "ad:diag"), ("🔄 הפעלה מחדש", "ad:restart")]]),
+}
+TOPIC_OF = {data: t for t, (_n, _d, rows) in TOPICS.items() for row in rows for _l, data in row}
 
 
 class AdminUI:
     def __init__(self, hub, bot):
         self.hub = hub
         self.bot = bot
+        self.topic: dict[int, str] = {}          # admin chat -> the topic menu that "⬅️ חזרה" returns to
 
     async def say(self, chat, text, rows=None):
-        await self.hub.tg.send_message(chat, text, **({"reply_markup": _kb(rows)} if rows else {}))
+        await self.bot._send(chat, text, **({"reply_markup": _kb(rows)} if rows else {}))
 
     # ------------------------------------------------------------------ entry
     async def home(self, chat: int) -> None:
         from .version import APP_VERSION
-        rows = [
-            # what is checked most often
-            [_b("📊 סקירה כללית", "ad:overview"), _b("🧪 בדיקה אמיתית", "st:run")],
-            # content
-            [_b("🎬 קטלוג הסרטים", "ad:movies"), _b("🎵 מוזיקה", "ad:music")],
-            [_b("👥 קבוצות טלגרם", "ad:groups"), _b("⬇️ איכות הורדות", "ad:dlprefs")],
-            # building and updating
-            [_b("📱 מפעל APK", "ad:apk"), _b("⬆️ עדכון גרסה", "ad:update")],
-            [_b("💾 הקוד ב-GitHub", "ad:coderepo"), _b("💾 גיבוי עכשיו", "ad:backup")],
-            # AI
-            [_b("🧠 מודלים ומפתחות", "ad:models"), _b("🎯 בחירת מודל לשיחה", "ad:pick")],
-            [_b("🔀 מצב ניתוב", "ad:routing"), _b("📈 שימוש ועלויות", "ad:usage")],
-            [_b("🧪 בדיקת חיבורי AI", "ad:testai"), _b("💬 שיחות משתמשים", "ad:convs")],
-            # people and settings
-            [_b("👤 משתמשים", "ad:users"), _b("🔧 הגדרות", "ad:settings")],
-            [_b("🔑 חיבור חשבון טלגרם", "ad:login"), _b("🧬 שדרוגים וגרסאות", "ad:selfdev")],
-            # when something is wrong
-            [_b("🩺 בדיקת תקינות מלאה", "ad:doctor"), _b("🐞 בדיקת באגים", "ad:check")],
-            [_b("📜 לוג אחרון", "ad:logs"), _b("🧾 קובץ אבחון", "ad:diag")],
-            [_b("🔄 הפעלה מחדש", "ad:restart")] + ([_b("📱 שליטה בטלפון", "ad:phone")] if self.hub.s.phone_enabled else []),
-        ]
-        if self.hub.s.public_url:
-            rows.append([{"text": "🖥 פתח את לוח הניהול המלא", "web_app": {"url": self.hub.s.public_url}}])
-        await self.say(chat, f"⚙️ מסך ניהול · גרסה {APP_VERSION}\nמה תרצה לעשות?", rows)
+        self.topic.pop(chat, None)
+        hub = self.hub
+        lines = [f"⚙️ ניהול · גרסה {APP_VERSION}"]
+        try:
+            active = sum(1 for j in hub.jobs.items.values() if j.active)
+            users = len(set(hub.s.allowed_ids) | set(hub.s.admin_ids) | set(self.bot.remote._dyn_users()))
+            lines.append(f"👥 {users:,} משתמשים מורשים" + (f" · ⏳ {active} משימות רצות" if active else " · אין משימות רצות"))
+            st, songs = hub.movies.stats(), hub.music.stats()["songs"]
+            lines.append(f"🎬 {st['movies']:,} סרטים · {st['series']:,} סדרות · 🎵 {songs:,} שירים")
+        except Exception:  # noqa: BLE001 - the numbers are a bonus
+            pass
+        lines.append("\nבחרו נושא:")
+        rows = [[_b(TOPICS["content"][0], "ad:t:content"), _b(TOPICS["build"][0], "ad:t:build")],
+                [_b(TOPICS["ai"][0], "ad:t:ai"), _b(TOPICS["people"][0], "ad:t:people")],
+                [_b(TOPICS["system"][0], "ad:t:system")] + ([_b("📱 שליטה בטלפון", "ad:phone")] if hub.s.phone_enabled else []),
+                [_b("📋 המשימות שלי", "cj:all"), _b("🧹 ניקוי הצ'אט", "cj:clean")]]
+        if hub.s.public_url:
+            rows.append([{"text": "🖥 לוח הניהול המלא", "web_app": {"url": hub.s.public_url}}])
+        await self.say(chat, "\n".join(lines), rows)
+
+    async def a_t(self, uid, chat, arg):
+        if arg not in TOPICS:
+            return await self.home(chat)
+        self.topic[chat] = arg
+        name, desc, rows = TOPICS[arg]
+        await self.say(chat, f"{name}\n{desc}", [[_b(t, d) for t, d in row] for row in rows]
+                       + [[_b("⬅️ לכל הנושאים", "ad:home")]])
+
+    async def a_stores(self, uid, chat, arg):
+        self.topic[chat] = "content"
+        await self.bot.stores.screen(uid, chat)
+
+    async def a_back(self, uid, chat, arg):
+        t = self.topic.get(chat)
+        return await (self.a_t(uid, chat, t) if t else self.home(chat))
 
     async def on_callback(self, uid: int, chat: int, data: str) -> str:
         parts = data.split(":", 2)
         action, arg = parts[1], (parts[2] if len(parts) > 2 else "")
+        if data in TOPIC_OF:                    # remember where "⬅️ חזרה" leads
+            self.topic[chat] = TOPIC_OF[data]
         fn = getattr(self, "a_" + action, None)
         if not fn:
             return "פעולה לא מוכרת"
@@ -87,12 +125,12 @@ class AdminUI:
 
     async def a_settings(self, uid, chat, arg):
         text, kb = self.bot.remote.settings_screen()
-        await self.hub.tg.send_message(chat, text, reply_markup=kb)
+        await self.bot._send(chat, text, reply_markup=kb)
 
     async def a_tog(self, uid, chat, arg):
         res = self.bot.remote.toggle(arg)
         text, kb = self.bot.remote.settings_screen()
-        await self.hub.tg.send_message(chat, text, reply_markup=kb)
+        await self.bot._send(chat, text, reply_markup=kb)
         return res
 
     async def a_users(self, uid, chat, arg):
@@ -218,8 +256,10 @@ class AdminUI:
 
     async def a_cat(self, uid, chat, arg):
         job = self.hub.jobs.start_catalog(uid, full=arg == "full")
-        await self.say(chat, f"🎬 מעדכן את הקטלוג (משימה #{job.id}). אעדכן בסיום.", [[_b("📋 המשימות שלי", "m:jobs")], BACK])
-        return "התחיל"
+        if job.card and job.active:               # already running: its card comes down to the bottom
+            await self.hub.jobs.bump(job)
+            return "העדכון כבר רץ: הכרטיס שלו למטה"
+        return "התחיל: ההתקדמות בכרטיס למטה"
 
     async def a_catfull(self, uid, chat, arg):
         return await self.a_cat(uid, chat, "full")
@@ -354,9 +394,10 @@ class AdminUI:
 
     async def a_gsync(self, uid, chat, arg):
         job = self.hub.jobs.start_sync(uid, arg)
-        await self.say(chat, f"✅ התחלתי לסרוק את הקבוצה (משימה #{job.id}). זה יכול לקחת זמן בקבוצות גדולות. "
-                             "אפשר לעקוב ב-/jobs ואעדכן בסיום.", [[_b("📋 המשימות שלי", "m:jobs")], BACK])
-        return "התחיל"
+        if job.card and job.active:
+            await self.hub.jobs.bump(job)
+            return "הסריקה כבר רצה: הכרטיס שלה למטה"
+        return "התחיל: ההתקדמות בכרטיס למטה (מתעדכן כל 3 שניות)"
 
     async def a_gstats(self, uid, chat, arg):
         cid = int(arg)
@@ -366,9 +407,20 @@ class AdminUI:
         top = tgstore.top_senders(self.hub.db, cid)
         lines = [f"📊 {g['title'] or cid}", f"סה״כ הודעות: {g['total']:,}",
                  "הכותבים הפעילים ביותר:"] + [f"  {i}. {t['name'] or t['sender_id']}: {t['n']:,}" for i, t in enumerate(top, 1)]
+        music = cid in self.hub.music.music_groups()
+        if music:
+            lines.append("🎵 קבוצת שירים: שירים חדשים בה נכנסים לספרייה אחרי כל סריקה.")
         await self.say(chat, "\n".join(lines),
-                       [[_b("📤 ייצוא JSON", f"ad:gexp:json:{cid}"), _b("📤 ייצוא CSV (אקסל)", f"ad:gexp:csv:{cid}")],
+                       [[_b("🔄 סריקה עכשיו", f"ad:gsync:{cid}"),
+                         _b("🎵 ייבוא שירים" if not music else "🎵 ייבוא שירים חדשים", f"ad:gmusic:{cid}")],
+                        [_b("📤 ייצוא JSON", f"ad:gexp:json:{cid}"), _b("📤 ייצוא CSV (אקסל)", f"ad:gexp:csv:{cid}")],
                         [_b("🗑 מחיקת הנתונים של הקבוצה", f"ad:gdel:{cid}")], [_b("⬅️ לקבוצות", "ad:groups")]])
+
+    async def a_gmusic(self, uid, chat, arg):
+        job = self.hub.jobs.start_music_import(uid, int(arg))
+        if job.card and job.active:
+            await self.hub.jobs.bump(job)
+        return "מייבא: ההתקדמות בכרטיס למטה"
 
     async def a_gexp(self, uid, chat, arg):
         fmt, cid = arg.split(":", 1)

@@ -359,8 +359,12 @@ class OpsTests(Base):
         self.assertFalse([c for c in self.tg.calls if c[0] == "sendDocumentBytes"])
 
     def test_admin_home_has_the_new_buttons(self):
+        from app.admin_ui import TOPICS
         self.say(1, "/admin")
-        data = [b.get("callback_data") for row in self.tg.sent[-1][2]["reply_markup"]["inline_keyboard"] for b in row]
+        home = [b.get("callback_data") for row in self.tg.sent[-1][2]["reply_markup"]["inline_keyboard"] for b in row]
+        for t in TOPICS:                                   # five topics on the home screen
+            self.assertIn(f"ad:t:{t}", home)
+        data = [d for _n, _d, rows in TOPICS.values() for row in rows for _l, d in row]
         for need in ("ad:login", "ad:settings", "ad:users", "ad:logs", "ad:diag", "ad:restart"):
             self.assertIn(need, data)
 

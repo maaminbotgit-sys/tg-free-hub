@@ -436,14 +436,15 @@ class BotTests(unittest.TestCase):
     def test_keyboard_buttons_work_without_typing_commands(self):
         async def go():
             await self.bot.handle(self.msg(2, BTN_SEARCH))
-            self.assertIn("מה לחפש", self.hub.tg.sent[-1][1])
+            self.assertIn("חיפוש קבצים", self.hub.tg.sent[-1][1])
             await self.bot.handle(self.msg(2, "דוח"))                               # next plain message = the search query
             self.assertIn("לא נמצאו", self.hub.tg.sent[-1][1])
             await self.bot.handle(self.msg(2, BTN_VIDEO))
             self.assertIn("על מה יהיה הסרטון", self.hub.tg.sent[-1][1])
-            self.hub.jobs.start_video = lambda *a, **k: SimpleNamespace(id=7)
+            started = []
+            self.hub.jobs.start_video = lambda *a, **k: started.append(a) or SimpleNamespace(id=7)
             await self.bot.handle(self.msg(2, "חלל"))
-            self.assertIn("משימה #7", self.hub.tg.sent[-1][1])
+            self.assertEqual(started[0][1], "חלל")                                 # the job's own live card answers
             await self.bot.handle(self.msg(2, BTN_ADMIN))                           # regular user: no admin screen
             self.assertIn("למנהלים בלבד", self.hub.tg.sent[-1][1])
         run(go())

@@ -293,7 +293,8 @@ CREATE TABLE IF NOT EXISTS music_tracks(
   ext TEXT NOT NULL DEFAULT '',
   plays INTEGER NOT NULL DEFAULT 0,
   added REAL NOT NULL,
-  ready_at REAL NOT NULL DEFAULT 0
+  ready_at REAL NOT NULL DEFAULT 0,
+  src TEXT NOT NULL DEFAULT ''              -- '' (catalog / YouTube) | store (the storage channel) | grp:<chat>:<msg>
 );
 CREATE UNIQUE INDEX IF NOT EXISTS idx_music_deezer ON music_tracks(deezer_id);
 CREATE INDEX IF NOT EXISTS idx_music_key ON music_tracks(key);
@@ -363,6 +364,24 @@ CREATE TABLE IF NOT EXISTS app_logins(
   status TEXT NOT NULL DEFAULT 'pending',   -- pending | ok | denied | used
   created REAL NOT NULL
 );
+-- the bot's own messages in private chats (for "🧹 ניקוי הצ'אט"): files and results are kept, screens are not
+CREATE TABLE IF NOT EXISTS bot_msgs(
+  chat_id INTEGER NOT NULL,
+  msg_id INTEGER NOT NULL,
+  ts REAL NOT NULL,
+  kind TEXT NOT NULL DEFAULT 'msg',         -- msg | screen | card | file | ai
+  keep INTEGER NOT NULL DEFAULT 0,
+  PRIMARY KEY(chat_id, msg_id)
+);
+CREATE INDEX IF NOT EXISTS idx_bot_msgs_ts ON bot_msgs(ts);
+-- cards that were refreshing when the bot stopped: marked as stopped on the next start
+CREATE TABLE IF NOT EXISTS live_cards(
+  chat_id INTEGER NOT NULL,
+  msg_id INTEGER NOT NULL,
+  title TEXT NOT NULL DEFAULT '',
+  started REAL NOT NULL,
+  PRIMARY KEY(chat_id, msg_id)
+);
 """
 
 
@@ -400,6 +419,10 @@ class DB:
                          ("mime", "TEXT NOT NULL DEFAULT ''"), ("duration", "INTEGER NOT NULL DEFAULT 0")):
             if col not in have:
                 self.conn.execute(f"ALTER TABLE tg_messages ADD COLUMN {col} {ddl}")
+        have = {r["name"] for r in self.conn.execute("PRAGMA table_info(music_tracks)")}
+        if "src" not in have:                      # 2.5.0: songs from the storage channel and from music groups
+            self.conn.execute("ALTER TABLE music_tracks ADD COLUMN src TEXT NOT NULL DEFAULT ''")
+        self.conn.execute("CREATE INDEX IF NOT EXISTS idx_music_src ON music_tracks(src)")
         have = {r["name"] for r in self.conn.execute("PRAGMA table_info(apk_apps)")}
         if "icon" not in have:                     # 2.1.0 databases
             self.conn.execute("ALTER TABLE apk_apps ADD COLUMN icon TEXT NOT NULL DEFAULT ''")

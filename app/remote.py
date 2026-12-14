@@ -467,7 +467,7 @@ class Remote:
                 rows.append([_b(f"🔁 {label}: {self._fmt(name)}", f"ad:tog:{name}")])
         lines.append("\nלמספרים וטקסט: /set שם ערך   למשל: /set max_download_mb 800")
         lines.append("שמות ההגדרות: " + ", ".join(n for n, v in SETTINGS.items() if v[0] not in ("bool",)))
-        rows.append([_b("⬅️ חזרה לתפריט הניהול", "ad:home")])
+        rows.append([_b("⬅️ חזרה", "ad:back")])
         return "\n".join(lines), _kb(rows)
 
     def toggle(self, name: str) -> str:

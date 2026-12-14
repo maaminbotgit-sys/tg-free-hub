@@ -27,6 +27,7 @@ from .tmdb import TMDB, TMDBError, img
 log = logging.getLogger("movies")
 TAG = re.compile(r"⟦gm:(-?\d+):(\d+)⟧")
 TMDB_META = "tmdb_key_enc"
+STORE_META = "movies_store"
 Q_RANK = {"4K": 6, "2160p": 6, "1080p": 5, "1080i": 5, "720p": 4, "576p": 3, "480p": 2, "360p": 1, "": 0}
 STRONG_VIDEO_WORDS = re.compile(r"1080p|720p|480p|2160p|4k|web-?dl|webrip|bluray|brrip|hdrip|x26[45]|hevc|מתורגם|מדובב|"
                                 r"תרגום מובנה|כתוביות|סרט מלא|פרק \d", re.I)
@@ -50,6 +51,99 @@ class Movies:
         self._thumb_sem: asyncio.Semaphore | None = None
         self._thumb_fail: dict[int, float] = {}
         self._build_lock = None
+        self._store_build: asyncio.Task | None = None
+        self._copying: set[int] = set()
+
+    # ================================================================== the storage channel
+    # A private channel where the bot keeps its own copy of every movie the first time someone gets it. From then on
+    # the movie is sent from there, even if the group deletes the file. Videos the admin posts or forwards to the
+    # channel enter the catalog by themselves.
+    def store(self) -> dict | None:
+        try:
+            st = json.loads(self.db.meta_get(STORE_META, "") or "null")
+        except ValueError:
+            return None
+        return st if st and st.get("id") else None
+
+    def set_store(self, chat_id: int, title: str) -> None:
+        self.db.meta_set(STORE_META, json.dumps({"id": int(chat_id), "title": title[:80], "at": time.time()}))
+
+    def is_store(self, chat_id) -> bool:
+        st = self.store()
+        return bool(st) and st["id"] == chat_id
+
+    def clear_store(self) -> None:
+        self.db.x("DELETE FROM meta WHERE k=?", (STORE_META,), mark_dirty=False)
+
+    def store_count(self) -> int:
+        st = self.store()
+        if not st:
+            return 0
+        return self.db.one("SELECT COUNT(*) c FROM files WHERE chat_id=?", (st["id"],))["c"]
+
+    async def on_store_post(self, post: dict) -> bool:
+        """A video the admin posted or forwarded to the storage channel: into the library, and into the catalog
+        a little later (one rebuild for a whole batch of forwards)."""
+        added = filelib.index_message(self.db, post)
+        if added and P.is_video(added.get("kind", ""), added.get("mime", ""), added.get("name", "")):
+            if not self._store_build or self._store_build.done():
+                async def later():
+                    await asyncio.sleep(30)
+                    try:
+                        await self.build_async()
+                        if self.tmdb():
+                            await self.enrich(limit=60)
+                    except Exception as e:  # noqa: BLE001
+                        log.warning("catalog after storage post failed: %s", e)
+                self._store_build = asyncio.create_task(later())
+        return bool(added)
+
+    async def keep_copy(self, file_row: int, title: str = "") -> bool:
+        """Copies a library file into the storage channel (once) and sends it from there from now on."""
+        st = self.store()
+        if not st or not file_row or file_row in self._copying:
+            return False
+        r = self.db.one("SELECT * FROM files WHERE id=?", (file_row,))
+        if not r or r["chat_id"] == st["id"]:
+            return False
+        self._copying.add(file_row)
+        tg = self.hub.tg
+        caption = (title or r["name"])[:900]
+        try:
+            try:
+                res = await tg.call("copyMessage", chat_id=st["id"], from_chat_id=r["chat_id"], message_id=r["message_id"],
+                                    caption=caption, disable_notification=True)
+            except TGError:                    # the original message is gone: the file itself still exists
+                method, field = {"video": ("sendVideo", "video"), "audio": ("sendAudio", "audio")}.get(
+                    r["kind"], ("sendDocument", "document"))
+                res = await tg.call(method, chat_id=st["id"], **{field: r["file_id"]}, caption=caption,
+                                    disable_notification=True)
+            new = int((res or {}).get("message_id") or 0)
+            if not new:
+                return False
+            self.db.x("UPDATE files SET chat_id=?, message_id=? WHERE id=?", (st["id"], new, file_row))
+            return True
+        except TGError as e:
+            log.warning("storage copy failed (%s): %s", file_row, e)
+            if "chat not found" in (e.description or "").lower() or e.code == 403:
+                self.clear_store()
+                await self.hub.notify_admins("⚠️ אין לי גישה לערוץ המחסן של הסרטים, אז הפסקתי לשמור בו. "
+                                             "הוסיפו אותי שוב כמנהל בערוץ (⚙️ ניהול ← 🎬 תוכן ← 📦 ערוצי המחסן).")
+            return False
+        finally:
+            self._copying.discard(file_row)
+
+    def _copy_later(self, file_row: int, s) -> None:
+        if not self.store() or not file_row:
+            return
+        title = ""
+        m = self.db.one("SELECT title, year FROM movies WHERE id=?", (s["movie_id"],)) if "movie_id" in s.keys() else None
+        if m:
+            title = m["title"] + (f" ({m['year']})" if m["year"] else "")
+            extra = " · ".join(x for x in ((f"עונה {s['season']} פרק {s['episode']}" if s["episode"] else ""),
+                                           s["quality"] or "") if x)
+            title += (f"\n{extra}" if extra else "") + f"\n{s['name']}"
+        asyncio.create_task(self.keep_copy(file_row, title))
 
     # ================================================================== TMDB key
     def tmdb_key(self) -> str:
@@ -540,7 +634,9 @@ class Movies:
         tg, db, mode = self.hub.tg, self.db, self.hub.s.send_mode
         if s["file_row"]:
             try:
-                return await filelib.send_file(tg, db, s["file_row"], uid, mode)
+                name = await filelib.send_file(tg, db, s["file_row"], uid, mode)
+                self._copy_later(s["file_row"], s)
+                return name
             except (LookupError, TGError):
                 if s["src"] == "lib":
                     raise MovieError("לא הצלחתי לשלוח: הקובץ הוסר מהספרייה. ודא שהתחלת שיחה עם הבוט (/start).") from None
@@ -577,9 +673,11 @@ class Movies:
         if own:
             asyncio.create_task(tgu.hide_own(own))
         try:
-            return await filelib.send_file(tg, db, file_row, uid, mode)
+            name = await filelib.send_file(tg, db, file_row, uid, mode)
         except (LookupError, TGError) as e:
             raise MovieError("השליחה נכשלה. ודא שהתחלת שיחה עם הבוט (/start).") from e
+        self._copy_later(file_row, s)
+        return name
 
     async def on_bridge(self, m: dict) -> bool:
         """A group file that your account just re-sent to the bot: keep it in the library and wake up the senders."""

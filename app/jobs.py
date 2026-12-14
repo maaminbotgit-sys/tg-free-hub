@@ -4,11 +4,12 @@ import logging
 import os
 import shutil
 import time
-from dataclasses import dataclass, field
+import re
 
 from . import files as filelib
 from . import prefs as dlprefs
 from . import tmpclean
+from .cards import Frame, about, bar, clock
 from .ai.router import AllProvidersFailed
 from .hub import Hub
 from .media import mtproto, net, video
@@ -25,20 +26,93 @@ MAX_PARTS_WITHOUT_MTPROTO = 30
 NO_LIMIT_MB = 10**7
 
 
-@dataclass
+KIND_HE = {"download": "הורדה", "clip": "חיתוך קטע", "video": "סרטון AI", "sync": "סריקת קבוצה",
+           "catalog": "קטלוג סרטים", "music": "ייבוא שירים"}
+STATUS_ICON = {"queued": "🕒", "running": "⏳", "done": "✅", "failed": "❌", "cancelled": "🛑"}
+FRACTION = re.compile(r"(\d[\d,]*(?:\.\d+)?)\s*(?:MB|GB)?\s*(?:/|מתוך)\s*(\d[\d,]*(?:\.\d+)?)")
+REPOST_AFTER = 120          # a job that ran longer than this ends with a NEW message (the phone shows a notification)
+
+
+def fraction(text: str) -> float | None:
+    """'108/26,745' or '35MB מתוך 120MB' -> 0.0..1.0 (None when the text has no progress)."""
+    m = FRACTION.search(text or "")
+    if not m:
+        return None
+    try:
+        a, b = float(m.group(1).replace(",", "")), float(m.group(2).replace(",", ""))
+    except ValueError:
+        return None
+    return a / b if b > 0 and 0 <= a <= b else None
+
+
 class Job:
-    id: int
-    kind: str
-    user_id: int
-    label: str
-    status: str = "queued"       # queued | running | done | failed | cancelled
-    detail: str = ""
-    created: float = field(default_factory=time.time)
-    task: asyncio.Task | None = None
+    """One background operation. `detail` is the live status line; every change is also kept in `log`."""
+
+    def __init__(self, id: int, kind: str, user_id: int, label: str):
+        self.id, self.kind, self.user_id, self.label = id, kind, user_id, label
+        self.status = "queued"       # queued | running | done | failed | cancelled
+        self.created = time.time()
+        self.started = 0.0
+        self.ended = 0.0
+        self.task: asyncio.Task | None = None
+        self.title = ""              # a nicer name than the label, when known (the group's name)
+        self.result = ""             # final summary, shown on the card
+        self.actions: list = []      # buttons for the final card
+        self.log: list[str] = []
+        self.chat: int | None = None
+        self.card: int | None = None
+        self.fn = None
+        self.opts: dict = {}
+        self._detail = ""
+        self._p0: tuple[float, float] | None = None
+
+    @property
+    def detail(self) -> str:
+        return self._detail
+
+    @detail.setter
+    def detail(self, text: str) -> None:
+        text = text or ""
+        if text != self._detail:
+            self._detail = text
+            if text:
+                t = int(time.time() - self.created)
+                self.log.append(f"[{t // 60:02d}:{t % 60:02d}] {text}")
+                if len(self.log) > 3000:
+                    del self.log[:1000]
+
+    @property
+    def active(self) -> bool:
+        return self.status in ("queued", "running")
+
+    def progress(self) -> float | None:
+        return fraction(self._detail) if self.status == "running" else None
+
+    def eta(self) -> float | None:
+        p = self.progress()
+        if p is None:
+            self._p0 = None
+            return None
+        now = time.time()
+        if self._p0 is None or p < self._p0[1]:
+            self._p0 = (now, p)
+            return None
+        t0, p0 = self._p0
+        if now - t0 < 20 or p <= p0:
+            return None
+        return (now - t0) * (1 - p) / (p - p0)
+
+    def elapsed(self) -> float:
+        return (self.ended or time.time()) - (self.started or self.created)
+
+    def name(self) -> str:
+        return KIND_HE.get(self.kind, self.kind)
 
     def public(self) -> dict:
-        return {"id": self.id, "kind": self.kind, "label": self.label[:80], "status": self.status,
-                "detail": self.detail, "age": int(time.time() - self.created)}
+        p = self.progress()
+        return {"id": self.id, "kind": self.kind, "label": (self.title or self.label)[:80], "status": self.status,
+                "detail": self.detail, "age": int(time.time() - self.created),
+                "progress": round(p, 4) if p is not None else None}
 
 
 class JobError(Exception):
@@ -57,7 +131,20 @@ class Jobs:
 
     # ------------------------------------------------------------ public api
     def list(self, uid: int) -> list[dict]:
-        return [j.public() for j in sorted(self.items.values(), key=lambda j: -j.id) if j.user_id == uid][:15]
+        return [j.public() for j in self.mine(uid)]
+
+    def mine(self, uid: int, limit: int = 15) -> "list[Job]":
+        return [j for j in sorted(self.items.values(), key=lambda j: -j.id) if j.user_id == uid][:limit]
+
+    def retry(self, uid: int, jid: int) -> Job:
+        j = self.items.get(jid)
+        if not j or j.user_id != uid or j.active or not j.fn:
+            raise JobError("אי אפשר להריץ שוב את המשימה הזו. התחל אותה מחדש.")
+        if j.kind in ("sync", "catalog"):
+            same = self.active(j.kind, j.label if j.kind == "sync" else None)
+            if same:
+                return same
+        return self._start(j.kind, uid, j.label, j.fn, **j.opts)
 
     def cancel(self, uid: int, jid: int) -> bool:
         j = self.items.get(jid)
@@ -68,7 +155,7 @@ class Jobs:
         return True
 
     def start_download(self, uid: int, url: str, audio: bool = False, quality: str | None = None,
-                       fmt: str | None = None, bitrate: int | None = None) -> Job:
+                       fmt: str | None = None, bitrate: int | None = None, card: int | None = None) -> Job:
         """quality / fmt / bitrate: None = the user's default (/dlprefs). Video quality is capped for regular users."""
         if not self.s.enable_downloads:
             raise JobError("ההורדות כבויות בשרת הזה.")
@@ -81,7 +168,8 @@ class Jobs:
         label = url + (f" [{dlprefs.audio_label(opt['fmt'], opt['bitrate'])}]" if audio
                        else "" if net.is_direct(url) else f" [{dlprefs.QUALITY_HE[opt['quality']]}]")
         # not "heavy": a link that was already downloaded is sent again at once, without waiting behind other jobs
-        return self._start("download", uid, label, lambda j, d: self._do_download(j, url, audio, **opt), heavy=False)
+        return self._start("download", uid, label, lambda j, d: self._do_download(j, url, audio, **opt), heavy=False,
+                           card=card)
 
     def start_clip(self, uid: int, url: str, start: str, end: str) -> Job:
         if self.s.download_admin_only and not self.hub.is_admin(uid):
@@ -121,13 +209,29 @@ class Jobs:
         return self._start("catalog", uid, "קטלוג סרטים" + (" (מלא)" if full else ""),
                            lambda j, d: self._do_catalog(j, full, scan), heavy=False, lane="catalog")
 
+    def start_music_import(self, uid: int, chat_id: int) -> Job:
+        """The songs of a group join the music library (read with the admin's account, nothing is downloaded)."""
+        if not self.hub.is_admin(uid):
+            raise JobError("ייבוא שירים מקבוצות זמין למנהלים בלבד.")
+        if not self.hub.tguser.configured():
+            raise JobError("חסר חיבור לחשבון הטלגרם שלך. חבר אותו עם /login.")
+        if not self.hub.music.store():
+            raise JobError("קודם צריך ערוץ מחסן לשירים (⚙️ ניהול ← 🎬 תוכן ← 📦 ערוצי המחסן).")
+        same = self.active("music", str(chat_id))
+        if same:
+            return same
+        return self._start("music", uid, str(chat_id), lambda j, d: self._do_music(j, int(chat_id)), heavy=False,
+                           lane="sync")
+
     def active(self, kind: str, label: str | None = None) -> Job | None:
         for j in self.items.values():
             if j.kind == kind and j.status in ("queued", "running") and (label is None or j.label == label):
                 return j
         return None
 
-    def _start(self, kind, uid, label, fn, heavy: bool = True, lane: str | None = None) -> Job:
+    def _start(self, kind, uid, label, fn, heavy: bool = True, lane: str | None = None, card: int | None = None,
+               chat: int | None = None) -> Job:
+        """card: an existing message to turn into the job's live card (else a new one is sent to the user)."""
         if lane is None:
             active = [j for j in self.items.values() if j.user_id == uid and j.status in ("queued", "running")
                       and j.kind not in ("sync", "catalog")]
@@ -136,57 +240,184 @@ class Jobs:
                 raise JobError(f"יש לך כבר {cap} משימות פעילות. המתן שיסתיימו או בטל עם /cancel.")
         self._n += 1
         job = Job(self._n, kind, uid, label)
+        job.fn, job.opts = fn, {"heavy": heavy, "lane": lane}
+        job.chat = uid if chat is None and uid > 0 else chat
+        job.card = card
         self.items[job.id] = job
         for old in sorted(self.items)[:-40]:
-            self.items.pop(old, None)
+            if not self.items[old].active:
+                self.items.pop(old, None)
         job.task = asyncio.create_task(self._run(job, fn, heavy, lane))
         return job
 
     async def _notify(self, uid: int, text: str):
+        """Only for jobs without a card (started by the server itself, not from a chat)."""
         try:
             await self.tg.send_message(uid, text)
         except TGError as e:
             log.warning("notify failed: %s", e)
 
+    # ------------------------------------------------------------ the live card
+    def frame(self, job: Job) -> Frame:
+        icon = STATUS_ICON[job.status]
+        end = {"done": " הסתיימה", "failed": " נכשלה", "cancelled": " בוטלה"}.get(job.status, "")
+        lines = [f"{icon} {job.name()} · משימה #{job.id}{end}"]
+        label = (job.title or self._label(job))[:70]
+        if label:
+            lines.append(label)
+        if job.status == "queued":
+            lines.append(job.detail or "ממתין בתור…")
+        elif job.status == "running":
+            lines.append(job.detail or "מתחיל…")
+            p, eta = job.progress(), job.eta()
+            tail = [f"⏱ {clock(job.elapsed())}"] + ([f"נשאר בערך {about(eta)}"] if eta else [])
+            lines.append((bar(p) + "  ·  " if p is not None else "") + "  ·  ".join(tail))
+        else:
+            res = (job.result or job.detail or "").strip()
+            if res:
+                short = res.splitlines()
+                lines += short[:6] + (["…"] if len(short) > 6 else [])
+            if job.status == "done" or job.elapsed() > 5:
+                lines.append(f"⏱ {clock(job.elapsed())}")
+        rows = []
+        if job.active:
+            rows.append([{"text": "🛑 ביטול", "callback_data": f"cj:x:{job.id}"},
+                         {"text": "📋 כל המשימות", "callback_data": "cj:all"}])
+        else:
+            extra = []
+            if len(job.log) > 3 or len((job.result or "").splitlines()) > 6:
+                extra.append({"text": "📄 הלוג", "callback_data": f"cj:log:{job.id}"})
+            if job.status in ("failed", "cancelled") and job.fn:
+                extra.append({"text": "🔁 נסה שוב", "callback_data": f"cj:re:{job.id}"})
+            if extra:
+                rows.append(extra)
+            rows += job.actions
+        return Frame("\n".join(lines), rows, not job.active)
+
+    def _label(self, job: Job) -> str:
+        if job.kind in ("sync", "music") and job.label.lstrip("-").isdigit():
+            row = self.hub.db.one("SELECT title FROM tg_groups WHERE chat_id=?", (int(job.label),))
+            if row and row["title"]:
+                return row["title"]
+        if job.kind == "catalog":
+            return ""
+        return job.label
+
+    async def _open_card(self, job: Job) -> None:
+        cards = getattr(self.hub, "cards", None)
+        if not cards or not job.chat:
+            return
+        fr = self.frame(job)
+        mid = None
+        if job.card and await cards.edit(job.chat, job.card, fr.text, fr.rows):
+            mid = job.card
+            cards.record(job.chat, mid, "card")
+            cards.db.x("UPDATE bot_msgs SET kind='card' WHERE chat_id=? AND msg_id=?", (job.chat, mid), mark_dirty=False)
+            if cards.screens.get(job.chat) == mid:
+                cards.screens.pop(job.chat, None)
+        else:
+            try:
+                mid = await cards.send(job.chat, fr.text, fr.rows, kind="card")
+            except TGError as e:
+                log.warning("job card: %s", e)
+        job.card = mid
+        if mid:
+            cards.live(job.chat, mid, lambda: self.frame(job), key=f"job:{job.id}", title=fr.text.splitlines()[0])
+
+    async def bump(self, job: Job) -> None:
+        """An operation asked for again while it runs: its card moves to the bottom of the chat."""
+        old = job.card
+        job.card = None
+        await self._open_card(job)
+        if old and old != job.card:
+            await self.hub.cards.delete(job.chat, old)
+
+    async def _close_card(self, job: Job) -> bool:
+        """The final state of the card. False when the job has no card (then the old notification is sent)."""
+        cards = getattr(self.hub, "cards", None)
+        if not cards or not job.card:
+            return False
+        fr = self.frame(job)
+        try:
+            await cards.finish(f"job:{job.id}", fr.text, fr.rows, repost=job.elapsed() > REPOST_AFTER)
+        except TGError:
+            return False
+        return True
+
+    def list_frame(self, uid: int) -> Frame:
+        jobs = self.mine(uid, 12)
+        if not jobs:
+            return Frame("📋 המשימות שלי\n\nאין משימות כרגע. הורדות, סריקות ובניות שתתחיל יופיעו כאן ויתעדכנו לבד.",
+                         [[{"text": "⬇️ הורדה מקישור", "callback_data": "hm:download"},
+                           {"text": "🧹 ניקוי הצ'אט", "callback_data": "cj:clean"}]], True)
+        lines = ["📋 המשימות שלי", ""]
+        rows = []
+        for j in jobs:
+            lines.append(f"{STATUS_ICON[j.status]} #{j.id} {j.name()} · {(j.title or self._label(j))[:38]}".rstrip(" ·"))
+            if j.active:
+                p = j.progress()
+                sub = (j.detail or ("ממתין בתור…" if j.status == "queued" else "מתחיל…"))[:70]
+                lines.append(f"     {sub}" + (f"  ·  {int(p * 100)}%" if p is not None else ""))
+                if len(rows) < 4:
+                    rows.append([{"text": f"🛑 ביטול #{j.id}", "callback_data": f"cj:x:{j.id}"}])
+            elif j.status == "failed" and j.detail:
+                lines.append(f"     {j.detail[:70]}")
+        active = any(j.active for j in jobs)
+        rows.append([{"text": "🧹 ניקוי הצ'אט", "callback_data": "cj:clean"}])
+        if active:
+            lines += ["", "מתעדכן לבד כל 3 שניות."]
+        return Frame("\n".join(lines), rows, not active)
+
     async def _run(self, job: Job, fn, heavy: bool = True, lane: str | None = None):
         workdir = None
+        note = ""                                  # the old one-line notification, for jobs without a card
+        try:
+            await self._open_card(job)
+        except Exception as e:  # noqa: BLE001 - the job runs even when its card could not be shown
+            log.warning("job card failed: %s", e)
         try:
             if lane:
                 job.detail = "ממתין בתור…"
                 async with self.lanes.setdefault(lane, asyncio.Semaphore(1)):
-                    job.status = "running"
+                    job.status, job.started = "running", time.time()
                     job.detail = ""
                     await fn(job, None)
             elif heavy:
                 async with self.sem:
-                    job.status = "running"
+                    job.status, job.started = "running", time.time()
                     workdir = tmpclean.make_workdir(self.s, "job")
                     await fn(job, workdir)
             else:                                   # light I/O jobs (group history) never wait behind downloads
-                job.status = "running"
+                job.status, job.started = "running", time.time()
                 await fn(job, None)
             job.status = "done"
+            note = f"✅ {job.name()} · משימה #{job.id} הסתיימה\n{job.result}".strip() if job.result else ""
         except asyncio.CancelledError:
             job.status = "cancelled"
-            job.detail = "בוטל"
-            await self._notify(job.user_id, f"🛑 משימה {job.id} בוטלה.")
+            job.result = "בוטל לבקשתך."
+            note = f"🛑 משימה {job.id} בוטלה."
         except (MediaError, JobError, TgUserError, HistoryError, MovieError) as e:
-            job.status, job.detail = "failed", str(e)
-            await self._notify(job.user_id, f"❌ משימה {job.id} נכשלה: {e}")
+            job.status, job.result = "failed", str(e)
+            note = f"❌ משימה {job.id} נכשלה: {e}"
         except AllProvidersFailed:
-            job.status, job.detail = "failed", "אין מנוע AI זמין"
-            await self._notify(job.user_id, f"❌ משימה {job.id}: כל מנועי ה-AI לא זמינים כרגע.")
+            job.status, job.result = "failed", "כל מנועי ה-AI לא זמינים כרגע."
+            note = f"❌ משימה {job.id}: כל מנועי ה-AI לא זמינים כרגע."
         except TGError as e:
-            job.status, job.detail = "failed", "שליחה לטלגרם נכשלה"
-            await self._notify(job.user_id, f"❌ משימה {job.id}: השליחה נכשלה ({e.description[:100]}). שלחת /start לבוט?")
+            job.status, job.result = "failed", f"השליחה לטלגרם נכשלה ({e.description[:100]})."
+            note = f"❌ משימה {job.id}: השליחה נכשלה ({e.description[:100]}). שלחת /start לבוט?"
         except Exception as e:  # noqa: BLE001
             log.exception("job crashed")
             await self.hub.monitor.report(e, f"משימה {job.kind} #{job.id}")
-            job.status, job.detail = "failed", "שגיאה פנימית"
-            await self._notify(job.user_id, f"❌ משימה {job.id} נכשלה בגלל שגיאה פנימית.")
+            job.status, job.result = "failed", "שגיאה פנימית. הדיווח נשלח למנהל."
+            note = f"❌ משימה {job.id} נכשלה בגלל שגיאה פנימית."
         finally:
             if workdir:
                 shutil.rmtree(workdir, ignore_errors=True)
+            job.ended = time.time()
+            if job.status in ("failed", "cancelled"):
+                job.detail = job.result
+        if not await self._close_card(job) and note:
+            await self._notify(job.user_id, note)
 
     # ------------------------------------------------------------ upload
     async def _send_one(self, uid, path, caption, as_video, mt) -> dict:
@@ -235,12 +466,31 @@ class Jobs:
             await asyncio.sleep(seconds)
 
         stats, g = await self.hub.tguser.sync_group(ref, progress=progress, sleep=nap)
+        job.title = g.get("title") or job.title
         job.detail = f"{g['total']:,} הודעות במאגר"
-        await self._notify(job.user_id, summary_he(stats, g))
+        job.result = summary_he(stats, g)
         try:                                          # new files in the group go straight into the movie catalog
             await self.hub.movies.build_async()
         except Exception as e:  # noqa: BLE001
             log.warning("catalog update after sync failed: %s", e)
+        cid = g.get("chat_id")
+        if cid in self.hub.music.music_groups() and self.hub.music.store():   # a music group: its new songs too
+            try:
+                res = await self.hub.music.import_group(cid)
+                if res["added"]:
+                    job.result += f"\n🎵 נוספו {res['added']:,} שירים חדשים לספרייה."
+            except Exception as e:  # noqa: BLE001
+                log.warning("music import after sync failed: %s", e)
+
+    async def _do_music(self, job: Job, chat_id: int):
+        job.detail = "קורא את קובצי השמע של הקבוצה…"
+        res = await self.hub.music.import_group(chat_id, progress=lambda t: setattr(job, "detail", t))
+        job.detail = f"נוספו {res['added']:,} שירים"
+        job.result = (f"🎵 נוספו לספרייה {res['added']:,} שירים חדשים.\n"
+                      f"כבר היו בספרייה: {res['same']:,} · לא נראו כמו שירים: {res['skipped']:,}\n"
+                      "שיר מהקבוצה נשמר בערוץ המחסן בפעם הראשונה שמנגנים אותו.")
+        if self.s.public_url:
+            job.actions = [[{"text": "🎵 פתח את המוזיקה", "web_app": {"url": self.s.public_url + "/music.html"}}]]
 
     async def _do_catalog(self, job: Job, full: bool, scan: bool):
         mv = self.hub.movies
@@ -250,7 +500,9 @@ class Jobs:
 
         report = await mv.run_all(full=full, scan=scan, progress=say)
         job.detail = report["short"]
-        await self._notify(job.user_id, report["text"])
+        job.result = "\n".join(report["text"].splitlines()[1:]) or report["text"]   # the card already says "done"
+        if self.s.public_url:
+            job.actions = [[{"text": "🎬 פתח את הסרטים", "web_app": {"url": self.s.public_url + "/movies.html"}}]]
 
     # ------------------------------------------------------------ job bodies
     async def _send_cached(self, uid: int, row) -> None:
@@ -278,8 +530,8 @@ class Jobs:
             try:
                 await self._send_cached(job.user_id, row)
                 job.detail = row["name"]
-                await self._notify(job.user_id, f"♻️ הקישור הזה כבר הורד בעבר באותה איכות, אז שלחתי את הקובץ הקיים "
-                                                f"בלי להוריד שוב: {row['name']}")
+                job.result = (f"♻️ הקישור הזה כבר הורד בעבר באותה איכות, אז שלחתי את הקובץ הקיים בלי להוריד שוב: "
+                              f"{row['name']}")
                 return
             except TGError:                    # the old file is gone from Telegram: download again
                 self.hub.db.x("DELETE FROM dl_cache WHERE key=?", (key,))
@@ -301,7 +553,7 @@ class Jobs:
                 shutil.rmtree(workdir, ignore_errors=True)
         self._remember(key, sent)
         job.detail = name
-        await self._notify(job.user_id, f"✅ הורדה הסתיימה: {name}\nהקובץ נוסף גם לספרייה (/search).")
+        job.result = f"📥 {name}\nהקובץ נשלח למטה, ונוסף גם לחיפוש הקבצים."
 
     async def _do_clip(self, job: Job, workdir: str, url: str, start: str, end: str):
         job.detail = "מוריד את המקור…"
@@ -310,7 +562,7 @@ class Jobs:
         out = await net.cut_clip(src, start, end, os.path.join(workdir, "clip.mp4"))
         job.detail = "מעלה…"
         await self.deliver(job.user_id, out, f"קטע {start}-{end}", as_video=True)
-        await self._notify(job.user_id, "✅ הקטע מוכן.")
+        job.result = "✂️ הקטע מוכן ונשלח למטה."
 
     async def _do_video(self, job: Job, workdir: str, topic: str, lang: str, scenes: int, style: str):
         job.detail = "כותב תסריט…"
@@ -320,4 +572,4 @@ class Jobs:
         job.detail = "מעלה…"
         await self.deliver(job.user_id, out, video.caption_for(script), as_video=True)
         job.detail = script.title
-        await self._notify(job.user_id, "✅ הוידאו מוכן. הכותרת, התיאור והתגיות נמצאים בכיתוב שלו.")
+        job.result = f"🎞 {script.title}\nהסרטון נשלח למטה. הכותרת, התיאור והתגיות נמצאים בכיתוב שלו."

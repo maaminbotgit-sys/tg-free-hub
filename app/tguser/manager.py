@@ -203,6 +203,51 @@ class TgUser:
             db.meta_set(mark, str(top))
         return changed
 
+    async def scan_music(self, chat_id: int, progress=None, sleep=asyncio.sleep) -> list[dict]:
+        """The song files of a group (Telegram filters them on its side, fast). Only new ones since the last scan.
+        Returns [{msg_id, title, performer, duration, name, size, mime}]."""
+        c = await self.client()
+        ent = await self.peer(chat_id)
+        try:
+            from telethon.tl.types import InputMessagesFilterMusic
+            flt = InputMessagesFilterMusic()
+        except ImportError:                       # tests: a fake client without filters
+            flt = None
+        db = self.hub.db
+        mark = f"music_scan:{chat_id}"
+        start = int(db.meta_get(mark, "0") or 0)
+        out: list[dict] = []
+        top = start
+        while True:
+            try:
+                async for m in c.iter_messages(ent, filter=flt, min_id=start, wait_time=1):
+                    if getattr(m, "voice", None) or not (getattr(m, "audio", None) or getattr(m, "document", None)):
+                        continue
+                    f = getattr(m, "file", None)
+                    if f is None:
+                        continue
+                    top = max(top, int(m.id))
+                    out.append({"msg_id": int(m.id), "title": getattr(f, "title", None) or "",
+                                "performer": getattr(f, "performer", None) or "",
+                                "duration": int(getattr(f, "duration", None) or 0), "name": getattr(f, "name", None) or "",
+                                "size": int(getattr(f, "size", None) or 0), "mime": getattr(f, "mime_type", None) or ""})
+                    if progress and len(out) % 100 == 0:
+                        progress(f"נמצאו {len(out):,} קובצי שמע בקבוצה")
+                break
+            except asyncio.CancelledError:
+                raise
+            except Exception as e:  # noqa: BLE001
+                from .history import flood_seconds, is_transient
+                wait = flood_seconds(e)
+                if wait is None and not is_transient(e):
+                    raise HistoryError(f"סריקת השירים נכשלה: {type(e).__name__}") from e
+                if progress:
+                    progress(f"⏳ טלגרם ביקשה להמתין {int(wait or 10)} שניות, ממשיך אוטומטית")
+                await sleep((wait or 10) + 1)
+                start = top                       # go on from where it stopped
+        db.meta_set(mark, str(top))
+        return out
+
     async def _bot_peer(self):
         if getattr(self, "_bot_ent", None) is None:
             me = await self.hub.tg.call("getMe")

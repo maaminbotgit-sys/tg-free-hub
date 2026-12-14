@@ -1,0 +1,27 @@
+# never inside the image: secrets, data, sessions, local junk
+.env
+.env.*
+!.env.example
+*.env
+data/
+work/
+*.db
+*.db-wal
+*.db-shm
+*.sqlite
+*.session
+*.session-journal
+*.log
+*.zip
+.git/
+.git-credentials
+**/__pycache__/
+*.pyc
+.pytest_cache/
+.ruff_cache/
+.venv/
+venv/
+node_modules/
+mobile/www/
+mobile/android/
+mobile/package-lock.json

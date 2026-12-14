@@ -54,6 +54,7 @@ async def main() -> None:
         admin = sorted(s.admin_ids)[0]
         asyncio.create_task(hub.tguser.resume_live())
         asyncio.create_task(bot.remote.announce_restart())
+        asyncio.create_task(hub.cards.orphans())           # cards that were live before the restart say so
         asyncio.create_task(hub.tguser.autosync(admin))      # scans TG_SYNC_GROUPS in the background
         asyncio.create_task(startup_models(hub))            # retired models replaced, newer ones adopted
         asyncio.create_task(catalog_loop(hub))              # movie catalog stays current

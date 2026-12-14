@@ -20,13 +20,30 @@ import urllib.request
 from collections import deque
 from pathlib import Path
 
-ROOT = Path(__file__).resolve().parent.parent          # /srv in the Docker image
 VERSION_RE = re.compile(r"^\d+\.\d+\.\d+$")
 RESTART_CODES = (0, 75)                                 # 75 = "restart me" (an update or /restart)
 
+CODE = Path(__file__).resolve().parent.parent           # this code: the image (/srv) or an installed release
+# A version installed from Telegram runs from <data>/releases/<version>/. Its own folder is NOT the image: the image
+# and the data folder are found from where the release sits (2.4.5 took its own folder for both, so an update sent
+# from inside a release was written to a copy of the data folder that the launcher never reads).
+IN_RELEASE = CODE.parent.name == "releases" and bool(VERSION_RE.match(CODE.name))
+ROOT = Path(os.environ.get("HUB_IMAGE_ROOT") or CODE.parents[2]) if IN_RELEASE else CODE   # /srv in the Docker image
+
 
 def data_dir() -> Path:
-    return Path(os.environ.get("HUB_DATA_DIR") or (ROOT / "data"))
+    if os.environ.get("HUB_DATA_DIR"):
+        return Path(os.environ["HUB_DATA_DIR"])
+    return CODE.parent.parent if IN_RELEASE else ROOT / "data"
+
+
+def stray_copies() -> list[Path]:
+    """Data folders that 2.4.5 created by mistake inside releases (releases/<v>/data): safe to delete."""
+    rel = releases_dir()
+    try:
+        return [d / "data" for d in rel.iterdir() if d.is_dir() and VERSION_RE.match(d.name) and (d / "data").is_dir()]
+    except OSError:
+        return []
 
 
 def releases_dir() -> Path:

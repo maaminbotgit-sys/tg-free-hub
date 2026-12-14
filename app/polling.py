@@ -36,26 +36,26 @@ async def poll_loop(bot, tg: TG) -> None:
 
 # the "/" menu. Everyone sees the user commands; each admin also sees the admin commands (in their own chat only)
 USER_COMMANDS = [
+    ("start", "🏠 מסך הבית"),
     ("movies", "🎬 הסרטים והסדרות"),
     ("music", "🎵 נגן המוזיקה"),
-    ("search", "🔎 חיפוש קבצים וסרטונים"),
-    ("ai", "🤖 שאלה לעוזר ה-AI"),
-    ("model", "🧠 בחירת מודל AI"),
     ("dl", "⬇️ הורדה מקישור (אפשר: mp3, 1080)"),
+    ("jobs", "📋 המשימות שלי (מתעדכן לבד)"),
+    ("search", "🔎 חיפוש קבצים וסרטונים"),
+    ("model", "🧠 בחירת מודל AI"),
     ("dlprefs", "⚙️ איכות ופורמט להורדות"),
-    ("video", "🎞 יצירת סרטון קצר עם AI"),
-    ("jobs", "📋 המשימות שלי"),
+    ("video", "🎞 סרטון קצר עם AI"),
     ("history", "💬 ההיסטוריה שלי"),
-    ("reset", "🧹 ניקוי הקשר השיחה"),
-    ("menu", "📂 תפריט כפתורים"),
-    ("help", "❓ עזרה"),
+    ("reset", "🧹 שיחה חדשה עם ה-AI"),
+    ("clean", "🧽 ניקוי הצ'אט (הקבצים נשארים)"),
+    ("help", "❓ עזרה לפי נושאים"),
 ]
 APK_COMMAND = ("apk", "📱 בניית אפליקציית אנדרואיד (APK)")
 ADMIN_COMMANDS = [
     ("admin", "⚙️ מסך הניהול"),
     ("selftest", "🧪 בדיקה אמיתית: עדכון, APK, גיבוי קוד"),
     ("update", "⬆️ עדכון גרסה וחזרה לגרסה קודמת"),
-    ("musicstore", "📦 ערוץ המחסן של השירים"),
+    ("stores", "📦 ערוצי המחסן: סרטים ושירים"),
     ("catalog", "🎬 עדכון קטלוג הסרטים"),
     ("settings", "🔧 הגדרות"),
     ("users", "👤 משתמשים מורשים"),
@@ -74,7 +74,7 @@ ADMIN_COMMANDS = [
 def command_lists(apk_for_all: bool = False) -> tuple[list[dict], list[dict]]:
     """-> (what every user sees, what an admin sees)."""
     users = USER_COMMANDS + ([APK_COMMAND] if apk_for_all else [])
-    admins = [("admin", ADMIN_COMMANDS[0][1])] + [c for c in USER_COMMANDS if c[0] != "menu"] + [APK_COMMAND] \
+    admins = [("admin", ADMIN_COMMANDS[0][1])] + USER_COMMANDS + [APK_COMMAND] \
         + ADMIN_COMMANDS[1:]
     as_dicts = lambda lst: [{"command": c, "description": d} for c, d in lst]  # noqa: E731
     return as_dicts(users), as_dicts(admins)
