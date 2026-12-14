@@ -50,6 +50,18 @@ def code_zip(root=None) -> bytes:
     return buf.getvalue()
 
 
+def source_root():
+    """The running code with its tests. The Docker image keeps app/ and web/ in /srv and the whole source, tests
+    included, in /srv/_source; an installed update has its tests in its own folder."""
+    root = code_root()
+    if (root / "tests").is_dir():
+        return root
+    src = boot.ROOT / "_source"
+    if (src / "tests").is_dir() and boot.read_version(src) == APP_VERSION:
+        return src
+    return root
+
+
 class SelfTest:
     def __init__(self, hub):
         self.hub = hub
@@ -120,7 +132,7 @@ class SelfTest:
         stage = boot.releases_dir() / "_selftest"
         try:
             await say("📦 אורז את הקוד שרץ עכשיו…")
-            data = await asyncio.to_thread(code_zip, self.root)
+            data = await asyncio.to_thread(code_zip, self.root or source_root())
             info = up.inspect(data)
             await say("📂 פורס לתיקייה צדדית…")
             await asyncio.to_thread(up._write, stage, info["data"])
@@ -128,6 +140,8 @@ class SelfTest:
             ok, out = await asyncio.to_thread(up.check_import, stage)
             if not ok:
                 return False, "הקוד לא נטען בתהליך נפרד, אז עדכון היה נעצר כאן:\n" + out.strip()[-600:]
+            if not info["tests"]:
+                return True, "הקוד נטען בתהליך נפרד. בהתקנה הזו אין קובצי בדיקות, אז רק הטעינה נבדקה."
             await say("🧪 מריץ את כל הבדיקות (עד כמה דקות)…")
             t0 = time.time()
             ok, out = await asyncio.to_thread(up.run_tests, stage)

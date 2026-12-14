@@ -43,8 +43,10 @@ STEP_HE = {
     "Read app.json": "קובץ ההגדרות app.json בריפו פגום.",
 }
 HINTS = [
-    (r"ANDROID_KEYSTORE secret is missing", "סודות מפתח החתימה נמחקו מהריפו. בלעדיהם אי אפשר לחתום. אם שמרת גיבוי של "
-                                            "המפתח אפשר להחזיר אותו, אחרת צריך אפליקציה חדשה."),
+    (r"##\[error\][^\n]*ANDROID_KEYSTORE secret is missing", "סודות מפתח החתימה נמחקו מהריפו. בלעדיהם אי אפשר לחתום. "
+                                                             "אם שמרת גיבוי של המפתח אפשר להחזיר אותו, אחרת צריך אפליקציה חדשה."),
+    (r"ETARGET|notarget|No matching version found", "רכיב של Capacitor התבקש בגרסה שלא קיימת ב-npm. זו תקלה בתבנית של הבוט, "
+                                                    "לא בקוד של האפליקציה: אחרי עדכון הבוט לחיצה על 'נסה שוב' מתקנת."),
     (r"password was incorrect|Keystore was tampered", "הסיסמה של מפתח החתימה לא תואמת לסודות בריפו."),
     (r"Unsupported class file major version|invalid source release|requires Java \d+|JAVA_HOME is set to an invalid",
      "גרסת Java לא מתאימה לפרויקט. נסה את הכפתור להחלפת Java ואז בנייה מחדש."),
@@ -78,8 +80,11 @@ def excerpt(log_text: str, limit: int = 8000) -> str:
 
 
 def hint(text: str) -> str:
+    # GitHub prints each step's script before running it (lines marked [36;1m): an `echo "...error..."` there is
+    # only the script's text, not something that happened
+    real = "\n".join(ln for ln in (text or "").splitlines() if "[36;1m" not in ln)
     for pat, he in HINTS:
-        if re.search(pat, text or "", re.I | re.M):
+        if re.search(pat, real, re.I | re.M):
             return he
     return ""
 
@@ -616,9 +621,21 @@ class Factory(MiniAppMixin):
             raise ApkError("כבר יש בנייה פעילה לאפליקציה הזו.")
         gh = self.gh(uid)
         try:
+            await self._refresh_managed(gh, row, b["version"], int(b["code"]), b["note"])
             return await self._start_build(row, gh, b["version"], int(b["code"]), b["kind"], b["note"])
         except GitHubError as e:
             raise ApkError(e.he) from None
+
+    async def _refresh_managed(self, gh: GitHub, row, version: str, code: int, notes: str) -> int:
+        """A newer bot may have fixed the build files (workflow, package.json...): put them in before building again.
+        The app's own code is not touched. -> number of files that changed."""
+        from ..selfsync import git_blob_sha
+        files = template.managed_files(self._tpl(row, version), version, code, notes)
+        remote = {e["path"]: e.get("sha") for e in await gh.tree(row["repo"], row["branch"])}
+        changed = {p: b for p, b in files.items() if remote.get(p) != git_blob_sha(b)}
+        if changed:
+            await gh.commit(row["repo"], row["branch"], changed, f"v{version}: קובצי הבנייה עודכנו מהבוט")
+        return len(changed)
 
     async def cancel(self, uid: int, build_id: int) -> None:
         b = self.build(uid, build_id)

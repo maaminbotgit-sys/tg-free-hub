@@ -260,3 +260,54 @@ class MenuTests(unittest.TestCase):
             if d.startswith("ad:"):
                 self.assertTrue(hasattr(bot.admin, "a_" + d.split(":")[1]), d)
         self.assertIn("גרסה", tg.sent[-1][1])
+
+
+class FixesFromTheServer(unittest.TestCase):
+    LOG = ("##[group]Run if [ -z \"$KS_B64\" ]; then\n"
+           " \x1b[36;1mif [ -z \"$KS_B64\" ]; then\x1b[0m\n"
+           " \x1b[36;1m  echo \"::error title=Signing key missing::The ANDROID_KEYSTORE secret is missing in this repo\"\x1b[0m\n"
+           "##[endgroup]\nnpm error code ETARGET\nnpm error notarget No matching version found for @capacitor/app@^7.4.0.\n"
+           "##[error]Process completed with exit code 1.\n")
+
+    def test_the_real_reason_is_named_not_the_script_text(self):
+        from app.apk.factory import hint
+        self.assertIn("Capacitor", hint(self.LOG))
+        self.assertNotIn("מפתח החתימה", hint(self.LOG))
+        self.assertIn("מפתח החתימה", hint("##[error]The ANDROID_KEYSTORE secret is missing in this repo"))
+
+    def test_capacitor_packages_take_their_own_7x(self):
+        from app.apk import template
+        deps = template.package_json("x")
+        for v in list(deps["dependencies"].values()) + list(deps["devDependencies"].values()):
+            self.assertEqual(v, "^7.0.0")
+
+    def test_try_again_puts_in_the_fixed_build_files(self):
+        hub, tg, gh, ai = make_apk()
+        run(hub.apk.connect(1, TOKEN))
+        b = run(hub.apk.create(1, "בדיקה", "url", url="https://example.com"))
+        full = hub.apk.app(1, b["app_id"])["repo"]
+        old = b'{"dependencies": {"@capacitor/app": "^7.4.0"}}\n'                  # what an older bot wrote
+        gh.repos[full]["head"] = gh.commit_direct(full, {"package.json": old})
+        gh.finish(full, success=False, log=self.LOG)
+        run(hub.apk.tick())
+        failed = hub.apk.build(1, b["id"])
+        self.assertEqual(failed["status"], "failed")
+        run(hub.apk.retry(1, b["id"]))
+        self.assertIn(b'"^7.0.0"', gh.files(full)["package.json"])
+        self.assertNotIn(b"7.4.0", gh.files(full)["package.json"])
+
+    def test_dry_run_without_test_files(self):
+        d = Path(tempfile.mkdtemp())
+        try:
+            shutil.copytree(ROOT / "app", d / "app", ignore=shutil.ignore_patterns("__pycache__"))
+            shutil.copytree(ROOT / "web", d / "web")
+            shutil.copy(ROOT / "requirements.txt", d / "requirements.txt")
+            with Env():
+                hub, tg, exits = make_hub()
+                t = SelfTest(hub)
+                t.root = d
+                ok, text = run(t.dry_run())
+            self.assertTrue(ok, text)
+            self.assertIn("רק הטעינה", text)
+        finally:
+            shutil.rmtree(d, ignore_errors=True)

@@ -15,7 +15,8 @@ from PIL import Image, ImageDraw, ImageFont, ImageOps
 
 WORKFLOW_PATH = ".github/workflows/build.yml"
 WORKFLOW_FILE = "build.yml"
-CAPACITOR = "^7.4.0"
+CAPACITOR = "^7.0.0"        # every package takes its own newest 7.x (the plugins are numbered apart from the core:
+                             # @capacitor/app 7.x is 7.0.x/7.1.x while the core is 7.4.x, so one shared "^7.4.0" fails)
 PALETTE = ["#0F766E", "#1D4ED8", "#B45309", "#BE123C", "#4D7C0F", "#0E7490", "#9A3412", "#334155"]
 FONT_PATHS = ("/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
               "/usr/share/fonts/dejavu/DejaVuSans-Bold.ttf",
