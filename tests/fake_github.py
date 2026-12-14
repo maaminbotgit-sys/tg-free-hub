@@ -39,6 +39,7 @@ class FakeGitHub:
         self.logs: dict[int, str] = {}
         self.assets: dict[int, bytes] = {}
         self.fail_dispatch = 0
+        self.scopes = None                # a classic token's scopes header ("repo, workflow"); None = fine-grained
 
     # ------------------------------------------------------------------ helpers for tests
     def files(self, full: str) -> dict[str, bytes]:
@@ -100,7 +101,8 @@ class FakeGitHub:
     def _route(self, m, p, body, q):
         parts = p.strip("/").split("/")
         if p == "/user" and m == "GET":
-            return Resp(200, {"login": self.login, "name": "Octo Cat"})
+            return Resp(200, {"login": self.login, "name": "Octo Cat"},
+                        headers={"X-OAuth-Scopes": self.scopes} if self.scopes is not None else None)
         if p == "/user/repos" and m == "POST":
             full = f"{self.login}/{body['name']}"
             if full in self.repos:

@@ -13,7 +13,7 @@ from fastapi.responses import JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
-from . import conversations, insights
+from . import applogin, conversations, insights
 from . import files as filelib
 from .ai.presets import PRESETS
 from .ai.router import AIRouter, AllProvidersFailed, ProviderError
@@ -179,8 +179,9 @@ def create_app(settings: Settings | None = None, client: httpx.AsyncClient | Non
             db.meta_set("seeded", "1")
             log.info("seeded %d AI keys", n)
 
+        from . import tmpclean
         bg = [asyncio.create_task(_startup_models(hub)), asyncio.create_task(_catalog_loop(hub)),
-              asyncio.create_task(_apk_loop(hub))]
+              asyncio.create_task(_apk_loop(hub)), asyncio.create_task(tmpclean.loop(hub))]
         if s.bot_token:
             bg.append(asyncio.create_task(hub.updater.report_on_start()))
             bg.append(asyncio.create_task(hub.selfsync.loop()))
@@ -191,7 +192,7 @@ def create_app(settings: Settings | None = None, client: httpx.AsyncClient | Non
         if s.bot_token and s.public_url:
             bg.append(asyncio.create_task(_setup_telegram(s, tg)))
         elif s.bot_token:  # no public URL: long polling (Termux / home PC)
-            bg.append(asyncio.create_task(_setup_commands(tg)))
+            bg.append(asyncio.create_task(_setup_commands(tg, s.admin_ids, s.apk_access == "users")))
             bg.append(asyncio.create_task(poll_loop(app.state.bot, tg)))
         if s.bot_token and s.admin_ids:
             bg.append(asyncio.create_task(_backup_loop(app)))
@@ -238,6 +239,8 @@ def create_app(settings: Settings | None = None, client: httpx.AsyncClient | Non
 
     from .apk.web import register as _register_apk
     _register_apk(app, hub_of, current_user)          # /api/apk/* for web/apk.html
+    from .music.web import register as _register_music
+    _register_music(app, hub_of, current_user)        # /api/music/* for web/music.html, /api/prefs/download
 
     # ------------------------------------------------------------ public
     @app.get("/health")
@@ -286,6 +289,34 @@ def create_app(settings: Settings | None = None, client: httpx.AsyncClient | Non
         hub.db.x("DELETE FROM otp WHERE user_id=?", (body.user_id,), mark_dirty=False)
         return {"token": make_token(s.secret_key, body.user_id), "is_admin": hub.is_admin(body.user_id)}
 
+    # ---- signing in outside Telegram (the Android app / a browser): one tap of approval in the bot
+    @app.get("/api/app/info")
+    async def app_info(request: Request):
+        return {"bot": await hub_of(request).bot_username(), "version": APP_VERSION}
+
+    @app.post("/api/auth/link")
+    async def auth_link(request: Request):
+        hub: Hub = hub_of(request)
+        bot = await hub.bot_username()
+        if not bot:
+            raise HTTPException(503, "הבוט לא זמין כרגע. נסו שוב בעוד רגע.")
+        try:
+            code = applogin.new_code(hub.db)
+        except applogin.LoginError as e:
+            raise HTTPException(e.status, str(e))
+        return {"code": code, "url": f"https://t.me/{bot}?start=applogin_{code}", "expires": applogin.TTL}
+
+    @app.get("/api/auth/link/{code}")
+    async def auth_link_poll(code: str, request: Request):
+        hub: Hub = hub_of(request)
+        try:
+            r = applogin.poll(hub.db, code, s.secret_key, hub.is_allowed)
+        except applogin.LoginError as e:
+            raise HTTPException(e.status, str(e))
+        if r["status"] == "ok":
+            r["is_admin"] = hub.is_admin(r.pop("user_id"))
+        return r
+
     # ------------------------------------------------------------ user API
     @app.get("/api/me")
     async def me(request: Request, user: dict = Depends(current_user)):
@@ -294,6 +325,7 @@ def create_app(settings: Settings | None = None, client: httpx.AsyncClient | Non
                 "can_download": s.enable_downloads and (user["is_admin"] or not s.download_admin_only),
                 "can_video": user["is_admin"] or not s.video_admin_only,
                 "can_apk": hub.apk.can_use(user["id"]),
+                "music": hub.music.access(user["id"]),
                 "files": hub.db.one("SELECT COUNT(*) c FROM files")["c"]}
 
     @app.get("/api/search")
@@ -742,13 +774,14 @@ def create_app(settings: Settings | None = None, client: httpx.AsyncClient | Non
 async def _setup_telegram(s: Settings, tg: TG) -> None:
     try:
         await tg.call("setWebhook", url=s.public_url + s.webhook_path, secret_token=s.webhook_secret,
-                      allowed_updates=["message", "callback_query", "channel_post"], drop_pending_updates=True)
+                      allowed_updates=["message", "callback_query", "channel_post", "my_chat_member"],
+                      drop_pending_updates=True)
         await tg.call("setChatMenuButton", menu_button={
             "type": "web_app", "text": "🎬 סרטים", "web_app": {"url": s.public_url + "/movies.html"}})
         log.info("webhook set to %s", s.public_url + s.webhook_path)
     except TGError as e:
         log.error("telegram setup failed: %s", e)
-    await _setup_commands(tg)
+    await _setup_commands(tg, s.admin_ids, s.apk_access == "users")
 
 
 async def _backup_loop(app: FastAPI) -> None:

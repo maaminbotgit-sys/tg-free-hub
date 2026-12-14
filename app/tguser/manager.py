@@ -109,14 +109,15 @@ class TgUser:
         except Exception as e:  # noqa: BLE001
             raise TgUserError(f"לא מצאתי את הקבוצה '{ref}': {type(e).__name__}") from e
         chat_id = ent.id
-        try:
-            from telethon import utils
-            chat_id = utils.get_peer_id(ent)
-        except ImportError:
-            if not self._factory and ref.lstrip("-").isdigit():
-                chat_id = int(ref)
-            elif self._factory:
-                chat_id = getattr(ent, "chat_id", ent.id)
+        if self._factory:                      # a stand-in client (tests): its objects are not real Telegram types
+            chat_id = getattr(ent, "chat_id", ent.id)
+        else:
+            try:
+                from telethon import utils
+                chat_id = utils.get_peer_id(ent)
+            except ImportError:
+                if ref.lstrip("-").isdigit():
+                    chat_id = int(ref)
         title = getattr(ent, "title", None) or getattr(ent, "first_name", "") or ref
         return ent, chat_id, title
 

@@ -95,6 +95,17 @@ class GitHub:
     async def me(self) -> dict:
         return await self.req("GET", "/user")
 
+    async def scopes(self) -> list[str] | None:
+        """Classic token: its scopes (GitHub sends them in a header). Fine-grained token: None (no such header)."""
+        try:
+            r = await self.client.request("GET", API + "/user", headers=self._headers(), timeout=30)
+        except httpx.HTTPError:
+            return None
+        raw = r.headers.get("x-oauth-scopes")
+        if raw is None:
+            return None
+        return [x.strip() for x in raw.split(",") if x.strip()]
+
     async def repo(self, full: str) -> dict | None:
         return await self.req("GET", f"/repos/{full}", none_on_404=True)
 

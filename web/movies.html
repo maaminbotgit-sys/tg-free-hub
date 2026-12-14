@@ -8,6 +8,9 @@
 <title>הסרטים</title>
 <script src="https://telegram.org/js/telegram-web-app.js"></script>
 <script src="config.js"></script>
+<script src="applogin.js"></script>
+<link rel="icon" href="icons/movies-192.png">
+<link rel="apple-touch-icon" href="icons/movies-192.png">
 <style>
 /* ===== אולם הקרנה: design tokens =====================================================================
    ink background, warm paper text, one accent: projector amber. Open Sans (local subset) with its width
@@ -309,6 +312,12 @@ const $ = (s, r = document) => r.querySelector(s);
 const token = localStorage.getItem("hub_token") || "";
 const reduced = matchMedia("(prefers-reduced-motion: reduce)").matches;
 const state = { tab: "home", home: null, stack: [], heroTimer: null };
+/* outside Telegram (the Android app / a browser): the phone's back button walks the same steps as the in-page one */
+const APP = !(tg && tg.initData);
+let navDepth = 0, skipPop = false;
+function navPush() { if (APP) { navDepth += 1; history.pushState({ n: navDepth }, ""); } }
+function userBack() { if (APP && navDepth > 0) history.back(); else back(); }
+addEventListener("popstate", () => { if (skipPop) { skipPop = false; return; } if (navDepth > 0) { navDepth -= 1; back(); } });
 
 const theme = (tg && tg.colorScheme) || (matchMedia("(prefers-color-scheme: light)").matches ? "light" : "dark");
 document.documentElement.dataset.theme = theme;
@@ -516,6 +525,7 @@ async function rebuild(ev) {
   catch (e) { toast(e.message); b.disabled = false; }
 }
 function fail(v, e, retry) {
+  if (e.auth && APP && window.AppLogin) { AppLogin.signOut(); return showLogin(); }
   if (e.auth) return v.replaceChildren(stateBox("פותחים מתוך הבוט", "האפליקציה הזו נפתחת מכפתור הסרטים בבוט בטלגרם.",
     h("a", { class: "btn ghost", href: "index.html" }, "כניסה עם קוד")));
   v.replaceChildren(stateBox("לא הצלחנו לטעון", e.message, h("button", { class: "btn ghost", onclick: retry }, icon("refresh"), "ניסיון נוסף")));
@@ -548,6 +558,7 @@ function pager(grid, params) {
 function openBrowse(p) {
   tap();
   state.stack.push({ tab: state.tab, y: scrollY });
+  navPush();
   syncBack();
   const params = { genre: p.genre || "", group: p.group || "", type: p.type || "", sort: p.sort || "new" };
   const grid = h("div", { class: "grid" });
@@ -555,7 +566,7 @@ function openBrowse(p) {
   const sortSeg = seg([["new", "חדשים"], ["rating", "דירוג"], ["year", "שנה"], ["az", "א–ת"]], params.sort, (v) => { params.sort = v; pg.reset(); }, "מיון");
   const typeSeg = seg([["", "הכול"], ["movie", "סרטים"], ["series", "סדרות"]], params.type, (v) => { params.type = v; pg.reset(); }, "סוג");
   $("#screen").replaceChildren(h("div", { class: "fade-in" },
-    h("div", { class: "page-head" }, h("button", { class: "icon-btn", "aria-label": "חזרה", onclick: back }, icon("back")), h("h2", {}, p.title || "כל הכותרים")),
+    h("div", { class: "page-head" }, h("button", { class: "icon-btn", "aria-label": "חזרה", onclick: userBack }, icon("back")), h("h2", {}, p.title || "כל הכותרים")),
     h("div", { class: "bar" }, p.type ? null : typeSeg, sortSeg), grid, pg.sentinel, pg.spinner));
   scrollTo(0, 0);
   pg.reset();
@@ -645,6 +656,7 @@ function openSheet(content) {
   lastFocus = document.activeElement;
   const sh = $("#sheet"), panel = $("#panel");
   panel.replaceChildren(...content.filter(Boolean)); panel.scrollTop = 0;
+  if (!sh.classList.contains("open")) navPush();
   sh.classList.remove("closing"); sh.classList.add("open"); sh.setAttribute("aria-hidden", "false");
   document.body.style.overflow = "hidden";
   syncBack();
@@ -659,15 +671,15 @@ function closeSheet() {
   if (location.hash) history.replaceState(null, "", location.pathname + location.search);
   lastFocus && lastFocus.focus && lastFocus.focus({ preventScroll: true });
 }
-$("#sheet").addEventListener("click", (e) => { if (e.target.hasAttribute("data-close")) closeSheet(); });
-document.addEventListener("keydown", (e) => { if (e.key === "Escape") back(); });
+$("#sheet").addEventListener("click", (e) => { if (e.target.hasAttribute("data-close")) userBack(); });
+document.addEventListener("keydown", (e) => { if (e.key === "Escape") userBack(); });
 
 async function openItem(id) {
   tap();
   openSheet([h("div", { class: "d-art sk" }), h("div", { style: "padding:var(--s4)" }, h("div", { class: "sk sk-line", style: "width:60%;height:28px" }), h("div", { class: "sk sk-line", style: "width:40%" }), h("div", { class: "sk sk-line" }), h("div", { class: "sk sk-line" }))]);
   let it;
   try { it = await api("/api/movies/item/" + id); }
-  catch (e) { return openSheet([h("button", { class: "d-close", "aria-label": "סגירה", onclick: closeSheet }, icon("x")), stateBox("לא הצלחנו לטעון", e.message)]); }
+  catch (e) { return openSheet([h("button", { class: "d-close", "aria-label": "סגירה", onclick: userBack }, icon("x")), stateBox("לא הצלחנו לטעון", e.message)]); }
   const facts = [];
   if (it.year) facts.push(h("span", { class: "fact" }, String(it.year)));
   if (it.rating) facts.push(h("span", { class: "fact" }, icon("star"), it.rating.toFixed(1)));
@@ -697,13 +709,13 @@ async function openItem(id) {
   const admin = state.home && state.home.is_admin ? h("button", { class: "btn quiet", onclick: async (e) => {
     if (!confirm("להסתיר את הכותר מהקטלוג? אפשר להחזיר רק מהשרת.")) return;
     e.currentTarget.disabled = true;
-    try { await api(`/api/admin/movies/${it.id}/hide`, { method: "POST" }); toast("הכותר הוסתר"); state.home = null; closeSheet(); if (state.tab === "home") viewHome(); }
+    try { await api(`/api/admin/movies/${it.id}/hide`, { method: "POST" }); toast("הכותר הוסתר"); state.home = null; userBack(); if (state.tab === "home") viewHome(); }
     catch (err) { toast(err.message); e.currentTarget.disabled = false; }
   } }, icon("eyeoff", "s16"), "הסתרה מהקטלוג") : null;
 
   openSheet([
     h("div", { class: "d-art" }, h("div", { class: "grab", "aria-hidden": "true" }), picture(it, "wide"), h("div", { class: "shade" }),
-      h("button", { class: "d-close", "aria-label": "סגירה", onclick: closeSheet }, icon("x"))),
+      h("button", { class: "d-close", "aria-label": "סגירה", onclick: userBack }, icon("x"))),
     h("div", { class: "d-head" }, h("div", { class: "poster" }, picture(it)),
       h("div", {}, h("h2", { id: "dTitle" }, it.title), it.title_en && it.title_en !== it.title ? h("div", { class: "en", dir: "auto" }, it.title_en) : null)),
     h("div", { class: "facts" }, facts),
@@ -733,7 +745,10 @@ async function doSend(s, btn, done) {
 }
 function sendButton(s, label) {
   const b = h("button", { class: "btn primary block" }, icon("send"), h("span", {}, label));
-  b.onclick = () => doSend(s, b, () => { b.replaceChildren(icon("check"), "נשלח. אפשר לסגור ולעבור לצ'אט"); b.disabled = false; b.onclick = () => tg ? tg.close() : closeSheet(); });
+  b.onclick = () => doSend(s, b, () => {
+    b.replaceChildren(icon("check"), APP ? "נשלח. פתיחת הצ'אט בטלגרם" : "נשלח. אפשר לסגור ולעבור לצ'אט"); b.disabled = false;
+    b.onclick = () => APP ? openChat() : tg.close();
+  });
   return h("div", {}, b);
 }
 function sendIcon(s) {
@@ -747,7 +762,11 @@ const TAB_DEF = { home: ["home", "בית"], search: ["search", "חיפוש"], ge
 document.querySelectorAll(".tabs button").forEach((b) => {
   const [ic, label] = TAB_DEF[b.dataset.tab];
   b.append(icon(ic), h("span", {}, label));
-  b.addEventListener("click", () => { tap(); state.stack = []; syncBack(); setTab(b.dataset.tab, b.dataset.tab === "search"); });
+  b.addEventListener("click", () => {
+    tap();
+    if (APP && navDepth > 0) { skipPop = true; history.go(-navDepth); navDepth = 0; }
+    state.stack = []; syncBack(); setTab(b.dataset.tab, b.dataset.tab === "search");
+  });
 });
 function setTab(tab, focus, restoring) {
   state.tab = tab;
@@ -762,9 +781,20 @@ $("#adminLink").append(icon("sliders"));
 addEventListener("scroll", () => $("#top").classList.toggle("stuck", scrollY > 8), { passive: true });
 if (tg && tg.BackButton) tg.BackButton.onClick(back);
 
-setTab("home");
-const deep = (location.hash.match(/m=(\d+)/) || [])[1];
-if (deep) openItem(Number(deep));
+async function openChat() {
+  try { const i = await api("/api/app/info"); if (i.bot) location.href = "https://t.me/" + i.bot; } catch (e) { toast(e.message); }
+}
+function showLogin() {
+  document.querySelector(".tabs").classList.add("hidden"); $("#top").classList.add("hidden");
+  $("#app").style.paddingBottom = "0";
+  AppLogin.show({ root: $("#screen"), title: "הסרטים", icon: "icons/movies-192.png", base: BASE, onDone: () => location.reload() });
+}
+if (APP && window.AppLogin && AppLogin.needed()) showLogin();
+else {
+  setTab("home");
+  const deep = (location.hash.match(/m=(\d+)/) || [])[1];
+  if (deep) openItem(Number(deep));
+}
 </script>
 </body>
 </html>

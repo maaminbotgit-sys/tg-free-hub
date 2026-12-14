@@ -14,6 +14,7 @@ import logging
 import re
 import secrets
 import time
+from pathlib import Path
 from urllib.parse import urlparse
 
 from ..ai.router import AllProvidersFailed
@@ -425,6 +426,34 @@ class Factory(MiniAppMixin):
             raise ApkError(e.he) from None
         finally:
             self._busy.discard(app_id)
+
+    # ================================================================== the bot's own movies app
+    MOVIES_NAME = "הסרטים"
+
+    def movies_url(self) -> str:
+        base = (self.hub.s.public_url or "").rstrip("/")
+        if not base.startswith("https://"):
+            raise ApkError("כדי לבנות את אפליקציית הסרטים צריך כתובת ציבורית ב-https לבוט (PUBLIC_URL).")
+        return base + "/movies.html?app=1"
+
+    def movies_row(self, uid: int):
+        for r in self.apps(uid):
+            if r["mode"] == "url" and "/movies.html" in (r["url"] or ""):
+                return r
+        return None
+
+    async def movies_app(self, uid: int, progress=None):
+        """One tap: the movies page as an Android app (login once through the bot). Built again = a new version."""
+        url = self.movies_url()
+        row = self.movies_row(uid)
+        if row:
+            return await self.upgrade(uid, row["id"], "rebuild" if row["url"] == url else "url", url=url,
+                                      progress=progress)
+        icon = None
+        p = Path(__file__).resolve().parent.parent.parent / "web" / "icons" / "movies.png"
+        if p.exists():
+            icon = p.read_bytes()
+        return await self.create(uid, self.MOVIES_NAME, "url", url=url, icon=icon, slug="movies", progress=progress)
 
     # ================================================================== upgrade
     async def _editable(self, gh: GitHub, row) -> tuple[list[dict], dict[str, dict]]:

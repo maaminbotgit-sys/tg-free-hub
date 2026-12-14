@@ -75,6 +75,10 @@ class UpdateUI:
         if not self.up.supported():
             await self.say(chat, text + "\n\n" + self.up_hint())
             return
+        if not self.up.launcher_ok():
+            from .updater import LAUNCHER_HINT
+            await self.say(chat, text + "\n\n⚠️ " + LAUNCHER_HINT)
+            return
         text += ("\n\nמה יקרה: אבדוק שהקוד החדש נטען" + (", אריץ את הבדיקות שלו" if info["tests"] else "") +
                  " ואעבור אליו. אם הגרסה לא תעלה, אחזור לבד לגרסה הנוכחית ואכתוב לך למה.")
         await self.say(chat, text, [[_b("✅ בדוק והתקן", "up:go"), _b("❌ ביטול", "up:no")]])

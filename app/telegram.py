@@ -82,3 +82,27 @@ class TG:
         if not j.get("ok"):
             raise TGError(method, j.get("description", "unknown"), j.get("error_code", 0))
         return j["result"]
+
+    async def send_audio_path(self, chat_id: int, path: str, *, title: str = "", performer: str = "",
+                              duration: int = 0, thumb: bytes | None = None, caption: str = "",
+                              silent: bool = True) -> dict:
+        """Upload a song with its name, artist and cover (what Telegram's player shows). Returns the sent message."""
+        data = {"chat_id": str(chat_id), "caption": caption[:1000], "title": title[:120], "performer": performer[:120],
+                "disable_notification": "true" if silent else "false"}
+        if duration:
+            data["duration"] = str(int(duration))
+        with open(path, "rb") as f:
+            files = {"audio": (os.path.basename(path), f)}
+            if thumb:
+                files["thumbnail"] = ("cover.jpg", thumb)
+            r = await self.client.post(self.base + "sendAudio", data=data, files=files, timeout=600)
+        j = r.json()
+        if not j.get("ok"):
+            raise TGError("sendAudio", j.get("description", "unknown"), j.get("error_code", 0))
+        return j["result"]
+
+    async def file_url(self, file_id: str) -> tuple[str, int]:
+        """-> (download URL on Telegram's file server, size). Bot API: files up to 20MB. The URL holds the bot
+        token, so it is used only by the server and never sent to a browser."""
+        info = await self.call("getFile", file_id=file_id)
+        return f"https://api.telegram.org/file/bot{self.token}/{info['file_path']}", int(info.get("file_size") or 0)

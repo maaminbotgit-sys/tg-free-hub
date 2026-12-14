@@ -91,7 +91,23 @@ async def download_direct(url, dest_dir, max_mb, progress=lambda d, t: None, all
     return await asyncio.to_thread(_direct_blocking, url, dest_dir, max_mb * 2**20, allow_private, progress)
 
 
-async def download_ytdlp(url, dest_dir, max_mb, audio_only=False) -> str:
+def ytdlp_format_args(audio_only: bool = False, quality: str = "720", fmt: str = "mp3", bitrate: int = 192) -> list[str]:
+    """yt-dlp arguments for the picked quality. Audio: mp3 (converted, at the picked bitrate), m4a (the original
+    YouTube audio, no conversion) or opus. Video: up to the picked height, merged into mp4."""
+    if audio_only:
+        if fmt == "m4a":
+            return ["-f", "bestaudio[ext=m4a]/bestaudio", "-x", "--audio-format", "m4a"]
+        if fmt == "opus":
+            return ["-f", "bestaudio", "-x", "--audio-format", "opus"]
+        return ["-f", "bestaudio", "-x", "--audio-format", "mp3", "--audio-quality", f"{int(bitrate)}K"]
+    if quality == "best":
+        return ["-f", "bv*+ba/b", "--merge-output-format", "mp4"]
+    h = int(quality) if str(quality).isdigit() else 720
+    return ["-f", f"bv*[height<={h}]+ba/b[height<={h}]/b", "--merge-output-format", "mp4"]
+
+
+async def download_ytdlp(url, dest_dir, max_mb, audio_only=False, quality: str = "720", fmt: str = "mp3",
+                         bitrate: int = 192) -> str:
     try:
         import yt_dlp  # noqa: F401
     except ImportError:
@@ -99,10 +115,7 @@ async def download_ytdlp(url, dest_dir, max_mb, audio_only=False) -> str:
     check_url(url)
     cmd = [sys.executable, "-m", "yt_dlp", "--no-playlist", "--no-warnings", "--max-filesize", f"{max_mb}M",
            "-o", os.path.join(dest_dir, "%(title).80s.%(ext)s"), "--print", "after_move:filepath"]
-    if audio_only:
-        cmd += ["-x", "--audio-format", "mp3"]
-    else:
-        cmd += ["-f", "bv*[height<=720]+ba/b[height<=720]/b", "--merge-output-format", "mp4"]
+    cmd += ytdlp_format_args(audio_only, quality, fmt, bitrate)
     out, _ = await run(cmd + [url], timeout=1500)
     lines = [l for l in out.strip().splitlines() if l.strip()]
     if not lines or not os.path.exists(lines[-1]):
@@ -110,12 +123,42 @@ async def download_ytdlp(url, dest_dir, max_mb, audio_only=False) -> str:
     return lines[-1]
 
 
-async def fetch(url, dest_dir, max_mb, audio_only=False, progress=lambda d, t: None, allow_private=False) -> str:
+async def fetch(url, dest_dir, max_mb, audio_only=False, progress=lambda d, t: None, allow_private=False,
+                quality: str = "720", fmt: str = "mp3", bitrate: int = 192) -> str:
     """Direct file link -> stdlib downloader. Anything else -> yt-dlp."""
     check_url(url, allow_private)
     if DIRECT_EXT.search(urllib.parse.urlparse(url).path):
         return await download_direct(url, dest_dir, max_mb, progress, allow_private)
-    return await download_ytdlp(url, dest_dir, max_mb, audio_only)
+    return await download_ytdlp(url, dest_dir, max_mb, audio_only, quality, fmt, bitrate)
+
+
+YT_ID = re.compile(r"(?:youtube\.com/(?:watch\?(?:.*&)?v=|shorts/|embed/|live/|v/)|youtu\.be/|music\.youtube\.com/watch\?(?:.*&)?v=)"
+                   r"([A-Za-z0-9_-]{11})")
+TRACKING = re.compile(r"^(utm_\w+|si|fbclid|gclid|igshid|feature|pp|ref_src)$", re.I)
+
+
+def is_direct(url: str) -> bool:
+    return bool(DIRECT_EXT.search(urllib.parse.urlparse(url).path))
+
+
+def link_key(url: str, audio_only: bool = False, quality: str = "720", fmt: str = "mp3", bitrate: int = 192) -> str:
+    """The same video asked again (another share link, other tracking params) gets the same key, per quality.
+    YouTube: by video id. Other sites: the address without tracking parameters."""
+    import hashlib
+    url = (url or "").strip()
+    m = YT_ID.search(url)
+    if m:
+        base = "yt:" + m.group(1)
+    else:
+        u = urllib.parse.urlparse(url)
+        q = [(k, v) for k, v in urllib.parse.parse_qsl(u.query, keep_blank_values=True) if not TRACKING.match(k)]
+        norm = urllib.parse.urlunparse((u.scheme.lower(), (u.hostname or "").lower().removeprefix("www."),
+                                        u.path.rstrip("/"), "", urllib.parse.urlencode(sorted(q)), ""))
+        base = "url:" + hashlib.sha1(norm.encode()).hexdigest()[:20]
+    if is_direct(url):
+        return base + ":file"
+    variant = (f"a-{fmt}-{int(bitrate)}" if fmt == "mp3" else f"a-{fmt}") if audio_only else f"v{quality}"
+    return f"{base}:{variant}"
 
 
 async def split_video(path: str, max_bytes: int = 45 * 2**20, hard_limit: int = 49 * 2**20) -> list[str]:

@@ -112,12 +112,28 @@ class ApkUI:
         apps = self.f.apps(uid)
         priv = self.f.private_default(uid)
         rows = [[_b("➕ אפליקציה חדשה", "ak:new"), _b(f"📋 האפליקציות שלי ({len(apps)})", "ak:list")],
+                [_b("🎬 אפליקציית הסרטים של הבוט" + (" (גרסה חדשה)" if self.f.movies_row(uid) else ""), "ak:movies")],
                 [_b("🔒 ריפו חדש: פרטי" if priv else "🌍 ריפו חדש: ציבורי", "ak:defpriv"),
                  _b("🔄 ייבוא מ-GitHub", "ak:import")],
                 [_b("🔌 ניתוק GitHub", "ak:ghoff")]]
         if self.hub.s.public_url:
             rows.insert(0, [{"text": "🖥 פתיחה במיני אפליקציה", "web_app": {"url": self.hub.s.public_url + "/apk.html"}}])
         await self.say(chat, f"📱 מפעל ה-APK\nמחובר ל-GitHub בתור @{login}\nאפליקציות: {len(apps)}", rows)
+
+    async def movies_app(self, uid: int, chat: int) -> None:
+        """The movies page as an Android app, in one tap (a new version if it was built before)."""
+        if not self.f.token(uid):
+            return await self.home(uid, chat)
+        self.f.movies_url()                            # no https address: a clear refusal before anything starts
+        again = bool(self.f.movies_row(uid))
+        progress = await self._progress(chat, "🎬 מכין את אפליקציית הסרטים…" if not again else "🎬 מכין גרסה חדשה של אפליקציית הסרטים…")
+
+        async def go():
+            b = await self.f.movies_app(uid, progress=progress)
+            await self._started(chat, b)
+            await self.say(chat, "כשהאפליקציה מותקנת: פותחים אותה, לוחצים \"כניסה דרך טלגרם\" ומאשרים כאן בבוט. "
+                                 "זה הכול, פעם אחת.")
+        self._spawn(chat, go())
 
     async def command(self, uid: int, chat: int, rest: str) -> None:
         if not self.f.can_use(uid):
@@ -400,6 +416,8 @@ class ApkUI:
             added = await f.import_repos(uid)
             await self.say(chat, ("✅ יובאו: " + ", ".join(added)) if added else "לא נמצאו ריפואים חדשים לייבוא.",
                            [[_b("📋 האפליקציות שלי", "ak:list")]])
+        elif action == "movies":
+            await self.movies_app(uid, chat)
         elif action == "cancel":
             self.cancel(uid)
             await self.say(chat, "בוטל.")

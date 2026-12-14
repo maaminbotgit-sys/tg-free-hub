@@ -4,7 +4,7 @@ import re
 import tempfile
 import time
 
-from . import conversations
+from . import applogin, conversations
 from . import files as filelib
 from .admin_ui import AdminUI
 from .apk import ApkError
@@ -25,6 +25,10 @@ from .tguser import store as tgstore
 from .remote import Remote
 from .tguser.manager import TgUserError
 from .coderepo_ui import CodeRepoUI
+from .dl_ui import DownloadUI, parse_args as parse_dl_args
+from .music import MusicError
+from .music.tg_ui import MusicUI
+from .syscheck import SelfTestUI
 from .update_ui import UpdateUI
 from .updater import UpdateError
 
@@ -33,11 +37,12 @@ log = logging.getLogger("bot")
 BTN_SEARCH, BTN_AI, BTN_VIDEO, BTN_DL = "🔎 חיפוש קבצים", "🤖 שאל את ה-AI", "🎬 יצירת סרטון", "⬇️ הורדה מקישור"
 BTN_JOBS, BTN_HIST, BTN_MENU, BTN_ADMIN, BTN_HELP = "📋 המשימות שלי", "💬 ההיסטוריה שלי", "📂 תפריט", "⚙️ ניהול", "❓ עזרה"
 BTN_PHONE, BTN_STOP = "📱 שליטה בטלפון", "🛑 עצירת חירום"
-BTN_MOVIES, BTN_MODEL, BTN_APK = "🎬 הסרטים", "🧠 בחירת מודל", "📱 בניית APK"
+BTN_MOVIES, BTN_MODEL, BTN_APK, BTN_MUSIC = "🎬 הסרטים", "🧠 בחירת מודל", "📱 בניית APK", "🎵 מוזיקה"
 LABELS = {BTN_SEARCH: "search", BTN_AI: "ai", BTN_VIDEO: "video", BTN_DL: "download", BTN_JOBS: "jobs",
           BTN_HIST: "history", BTN_MENU: "menu", BTN_ADMIN: "admin", BTN_HELP: "help",
-          BTN_PHONE: "phone", BTN_STOP: "stop", BTN_MOVIES: "movies", BTN_MODEL: "model", BTN_APK: "apk"}
-USER_ERRORS = (JobError, MediaError, TgUserError, PhoneError, MovieError, HistoryError, ApkError, UpdateError)
+          BTN_PHONE: "phone", BTN_STOP: "stop", BTN_MOVIES: "movies", BTN_MODEL: "model", BTN_APK: "apk",
+          BTN_MUSIC: "music"}
+USER_ERRORS = (JobError, MediaError, TgUserError, PhoneError, MovieError, HistoryError, ApkError, UpdateError, MusicError)
 TIER_ICON = {"fast": "⚡", "balanced": "⚖️", "strong": "🧠"}
 TIER_WORDS = {"fast": "fast", "מהיר": "fast", "balanced": "balanced", "מאוזן": "balanced", "strong": "strong", "חזק": "strong"}
 SECRET_COMMANDS = ("/addkey", "/addlitellm", "/setsession", "/setapi", "/settmdb", "/github", "/coderepo")   # their messages contain secrets: deleted right away
@@ -46,10 +51,12 @@ HELP = (
     "👋 ברוך הבא!\n\n"
     "• כתוב לי כל שאלה ואענה (עוזר AI)\n"
     "• /movies - כל הסרטים והסדרות (או /movies שם לחיפוש)\n"
+    "• /music - נגן המוזיקה: חיפוש, מצעדים, ייבוא פלייליסט מדיזר או מספוטיפיי\n"
     "• /model - בחירת המודל שעונה לך (Gemini, Claude, GPT...)\n"
     "• /search מילות חיפוש - חיפוש קבצים וסרטונים\n"
     "• /video נושא - יצירת סרטון קצר עם AI (אפשר -l en לשפה, -n 6 למספר סצנות)\n"
-    "• /dl קישור - הורדת קובץ או סרטון מקישור (מנהלים) | /dl קישור audio לשמע בלבד\n"
+    "• /dl קישור - הורדת קובץ או סרטון מקישור | /dl קישור mp3 לשמע בלבד | /dl קישור 1080 לאיכות\n"
+    "• /dlprefs - ברירת המחדל להורדות: איכות וידאו, פורמט ואיכות שמע\n"
     "• /clip קישור התחלה סוף - חיתוך קטע, למשל /clip URL 1:30 2:10 (מנהלים)\n"
     "• /jobs - המשימות שלי | /cancel מספר - ביטול משימה\n"
     "• /reset - ניקוי ההקשר של השיחה\n"
@@ -82,6 +89,8 @@ ADMIN_HELP = (
     "/logs [שורות] - לוג אחרון | /diag - קובץ אבחון (בלי סודות)\n"
     "/restart - הפעלה מחדש | /update - עדכון גרסה (שולחים לבוט את קובץ ה-zip)\n"
     "/coderepo - הקוד של הבוט נשמר ב-GitHub אחרי כל עדכון (/coderepo טוקן לחיבור)\n"
+    "/selftest - בדיקה אמיתית: עדכון מתוך הבוט, מפעל ה-APK וגיבוי הקוד\n"
+    "/musicstore - הגדרת ערוץ המחסן של השירים\n"
     "\n🧬 שדרוג עצמי:\n"
     "/upgrade מה להוסיף - ה-AI כותב תוסף, בודק אותו ושואל אותך מה לעשות\n"
     "/addcode שם + קוד (או קובץ .py עם הכיתוב /addcode שם) - בדיקת קוד שלך\n"
@@ -119,6 +128,9 @@ class Bot:
         self.apk_ui = ApkUI(hub, self)
         self.update_ui = UpdateUI(hub, self)
         self.coderepo_ui = CodeRepoUI(hub, self)
+        self.music_ui = MusicUI(hub, self)
+        self.dl_ui = DownloadUI(hub, self)
+        self.selftest_ui = SelfTestUI(hub, self)
         self.pending: dict[int, str] = {}      # what the next plain message means (search / video / download)
         self.remote = Remote(hub, self)
 
@@ -127,7 +139,11 @@ class Bot:
             if "callback_query" in update:
                 await self.on_callback(update["callback_query"])
             elif "channel_post" in update:
-                filelib.index_message(self.hub.db, update["channel_post"])
+                post = update["channel_post"]
+                if not self.hub.music.is_store((post.get("chat") or {}).get("id")):   # the song storage: never read
+                    filelib.index_message(self.hub.db, post)
+            elif "my_chat_member" in update:              # added to / removed from a channel (music storage)
+                await self.music_ui.on_my_chat_member(update["my_chat_member"])
             elif "message" in update:
                 await self.on_message(update["message"])
         except TGError as e:
@@ -170,6 +186,22 @@ class Bot:
             return
         if data.startswith("cr:") and self.hub.is_admin(uid):
             toast = await self.coderepo_ui.on_callback(uid, chat, data)
+            await self.tg.call("answerCallbackQuery", callback_query_id=cb["id"], text=(toast or "")[:180])
+            return
+        if data.startswith("mu:") and self.hub.is_admin(uid):
+            toast = await self.music_ui.on_callback(uid, chat, data)
+            await self.tg.call("answerCallbackQuery", callback_query_id=cb["id"], text=(toast or "")[:180])
+            return
+        if data.startswith("st:") and self.hub.is_admin(uid):
+            toast = await self.selftest_ui.on_callback(uid, chat, data)
+            await self.tg.call("answerCallbackQuery", callback_query_id=cb["id"], text=(toast or "")[:180])
+            return
+        if data.startswith("al:"):
+            toast = await self.app_login_answer(uid, chat, data, (cb.get("message") or {}).get("message_id"))
+            await self.tg.call("answerCallbackQuery", callback_query_id=cb["id"], text=(toast or "")[:180])
+            return
+        if data.startswith(("dl:", "dp:")) and self.hub.is_allowed(uid):
+            toast = await self.dl_ui.on_callback(uid, chat, data, (cb.get("message") or {}).get("message_id"))
             await self.tg.call("answerCallbackQuery", callback_query_id=cb["id"], text=(toast or "")[:180])
             return
         if data.startswith("up:") and self.hub.is_admin(uid):
@@ -241,6 +273,10 @@ class Bot:
             if text and not text.startswith("/") and text not in LABELS and self.apk_ui.wants_text(uid):
                 return await self.apk_ui.on_text(uid, chat, text)
 
+        # /musicstore: a post forwarded from the channel that should keep the songs
+        if self.hub.is_admin(uid) and self.music_ui.wants_forward(uid, m):
+            return await self.music_ui.on_forward(uid, chat, m)
+
         # a new version of the bot itself (tg-free-hub (x.y.z).zip, or any zip with the caption /update)
         if self.hub.is_admin(uid) and self.update_ui.is_update_file(m):
             return await self.update_ui.received(uid, chat, m)
@@ -286,10 +322,9 @@ class Bot:
 
     # ------------------------------------------------------------------
     def main_keyboard(self, admin: bool, apk: bool | None = None) -> dict:
-        rows = [[{"text": BTN_MOVIES}, {"text": BTN_SEARCH}], [{"text": BTN_AI}, {"text": BTN_MODEL}],
+        rows = [[{"text": BTN_MOVIES}, {"text": BTN_MUSIC}], [{"text": BTN_SEARCH}, {"text": BTN_AI}],
                 [{"text": BTN_VIDEO}, {"text": BTN_DL}], [{"text": BTN_JOBS}, {"text": BTN_HIST}]]
-        if admin if apk is None else apk:
-            rows.append([{"text": BTN_APK}])
+        rows.append([{"text": BTN_MODEL}, {"text": BTN_APK}] if (admin if apk is None else apk) else [{"text": BTN_MODEL}])
         rows.append([{"text": BTN_ADMIN}, {"text": BTN_HELP}] if admin else [{"text": BTN_MENU}, {"text": BTN_HELP}])
         if admin and self.s.phone_enabled:
             rows.append([{"text": BTN_PHONE}, {"text": BTN_STOP}])
@@ -321,6 +356,8 @@ class Bot:
             return await self.model_menu(uid, chat)
         if action == "apk":
             return await self.apk_ui.home(uid, chat)
+        if action == "music":
+            return await self.music_ui.home(uid, chat)
         if action == "admin":
             return await (self.admin.home(chat) if admin else self._send(chat, "⚙️ מסך הניהול למנהלים בלבד."))
         if action == "menu":
@@ -348,12 +385,43 @@ class Bot:
             except PhoneError as e:
                 return await self._send(chat, f"❌ {e}")
         jobs = self.hub.jobs
+        if kind == "download":
+            words = text.split()
+            return await self.dl_ui.ask_or_start(uid, chat, words[0], parse_dl_args(words[1:]))
         try:
-            job = jobs.start_video(uid, text, "he", 6) if kind == "video" else jobs.start_download(uid, text.split()[0])
+            job = jobs.start_video(uid, text, "he", 6)
         except (JobError, MediaError) as e:
             return await self._send(chat, f"❌ {e}")
         await self._send(chat, f"✅ משימה #{job.id} התקבלה. אעדכן כשתסתיים.",
                          reply_markup={"inline_keyboard": [[{"text": "📋 המשימות שלי", "callback_data": "m:jobs"}]]})
+
+    # ------------------------------------------------------------------ signing in to the app outside Telegram
+    async def app_login_ask(self, uid: int, chat: int, code: str) -> None:
+        row = applogin.pending(self.hub.db, code)
+        if not row:
+            return await self._send(chat, "⌛ בקשת הכניסה הזו פגה. פתחו את האפליקציה ולחצו שוב \"כניסה דרך טלגרם\".")
+        await self._send(chat, "📲 בקשת כניסה לאפליקציה (סרטים / מוזיקה) מחוץ לטלגרם.\n"
+                               "לאשר? אם זה לא אתם, לחצו לא.",
+                         reply_markup={"inline_keyboard": [[{"text": "✅ כן, זה אני", "callback_data": f"al:ok:{row['code']}"},
+                                                            {"text": "❌ לא", "callback_data": f"al:no:{row['code']}"}]]})
+
+    async def app_login_answer(self, uid: int, chat: int, data: str, msg_id: int | None) -> str:
+        _, act, code = (data.split(":", 2) + ["", ""])[:3]
+        ok = act == "ok" and self.hub.is_allowed(uid)
+        if not applogin.answer(self.hub.db, code, uid, ok):
+            text, toast = "⌛ הבקשה פגה. התחילו כניסה מחדש באפליקציה.", "פג תוקף"
+        elif ok:
+            text, toast = "✅ אושר. חזרו לאפליקציה: היא נכנסת לבד תוך כמה שניות.", "אושר"
+        else:
+            text, toast = "🚫 הכניסה נדחתה.", "נדחה"
+        if msg_id:
+            try:
+                await self.tg.call("editMessageText", chat_id=chat, message_id=msg_id, text=text)
+                return toast
+            except TGError:
+                pass
+        await self._send(chat, text)
+        return toast
 
     async def history_screen(self, uid: int, chat: int, n: int = 10) -> None:
         rows = conversations.messages(self.hub.db, uid, n)
@@ -387,11 +455,14 @@ class Bot:
             return await self.history_screen(uid, chat, int(rest) if rest.isdigit() else 10)
         if cmd == "/forgetme":
             return await self.history_callback(uid, chat, "forget")
+        if cmd == "/start" and rest.startswith("applogin_"):
+            return await self.app_login_ask(uid, chat, rest[len("applogin_"):])
         if cmd in ("/start", "/help"):
             kb = None
             if self.s.public_url:
                 kb = {"inline_keyboard": [[{"text": "🎬 הסרטים", "web_app": {"url": self.s.public_url + "/movies.html"}},
-                                           {"text": "📂 האפליקציה", "web_app": {"url": self.s.public_url}}]]}
+                                           {"text": "🎵 מוזיקה", "web_app": {"url": self.s.public_url + "/music.html"}}],
+                                          [{"text": "📂 האפליקציה", "web_app": {"url": self.s.public_url}}]]}
                 if self.hub.apk.can_use(uid):
                     kb["inline_keyboard"].append([{"text": "📱 מפעל ה-APK", "web_app": {"url": self.s.public_url + "/apk.html"}}])
             plug = [f"• /{c} - {v[2]}" for c, v in self.hub.plugins.registry.commands.items() if v[2]]
@@ -420,6 +491,10 @@ class Bot:
             return await self.model_menu(uid, chat)
         if cmd == "/apk":
             return await self.apk_ui.command(uid, chat, rest)
+        if cmd == "/music":
+            return await self.music_ui.home(uid, chat)
+        if cmd == "/dlprefs":
+            return await self.dl_ui.prefs_screen(uid, chat)
         if cmd == "/github":
             return await self.apk_ui.github_command(uid, chat, rest)
 
@@ -454,6 +529,10 @@ class Bot:
             return await sd.cmd_version(chat)
         if cmd == "/check":
             return await sd.cmd_check(chat, quick=rest.strip().lower() == "quick")
+        if cmd == "/selftest":
+            return await self.selftest_ui.run(uid, chat)
+        if cmd == "/musicstore":
+            return await self.music_ui.store_command(uid, chat)
 
         if await self.remote_command(uid, chat, cmd, rest):
             return
@@ -736,8 +815,8 @@ class Bot:
             if cmd == "/dl":
                 parts = rest.split()
                 if not parts:
-                    return await self._send(chat, "שימוש: /dl קישור [audio]")
-                job = jobs.start_download(uid, parts[0], audio="audio" in [x.lower() for x in parts[1:]])
+                    return await self._send(chat, "שימוש: /dl קישור [mp3|m4a|opus] [360|480|720|1080|best]")
+                return await self.dl_ui.ask_or_start(uid, chat, parts[0], parse_dl_args(parts[1:]))
             elif cmd == "/clip":
                 parts = rest.split()
                 if len(parts) != 3:

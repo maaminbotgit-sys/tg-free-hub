@@ -3,11 +3,12 @@ import asyncio
 import logging
 import os
 import shutil
-import tempfile
 import time
 from dataclasses import dataclass, field
 
 from . import files as filelib
+from . import prefs as dlprefs
+from . import tmpclean
 from .ai.router import AllProvidersFailed
 from .hub import Hub
 from .media import mtproto, net, video
@@ -66,13 +67,21 @@ class Jobs:
             j.task.cancel()
         return True
 
-    def start_download(self, uid: int, url: str, audio: bool = False) -> Job:
+    def start_download(self, uid: int, url: str, audio: bool = False, quality: str | None = None,
+                       fmt: str | None = None, bitrate: int | None = None) -> Job:
+        """quality / fmt / bitrate: None = the user's default (/dlprefs). Video quality is capped for regular users."""
         if not self.s.enable_downloads:
             raise JobError("ההורדות כבויות בשרת הזה.")
         if self.s.download_admin_only and not self.hub.is_admin(uid):
             raise JobError("הורדה מקישורים זמינה למנהלים בלבד.")
         net.check_url(url)  # fail fast, before queueing
-        return self._start("download", uid, url, lambda j, d: self._do_download(j, d, url, audio))
+        p = dlprefs.get(self.hub, uid)
+        opt = {"quality": dlprefs.cap_quality(self.hub, uid, quality), "fmt": fmt if fmt in dlprefs.AUDIO_FORMATS else p["audio"],
+               "bitrate": bitrate if bitrate in dlprefs.BITRATES else p["bitrate"]}
+        label = url + (f" [{dlprefs.audio_label(opt['fmt'], opt['bitrate'])}]" if audio
+                       else "" if net.is_direct(url) else f" [{dlprefs.QUALITY_HE[opt['quality']]}]")
+        # not "heavy": a link that was already downloaded is sent again at once, without waiting behind other jobs
+        return self._start("download", uid, label, lambda j, d: self._do_download(j, url, audio, **opt), heavy=False)
 
     def start_clip(self, uid: int, url: str, start: str, end: str) -> Job:
         if self.s.download_admin_only and not self.hub.is_admin(uid):
@@ -151,10 +160,7 @@ class Jobs:
             elif heavy:
                 async with self.sem:
                     job.status = "running"
-                    base = self.s.work_dir or None
-                    if base:
-                        os.makedirs(base, exist_ok=True)
-                    workdir = tempfile.mkdtemp(prefix="job", dir=base)
+                    workdir = tmpclean.make_workdir(self.s, "job")
                     await fn(job, workdir)
             else:                                   # light I/O jobs (group history) never wait behind downloads
                 job.status = "running"
@@ -247,16 +253,53 @@ class Jobs:
         await self._notify(job.user_id, report["text"])
 
     # ------------------------------------------------------------ job bodies
-    async def _do_download(self, job: Job, workdir: str, url: str, audio: bool):
-        job.detail = "מוריד…"
+    async def _send_cached(self, uid: int, row) -> None:
+        method, field = {"video": ("sendVideo", "video"), "audio": ("sendAudio", "audio")}.get(
+            row["kind"], ("sendDocument", "document"))
+        await self.tg.call(method, chat_id=uid, **{field: row["file_id"]}, caption=row["name"][:1000])
 
-        def progress(done, total):
-            job.detail = f"מוריד… {done // 2**20}MB" + (f" מתוך {total // 2**20}MB" if total else "")
+    def _remember(self, key: str, sent: "list[dict]") -> None:
+        if len(sent) != 1:                      # a file split into parts is not reused
+            return
+        media = filelib.extract_media(sent[0])
+        if not media:
+            return
+        self.hub.db.x("INSERT INTO dl_cache(key,kind,file_id,file_unique_id,name,size,added) VALUES(?,?,?,?,?,?,?) "
+                      "ON CONFLICT(key) DO UPDATE SET kind=excluded.kind, file_id=excluded.file_id, "
+                      "file_unique_id=excluded.file_unique_id, name=excluded.name, size=excluded.size, added=excluded.added",
+                      (key, media["kind"], media["file_id"], media["file_unique_id"] or "", media["name"], media["size"],
+                       time.time()))
 
-        path = await net.fetch(url, workdir, self.s.max_download_mb or NO_LIMIT_MB, audio, progress)
-        job.detail = "מעלה לטלגרם…"
-        name = os.path.basename(path)
-        await self.deliver(job.user_id, path, name, as_video=False, index=True)
+    async def _do_download(self, job: Job, url: str, audio: bool, quality: str = "720", fmt: str = "mp3",
+                           bitrate: int = 192, workdir: str | None = None):
+        key = net.link_key(url, audio, quality, fmt, bitrate)
+        row = self.hub.db.one("SELECT * FROM dl_cache WHERE key=?", (key,))
+        if row:                                 # the same link in the same quality: no second download
+            try:
+                await self._send_cached(job.user_id, row)
+                job.detail = row["name"]
+                await self._notify(job.user_id, f"♻️ הקישור הזה כבר הורד בעבר באותה איכות, אז שלחתי את הקובץ הקיים "
+                                                f"בלי להוריד שוב: {row['name']}")
+                return
+            except TGError:                    # the old file is gone from Telegram: download again
+                self.hub.db.x("DELETE FROM dl_cache WHERE key=?", (key,))
+        job.detail = "ממתין בתור…"
+        async with self.sem:
+            workdir = tmpclean.make_workdir(self.s, "dl")
+            try:
+                job.detail = "מוריד…"
+
+                def progress(done, total):
+                    job.detail = f"מוריד… {done // 2**20}MB" + (f" מתוך {total // 2**20}MB" if total else "")
+
+                path = await net.fetch(url, workdir, self.s.max_download_mb or NO_LIMIT_MB, audio, progress,
+                                       quality=quality, fmt=fmt, bitrate=bitrate)
+                job.detail = "מעלה לטלגרם…"
+                name = os.path.basename(path)
+                sent = await self.deliver(job.user_id, path, name, as_video=False, index=True)
+            finally:
+                shutil.rmtree(workdir, ignore_errors=True)
+        self._remember(key, sent)
         job.detail = name
         await self._notify(job.user_id, f"✅ הורדה הסתיימה: {name}\nהקובץ נוסף גם לספרייה (/search).")
 

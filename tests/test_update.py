@@ -4,6 +4,7 @@ import io
 import json
 import os
 import shutil
+import subprocess
 import sys
 import tempfile
 import time
@@ -92,6 +93,35 @@ class LauncherTests(unittest.TestCase):
             self.assertEqual(boot.pick({"active": "../x"}, baked), "")
             (data / "releases" / "9.9.0" / "app" / "version.py").write_text('APP_VERSION = "1.0.0"\n')
             self.assertEqual(boot.pick({"active": "9.9.0"}, baked), "")            # folder and version disagree
+
+    def test_web_mode_runs_the_installed_version_not_the_image(self):
+        """Real uvicorn puts --app-dir (default: the working folder, /srv) first on the import path. Without passing the
+        release folder, the image's old code started instead of the installed version (seen on a server: every
+        update from the chat went back after 150 seconds although /health answered)."""
+        with Env() as data:
+            make_release(data, "9.9.7", "")
+            fake = data / "releases" / "9.9.7" / "_deps" / "uvicorn"
+            fake.mkdir(parents=True)
+            (fake / "__init__.py").write_text("")
+            (fake / "__main__.py").write_text(
+                "import sys, importlib\n"
+                "a = sys.argv[1:]\n"
+                "app_dir = a[a.index('--app-dir') + 1] if '--app-dir' in a else ''\n"
+                "sys.path.insert(0, app_dir)\n"                       # what uvicorn.run() does
+                "print('RUNNING', importlib.import_module('app.version').APP_VERSION)\n")
+            argv, cwd, env = boot.child_command("9.9.7", "web", "8123")
+            r = subprocess.run(argv, cwd=cwd, env=env, capture_output=True, text=True, timeout=60)
+            self.assertIn("RUNNING 9.9.7", r.stdout, r.stderr)
+            argv, cwd, env = boot.child_command("", "web", "8123")    # no release: the image's code
+            self.assertIn(repr(str(boot.ROOT)), argv[-1])
+
+    def test_old_launcher_is_detected_before_installing(self):
+        with Env():
+            hub, tg, exits = make_hub()
+            self.assertTrue(hub.updater.launcher_ok())
+            hub.updater.launcher_ok = lambda: False
+            with self.assertRaisesRegex(UpdateError, "פעם אחת מהשרת"):
+                asyncio.run(hub.updater.install(1, bot_zip("9.9.8")))
 
     def test_a_version_that_crashes_on_start_goes_back_and_keeps_the_reason(self):
         with Env() as data:

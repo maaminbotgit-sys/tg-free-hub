@@ -61,6 +61,8 @@ def register(app, hub_of, current_user) -> None:
         s = hub_of(request).s
         return {"connected": connected, "login": f.login(uid) if connected else "", "apps": apps,
                 "private_default": f.private_default(uid), "self_url": s.public_url or "",
+                "movies_ready": (s.public_url or "").startswith("https://"),
+                "movies_app": (f.movies_row(uid) or {"id": 0})["id"] if connected else 0,
                 "token_url": "https://github.com/settings/tokens/new?scopes=repo,workflow&description=apk-factory-bot",
                 "is_admin": user["is_admin"], "access": s.apk_access}
 
@@ -127,6 +129,17 @@ def register(app, hub_of, current_user) -> None:
             uid, name, mode, url=url, files=files, description=body.description, icon=icon, slug=body.slug,
             private=body.private, progress=progress))
         return {"task": tid}
+
+    @app.post("/api/apk/movies")
+    async def apk_movies(request: Request, user: dict = Depends(apk_user)):
+        """The bot's movies page as an Android app: created the first time, a new version after that."""
+        f, uid = factory(request), user["id"]
+        try:
+            f.movies_url()
+            f.gh(uid)
+        except ApkError as e:
+            fail(e)
+        return {"task": f.start_task(uid, "movies", lambda progress: f.movies_app(uid, progress=progress))}
 
     @app.get("/api/apk/tasks/{tid}")
     async def apk_task(tid: str, request: Request, user: dict = Depends(apk_user)):

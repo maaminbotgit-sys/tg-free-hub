@@ -5,7 +5,7 @@ import logging
 from .telegram import TG, TGError
 
 log = logging.getLogger("poll")
-ALLOWED = ["message", "callback_query", "channel_post"]
+ALLOWED = ["message", "callback_query", "channel_post", "my_chat_member"]
 
 
 async def poll_once(bot, tg: TG, offset: int, timeout: int = 30) -> int:
@@ -34,22 +34,60 @@ async def poll_loop(bot, tg: TG) -> None:
             await asyncio.sleep(5)
 
 
-async def setup_commands(tg: TG) -> None:
+# the "/" menu. Everyone sees the user commands; each admin also sees the admin commands (in their own chat only)
+USER_COMMANDS = [
+    ("movies", "🎬 הסרטים והסדרות"),
+    ("music", "🎵 נגן המוזיקה"),
+    ("search", "🔎 חיפוש קבצים וסרטונים"),
+    ("ai", "🤖 שאלה לעוזר ה-AI"),
+    ("model", "🧠 בחירת מודל AI"),
+    ("dl", "⬇️ הורדה מקישור (אפשר: mp3, 1080)"),
+    ("dlprefs", "⚙️ איכות ופורמט להורדות"),
+    ("video", "🎞 יצירת סרטון קצר עם AI"),
+    ("jobs", "📋 המשימות שלי"),
+    ("history", "💬 ההיסטוריה שלי"),
+    ("reset", "🧹 ניקוי הקשר השיחה"),
+    ("menu", "📂 תפריט כפתורים"),
+    ("help", "❓ עזרה"),
+]
+APK_COMMAND = ("apk", "📱 בניית אפליקציית אנדרואיד (APK)")
+ADMIN_COMMANDS = [
+    ("admin", "⚙️ מסך הניהול"),
+    ("selftest", "🧪 בדיקה אמיתית: עדכון, APK, גיבוי קוד"),
+    ("update", "⬆️ עדכון גרסה וחזרה לגרסה קודמת"),
+    ("musicstore", "📦 ערוץ המחסן של השירים"),
+    ("catalog", "🎬 עדכון קטלוג הסרטים"),
+    ("settings", "🔧 הגדרות"),
+    ("users", "👤 משתמשים מורשים"),
+    ("coderepo", "💾 הקוד של הבוט ב-GitHub"),
+    ("github", "🔑 חיבור GitHub למפעל ה-APK"),
+    ("providers", "🧠 ספקי AI ומפתחות"),
+    ("usage", "📈 שימוש ועלויות"),
+    ("groups", "👥 קבוצות טלגרם שנסרקו"),
+    ("backup", "💾 גיבוי עכשיו"),
+    ("logs", "📜 לוג אחרון"),
+    ("doctor", "🩺 בדיקת תקינות"),
+    ("restart", "🔄 הפעלה מחדש"),
+]
+
+
+def command_lists(apk_for_all: bool = False) -> tuple[list[dict], list[dict]]:
+    """-> (what every user sees, what an admin sees)."""
+    users = USER_COMMANDS + ([APK_COMMAND] if apk_for_all else [])
+    admins = [("admin", ADMIN_COMMANDS[0][1])] + [c for c in USER_COMMANDS if c[0] != "menu"] + [APK_COMMAND] \
+        + ADMIN_COMMANDS[1:]
+    as_dicts = lambda lst: [{"command": c, "description": d} for c, d in lst]  # noqa: E731
+    return as_dicts(users), as_dicts(admins)
+
+
+async def setup_commands(tg: TG, admin_ids=(), apk_for_all: bool = False) -> None:
+    users, admins = command_lists(apk_for_all)
     try:
-        await tg.call("setMyCommands", commands=[
-            {"command": "movies", "description": "הסרטים והסדרות"},
-            {"command": "model", "description": "בחירת מודל AI"},
-            {"command": "search", "description": "חיפוש קבצים וסרטונים"},
-            {"command": "video", "description": "יצירת סרטון קצר עם AI"},
-            {"command": "dl", "description": "הורדה מקישור"},
-            {"command": "apk", "description": "בניית אפליקציית אנדרואיד (APK)"},
-            {"command": "jobs", "description": "המשימות שלי"},
-            {"command": "ai", "description": "שאלה לעוזר ה-AI"},
-            {"command": "reset", "description": "ניקוי הקשר השיחה"},
-            {"command": "history", "description": "ההיסטוריה שלי"},
-            {"command": "menu", "description": "תפריט כפתורים"},
-            {"command": "admin", "description": "מסך ניהול (מנהלים)"},
-            {"command": "help", "description": "עזרה"},
-        ])
+        await tg.call("setMyCommands", commands=users)
     except TGError as e:
         log.error("setMyCommands failed: %s", e)
+    for a in sorted(admin_ids or ()):
+        try:
+            await tg.call("setMyCommands", commands=admins, scope={"type": "chat", "chat_id": a})
+        except TGError as e:                     # an admin who never opened the bot: no chat yet
+            log.warning("admin commands for %s: %s", a, e)

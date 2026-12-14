@@ -165,7 +165,7 @@ class JobTests(unittest.TestCase):
             self.hub.jobs.start_video(2, "x")
 
     def test_download_job_indexes_into_library(self):
-        async def fake_fetch(url, d, mb, audio=False, progress=lambda a, b: None):
+        async def fake_fetch(url, d, mb, audio=False, progress=lambda a, b: None, **kw):
             p = os.path.join(d, "movie.mp4")
             open(p, "wb").write(b"0" * 5000)
             return p

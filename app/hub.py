@@ -9,6 +9,7 @@ from .apk import Factory
 from .config import Settings
 from .db import DB
 from .movies import Movies
+from .music import Music
 from .phone.agent import PhoneController
 from .plugins.manager import PluginManager
 from .selfdev.monitor import Monitor
@@ -43,6 +44,7 @@ class Hub:
         self.tguser = TgUser(self)
         self.phone = PhoneController(self)
         self.movies = Movies(self)
+        self.music = Music(self)
         self.apk = Factory(self)
         self.updater = Updater(self)
         self.selfsync = SelfSync(self)
@@ -55,6 +57,16 @@ class Hub:
                 await self.tg.send_message(a, text, **({"reply_markup": {"inline_keyboard": buttons}} if buttons else {}))
             except Exception:  # noqa: BLE001 - a notification must never break the caller
                 pass
+
+    async def bot_username(self) -> str:
+        """The bot's @name (for t.me links). Asked from Telegram once."""
+        if not getattr(self, "_bot_username", ""):
+            try:
+                me = await self.tg.call("getMe")
+                self._bot_username = me.get("username", "") or ""
+            except Exception:  # noqa: BLE001 - offline: no link, the caller says so
+                return ""
+        return self._bot_username
 
     def model_pref(self, uid: int):
         """The model this user picked in /model, if it is still allowed for them (paid models: admins only by default)."""

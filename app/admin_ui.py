@@ -32,23 +32,31 @@ class AdminUI:
 
     # ------------------------------------------------------------------ entry
     async def home(self, chat: int) -> None:
+        from .version import APP_VERSION
         rows = [
-            [_b("📊 סקירה כללית", "ad:overview"), _b("🧠 מודלים ומפתחות", "ad:models")],
-            [_b("🎬 קטלוג הסרטים", "ad:movies"), _b("🎯 בחירת מודל לשיחה", "ad:pick")],
+            # what is checked most often
+            [_b("📊 סקירה כללית", "ad:overview"), _b("🧪 בדיקה אמיתית", "st:run")],
+            # content
+            [_b("🎬 קטלוג הסרטים", "ad:movies"), _b("🎵 מוזיקה", "ad:music")],
+            [_b("👥 קבוצות טלגרם", "ad:groups"), _b("⬇️ איכות הורדות", "ad:dlprefs")],
+            # building and updating
             [_b("📱 מפעל APK", "ad:apk"), _b("⬆️ עדכון גרסה", "ad:update")],
-            [_b("💾 הקוד ב-GitHub", "ad:coderepo")],
+            [_b("💾 הקוד ב-GitHub", "ad:coderepo"), _b("💾 גיבוי עכשיו", "ad:backup")],
+            # AI
+            [_b("🧠 מודלים ומפתחות", "ad:models"), _b("🎯 בחירת מודל לשיחה", "ad:pick")],
             [_b("🔀 מצב ניתוב", "ad:routing"), _b("📈 שימוש ועלויות", "ad:usage")],
-            [_b("💬 שיחות משתמשים", "ad:convs"), _b("👥 קבוצות טלגרם", "ad:groups")],
-            [_b("🧬 שדרוגים וגרסאות", "ad:selfdev"), _b("🩺 בדיקת באגים", "ad:check")],
-            [_b("💾 גיבוי עכשיו", "ad:backup"), _b("🧪 בדיקת חיבורי AI", "ad:testai")],
-            [_b("🔑 חיבור חשבון טלגרם", "ad:login"), _b("🔧 הגדרות", "ad:settings")],
-            [_b("👤 משתמשים", "ad:users"), _b("📜 לוג אחרון", "ad:logs")],
-            [_b("🧾 קובץ אבחון", "ad:diag"), _b("🔄 הפעלה מחדש", "ad:restart")],
-            [_b("🩺 בדיקת תקינות מלאה", "ad:doctor")] + ([_b("📱 שליטה בטלפון", "ad:phone")] if self.hub.s.phone_enabled else []),
+            [_b("🧪 בדיקת חיבורי AI", "ad:testai"), _b("💬 שיחות משתמשים", "ad:convs")],
+            # people and settings
+            [_b("👤 משתמשים", "ad:users"), _b("🔧 הגדרות", "ad:settings")],
+            [_b("🔑 חיבור חשבון טלגרם", "ad:login"), _b("🧬 שדרוגים וגרסאות", "ad:selfdev")],
+            # when something is wrong
+            [_b("🩺 בדיקת תקינות מלאה", "ad:doctor"), _b("🐞 בדיקת באגים", "ad:check")],
+            [_b("📜 לוג אחרון", "ad:logs"), _b("🧾 קובץ אבחון", "ad:diag")],
+            [_b("🔄 הפעלה מחדש", "ad:restart")] + ([_b("📱 שליטה בטלפון", "ad:phone")] if self.hub.s.phone_enabled else []),
         ]
         if self.hub.s.public_url:
             rows.append([{"text": "🖥 פתח את לוח הניהול המלא", "web_app": {"url": self.hub.s.public_url}}])
-        await self.say(chat, "⚙️ מסך ניהול. מה תרצה לעשות?", rows)
+        await self.say(chat, f"⚙️ מסך ניהול · גרסה {APP_VERSION}\nמה תרצה לעשות?", rows)
 
     async def on_callback(self, uid: int, chat: int, data: str) -> str:
         parts = data.split(":", 2)
@@ -256,6 +264,12 @@ class AdminUI:
 
     async def a_phone(self, uid, chat, arg):
         await self.bot.phone_ui.menu(chat)
+
+    async def a_dlprefs(self, uid, chat, arg):
+        await self.bot.dl_ui.prefs_screen(uid, chat)
+
+    async def a_music(self, uid, chat, arg):
+        await self.bot.music_ui.home(uid, chat)
 
     async def a_doctor(self, uid, chat, arg):
         from .doctor import run_doctor

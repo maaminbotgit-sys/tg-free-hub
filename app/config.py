@@ -49,6 +49,9 @@ class Settings:
     tmdb_api_key: str = ""                  # themoviedb.org key for posters/genres (or /settmdb in the bot)
     paid_models_for_all: bool = False       # False = only admins can pick paid models (Claude, GPT...) in /model
     apk_access: str = "admins"              # APK factory: admins | users (every allowed user, each with own GitHub)
+    music_youtube: str = "all"              # music: new songs from YouTube - all (allowed users) | admins | off
+    music_daily_quota: int = 20             # new songs from YouTube per user per day (0 = no limit). Admins: no limit
+    dl_max_quality: str = "720"             # highest video quality regular users may pick: 360|480|720|1080|best
 
     @property
     def webhook_path(self) -> str:
@@ -109,6 +112,11 @@ def load_settings() -> Settings:
         paid_models_for_all=e("PAID_MODELS_FOR_ALL", "false").lower() == "true",
         apk_access=e("APK_ACCESS", "admins").lower() if e("APK_ACCESS", "admins").lower() in ("admins", "users")
         else "admins",
+        music_youtube=e("MUSIC_YOUTUBE", "all").lower() if e("MUSIC_YOUTUBE", "all").lower() in ("all", "admins", "off")
+        else "all",
+        music_daily_quota=int(e("MUSIC_DAILY_QUOTA", "20") or 0),
+        dl_max_quality=e("DL_MAX_QUALITY", "720").lower() if e("DL_MAX_QUALITY", "720").lower() in
+        ("360", "480", "720", "1080", "best") else "720",
         tg_user_session=e("TG_USER_SESSION", "").strip(),
         phone_enabled=e("PHONE_ENABLED", "false").lower() == "true",
         phone_serial=e("PHONE_SERIAL", "").strip(),

@@ -33,6 +33,9 @@ MAX_TOTAL = 80 * 2**20
 CHECK_MODULES = ("app.version", "app.boot", "app.hub", "app.bot", "app.standalone", "app.main")
 SERVER_HINT = ("את הגרסה שמוסיפה עדכון מתוך הבוט צריך להתקין פעם אחת מהשרת "
                "(deploy/docker-update.sh). מהגרסה הבאה אפשר יהיה לעדכן מכאן.")
+LAUNCHER_HINT = ("המפעיל שבשרת (מהגרסה שהותקנה מהשרת) ישן מדי: הוא היה מריץ את הקוד הישן במקום הגרסה החדשה, והבוט "
+                 "היה חוזר אחורה. צריך להתקין את הגרסה הזו פעם אחת מהשרת (deploy/docker-update.sh). מאז העדכונים "
+                 "מהבוט יעבדו.")
 HINTS = [
     (r"No module named '([\w.]+)'", "חסרה חבילת Python בשם {0}. אם היא חדשה בגרסה הזו, צריך להוסיף אותה ל-requirements.txt."),
     (r'File "([^"]+)", line (\d+)[^\n]*\n(?:.*\n){0,3}?\s*SyntaxError', "יש שגיאת תחביר בקוד: {0}, שורה {1}."),
@@ -121,6 +124,15 @@ class Updater:
     def supported(self) -> bool:
         return os.environ.get("HUB_BOOT") == "1"
 
+    def launcher_ok(self) -> bool:
+        """The launcher is the code in the image (it runs as the container's first process and is not replaced by an
+        update from the chat). Launchers from before 2.4.4 start the image's code instead of an installed version,
+        so an update from the chat would always go back. Then one install from the server is needed first."""
+        try:
+            return "--app-dir" in (boot.ROOT / "app" / "boot.py").read_text("utf-8")
+        except OSError:
+            return False
+
     def running(self) -> str:
         return os.environ.get("HUB_CODE_VERSION") or APP_VERSION
 
@@ -201,6 +213,8 @@ class Updater:
         """-> {"ok": True} (the bot restarts in a moment) or {"tests_failed": True, "output": ...}. Raises UpdateError."""
         if not self.supported():
             raise UpdateError(SERVER_HINT)
+        if not self.launcher_ok():
+            raise UpdateError(LAUNCHER_HINT)
         if self.busy:
             raise UpdateError("כבר מתקין עדכון. חכה שיסתיים.")
         say = progress or (lambda _t: asyncio.sleep(0))

@@ -86,8 +86,10 @@ def child_command(v: str, mode: str, port: str) -> tuple[list[str], str, dict]:
     elif mode.startswith("module:"):                       # tests
         run = f"runpy.run_module({mode[7:]!r}, run_name='__main__', alter_sys=True)"
     else:
-        run = (f"sys.argv = ['uvicorn', 'app.main:app', '--host', '0.0.0.0', '--port', {port!r}]; "
-               "runpy.run_module('uvicorn', run_name='__main__', alter_sys=True)")
+        # --app-dir: uvicorn puts this folder first on the import path (its default is the working folder, /srv,
+        # which would load the code baked into the image instead of the installed version)
+        run = (f"sys.argv = ['uvicorn', 'app.main:app', '--host', '0.0.0.0', '--port', {port!r}, "
+               f"'--app-dir', {str(code)!r}]; runpy.run_module('uvicorn', run_name='__main__', alter_sys=True)")
     script = f"import sys, runpy; sys.path[:0] = {paths!r}; {run}"
     env = dict(os.environ, HUB_BOOT="1", HUB_CODE_VERSION=v or read_version(ROOT), PYTHONUNBUFFERED="1")
     # the working folder stays /srv: data/hub.db and the other relative paths keep pointing at the same files
@@ -107,6 +109,7 @@ class Launcher:
         self.proc: subprocess.Popen | None = None
         self.max_restarts = max_restarts                  # tests: stop after N child runs
         self.runs = 0
+        self.seen = ""                                    # the version that answered /health last
 
     def log(self, msg: str) -> None:
         self.out.write(f"[boot] {msg}\n")
@@ -118,7 +121,8 @@ class Launcher:
             return time.time() - started > 45            # bot-only mode: 45 seconds alive = it works
         try:
             with urllib.request.urlopen(f"http://127.0.0.1:{self.port}/health", timeout=2) as r:
-                return json.loads(r.read().decode() or "{}").get("version") == v
+                self.seen = str(json.loads(r.read().decode() or "{}").get("version") or "")
+                return self.seen == v
         except Exception:  # noqa: BLE001 - not up yet
             return False
 
@@ -178,6 +182,7 @@ class Launcher:
             argv, cwd, env = child_command(v, self.mode, self.port)
             self.log(f"starting {v or baked} ({'trial' if trial else 'installed update' if v else 'image'})")
             started = time.time()
+            self.seen = ""
             tail: deque = deque(maxlen=150)
             self.proc = subprocess.Popen(argv, cwd=cwd, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                                          text=True, bufsize=1, errors="replace")
@@ -198,7 +203,10 @@ class Launcher:
                         confirmed = True
                         self._confirm(v)
                     elif time.time() - started > self.trial_s:
-                        reason = f"הגרסה לא ענתה לבדיקת התקינות תוך {int(self.trial_s)} שניות"
+                        reason = (f"עלתה הגרסה {self.seen} במקום {v}. המפעיל שבשרת ישן מדי כדי להריץ גרסה שהותקנה "
+                                  "מהבוט: צריך להתקין פעם אחת מהשרת (deploy/docker-update.sh)"
+                                  if self.seen and self.seen != v else
+                                  f"הגרסה לא ענתה לבדיקת התקינות תוך {int(self.trial_s)} שניות")
                         self.proc.kill()
                         break
                 self.sleep(1)

@@ -270,6 +270,99 @@ CREATE TABLE IF NOT EXISTS apk_builds(
   finished REAL NOT NULL DEFAULT 0
 );
 CREATE INDEX IF NOT EXISTS idx_apk_builds_status ON apk_builds(status);
+-- music: one row per song. The audio itself lives on Telegram (the bot's storage channel), never on the server.
+-- Several rows can point to the same Telegram file (the same song found twice): it is uploaded only once.
+CREATE TABLE IF NOT EXISTS music_tracks(
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  deezer_id INTEGER,
+  yt_id TEXT NOT NULL DEFAULT '',
+  title TEXT NOT NULL,
+  artist TEXT NOT NULL DEFAULT '',
+  album TEXT NOT NULL DEFAULT '',
+  duration INTEGER NOT NULL DEFAULT 0,
+  cover TEXT NOT NULL DEFAULT '',
+  key TEXT NOT NULL DEFAULT '',             -- normalized "artist|title", finds the same song from another source
+  status TEXT NOT NULL DEFAULT 'new',       -- new | fetching | ready | failed
+  error TEXT NOT NULL DEFAULT '',
+  file_id TEXT NOT NULL DEFAULT '',
+  file_unique_id TEXT NOT NULL DEFAULT '',
+  chat_id INTEGER NOT NULL DEFAULT 0,
+  message_id INTEGER NOT NULL DEFAULT 0,
+  size INTEGER NOT NULL DEFAULT 0,
+  mime TEXT NOT NULL DEFAULT '',
+  ext TEXT NOT NULL DEFAULT '',
+  plays INTEGER NOT NULL DEFAULT 0,
+  added REAL NOT NULL,
+  ready_at REAL NOT NULL DEFAULT 0
+);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_music_deezer ON music_tracks(deezer_id);
+CREATE INDEX IF NOT EXISTS idx_music_key ON music_tracks(key);
+CREATE INDEX IF NOT EXISTS idx_music_yt ON music_tracks(yt_id);
+CREATE INDEX IF NOT EXISTS idx_music_status ON music_tracks(status);
+CREATE TABLE IF NOT EXISTS music_likes(
+  user_id INTEGER NOT NULL,
+  track_id INTEGER NOT NULL REFERENCES music_tracks(id) ON DELETE CASCADE,
+  added REAL NOT NULL,
+  PRIMARY KEY(user_id, track_id)
+);
+CREATE TABLE IF NOT EXISTS music_recent(
+  user_id INTEGER NOT NULL,
+  track_id INTEGER NOT NULL REFERENCES music_tracks(id) ON DELETE CASCADE,
+  at REAL NOT NULL,
+  PRIMARY KEY(user_id, track_id)
+);
+CREATE TABLE IF NOT EXISTS music_downloads(
+  user_id INTEGER NOT NULL,
+  track_id INTEGER NOT NULL REFERENCES music_tracks(id) ON DELETE CASCADE,
+  fmt TEXT NOT NULL,
+  at REAL NOT NULL,
+  PRIMARY KEY(user_id, track_id, fmt)
+);
+CREATE TABLE IF NOT EXISTS music_usage(
+  user_id INTEGER NOT NULL,
+  day TEXT NOT NULL,
+  fetches INTEGER NOT NULL DEFAULT 0,
+  PRIMARY KEY(user_id, day)
+);
+CREATE TABLE IF NOT EXISTS music_playlists(
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  user_id INTEGER NOT NULL,
+  name TEXT NOT NULL,
+  source TEXT NOT NULL DEFAULT '',          -- deezer | spotify | '' (made here)
+  source_id TEXT NOT NULL DEFAULT '',
+  cover TEXT NOT NULL DEFAULT '',
+  created REAL NOT NULL
+);
+CREATE TABLE IF NOT EXISTS music_playlist_items(
+  playlist_id INTEGER NOT NULL REFERENCES music_playlists(id) ON DELETE CASCADE,
+  pos INTEGER NOT NULL,
+  track_id INTEGER NOT NULL REFERENCES music_tracks(id) ON DELETE CASCADE,
+  PRIMARY KEY(playlist_id, pos)
+);
+CREATE TABLE IF NOT EXISTS music_lyrics(
+  track_id INTEGER PRIMARY KEY REFERENCES music_tracks(id) ON DELETE CASCADE,
+  status TEXT NOT NULL,                     -- synced | plain | instrumental | none
+  synced TEXT NOT NULL DEFAULT '[]',        -- [{"t": seconds, "text": line}]
+  plain TEXT NOT NULL DEFAULT '',
+  fetched REAL NOT NULL
+);
+-- downloads from links: the same link in the same quality is sent again from Telegram, not downloaded again
+CREATE TABLE IF NOT EXISTS dl_cache(
+  key TEXT PRIMARY KEY,                     -- yt:<id>:v720 | url:<sha1>:a-mp3-192 ...
+  kind TEXT NOT NULL,                       -- video | audio | document
+  file_id TEXT NOT NULL,
+  file_unique_id TEXT NOT NULL DEFAULT '',
+  name TEXT NOT NULL DEFAULT '',
+  size INTEGER NOT NULL DEFAULT 0,
+  added REAL NOT NULL
+);
+-- signing in to the movies / music pages outside Telegram (the Android app): approved with one tap in the bot
+CREATE TABLE IF NOT EXISTS app_logins(
+  code TEXT PRIMARY KEY,
+  user_id INTEGER NOT NULL DEFAULT 0,
+  status TEXT NOT NULL DEFAULT 'pending',   -- pending | ok | denied | used
+  created REAL NOT NULL
+);
 """
 
 

@@ -15,6 +15,7 @@ from .hub import Hub
 from .jobs import Jobs
 from .polling import poll_loop, setup_commands
 from .telegram import TG
+from . import tmpclean
 from .upkeep import apk_loop, catalog_loop, startup_models
 
 log = logging.getLogger("standalone")
@@ -47,7 +48,7 @@ async def main() -> None:
         if s.ai_keys_seed and not db.meta_get("seeded"):
             router.seed(s.ai_keys_seed)
             db.meta_set("seeded", "1")
-        await setup_commands(tg)
+        await setup_commands(tg, s.admin_ids, s.apk_access == "users")
         me = await tg.call("getMe")
         log.info("bot @%s is running (polling). Ctrl+C to stop.", me.get("username"))
         admin = sorted(s.admin_ids)[0]
@@ -57,6 +58,7 @@ async def main() -> None:
         asyncio.create_task(startup_models(hub))            # retired models replaced, newer ones adopted
         asyncio.create_task(catalog_loop(hub))              # movie catalog stays current
         asyncio.create_task(apk_loop(hub))                  # APK builds on GitHub: delivered when ready
+        asyncio.create_task(tmpclean.loop(hub))             # leftover work files (after a crash) are deleted
         asyncio.create_task(hub.updater.report_on_start())  # an update from the chat: worked / why it did not
         asyncio.create_task(hub.selfsync.loop())            # after an update: the bot's code is saved on GitHub
         await asyncio.gather(poll_loop(bot, tg), backup_loop(hub, bot))
