@@ -575,11 +575,8 @@ function renderNew() {
     BOT.filter(([k]) => k in built).forEach(([k, ic, label]) => parts.push(h("button", { class: "shortcut", onclick: (e) => buildBotApp(e, k, label) },
       icon(ic), built[k] ? `אפליקציית ${label}: גרסה חדשה (מותקנת על הקודמת)` : `אפליקציית ${label}, בלחיצה אחת`)));
   }
-  if (S.state && S.state.self_url) {
-    parts.push(h("button", { class: "shortcut", onclick: () => {
-      tap(); f.mode = "url"; f.url = S.state.self_url; if (!f.name) f.name = "האפליקציה שלי"; draw(); suggestSlug(f, draw);
-    } }, icon("phone"), "האפליקציה של הבוט הזה, כ-APK"));
-  }
+  // (the old fourth shortcut, "the bot's app as an APK", only filled in the form further down the page, so it looked
+  // like it did nothing; the three apps above replace it)
   parts.push(h("div", { class: "label", style: "margin-bottom:var(--s2)" }, "ממה בונים?"));
   const opts = h("div", { class: "options", role: "radiogroup", "aria-label": "מקור" });
   const drawOpts = () => opts.replaceChildren(...MODES.map((m) => h("button", { class: "opt", role: "radio", "aria-checked": String(f.mode === m.id),
