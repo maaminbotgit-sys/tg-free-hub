@@ -11,10 +11,9 @@ import asyncio
 import builtins
 import json
 import os
-import re
 import sys
 import tempfile
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from pathlib import Path
 
 from ..plugins.manager import RESERVED_COMMANDS

@@ -1,0 +1,205 @@
+# admin|🖥 פאנל ניהול
+live_dashboard|לוח בקרה חי|משתמשים פעילים, משימות, עומס, זיכרון, גודל מסד, שגיאות וגרפים של 7 ו-30 יום.|/api/admin/dashboard קיים; להוסיף psutil אופציונלי וגרפים ב-web/index.html.
+users_panel|פאנל משתמשים|חיפוש וכרטיס לכל משתמש: הצטרפות, פעילות, הורדות, שירים ועלות AI.|טבלת user_stats ו-/api/admin/users.
+user_block|חסימת משתמש|חסימה והסרת חסימה בלחיצה.|טבלת blocked ובדיקה ב-Hub.is_allowed.
+per_feature_permission|הרשאה לכל תכונה|הרשאה אישית למשתמש לתכונה מסוימת.|טבלת user_perms ובדיקה ב-features.allowed(uid, id).
+personal_quota|מכסה אישית|מכסת הורדות ושירים שונה למשתמש.|טבלת user_quota ושימוש ב-jobs וב-music.
+roles|תפקידים|מנהל משנה, עורך תוכן ומשתמש רגיל.|עמודה role בטבלת users ו-is_admin מורחב.
+catalog_editor|עורך קטלוג|עריכת שם, שנה, ז'אנרים ופוסטר, איחוד והסתרה.|מסך חדש בפאנל עם /api/admin/movies/{id} PATCH.
+review_lists|רשימות לבדיקה|בלי פוסטר, ז'אנר נוחש, שמות חשודים.|שאילתות SELECT לפי שדות ריקים.
+music_library_panel|ספריית מוזיקה בפאנל|שירים שנכשלו, מחיקה, השמעות לכל שיר.|מסך חדש מעל טבלאות music_tracks.
+stores_panel|פאנל מחסנים|כמה קבצים, גודל ובדיקת קבצים שנמחקו.|app/stores_ui.py: להוסיף ספירה וגודל.
+ai_costs_panel|עלויות AI|מצב כל מפתח, תקציב חודשי ותקרה, מודל לכל סוג משתמש.|app/insights.py: ריכוז usage לפי משתמש.
+monthly_ai_budget|תקציב AI חודשי|עצירה אוטומטית של מודלים בתשלום בחריגה.|בדיקה ב-AIRouter לפני בחירת ספק.
+broadcast|הודעה לכולם|שליחה לכולם או לחלק, עם תזמון ותבניות.|לולאת שליחה עם השהיה 0.05 שנ' וספירת חסימות.
+broadcast_templates|תבניות הודעה|שמירת תבניות להודעות חוזרות.|טבלת templates.
+reports_panel|דוחות|סרטים ושירים מבוקשים, שעות שיא, חיפושים בלי תוצאות.|טבלת searches וסיכומים.
+zero_result_searches|חיפושים בלי תוצאות|רשימת מה שחיפשו ולא נמצא.|תיעוד ב-/api/search כשאין תוצאות.
+audit_log|יומן שינויים|מי שינה מה ומתי בפאנל.|טבלת audit וקריאה מכל נקודת API של admin.
+device_sessions|מכשירים מחוברים|רשימת מכשירים עם ניתוק מרחוק.|טבלת sessions וביטול טוקן ב-app/security.py.
+login_attempts|ניסיונות כניסה|רישום ניסיונות כניסה כושלים.|applogin.py: רישום וספירה.
+version_rollback_ui|חזרה לגרסה מהפאנל|בחירת גרסה קודמת וחזרה בלחיצה.|app/selfdev/versions.py כבר קיים; כפתור בפאנל.
+daily_auto_backup|גיבוי יומי אוטומטי|גיבוי לטלגרם פעם ביום, עם שמירת 7 אחרונים.|_backup_loop: לוח זמנים קבוע.
+restore_from_panel|שחזור מגיבוי|העלאת גיבוי ושחזור מהפאנל.|app/bot.py /restore קיים; ממשק ווב.
+live_log|לוג חי|לוג בזמן אמת עם סינון לפי רמה.|WebSocket או polling ל-/api/admin/log.
+health_check_page|עמוד בדיקת תקינות|טבלת בדיקות: מפתחות, TMDB, חשבון טלגרם, דיסק.|app/doctor.py מורחב ל-JSON.
+restart_button|הפעלה מחדש|כפתור restart בפאנל.|כבר יש ad:restart בבוט; להוסיף API.
+branding|מיתוג|שם, צבעים והודעת פתיחה.|טבלת branding ושימוש ב-web וב-bot.
+edit_all_texts|עריכת כל הטקסטים|עריכת כל הודעות הבוט מהפאנל.|מילון texts עם ברירות מחדל ב-app/texts.py.
+admin_notify_prefs|התראות מנהל לבחירה|בחירה מה מגיע בטלגרם: שגיאה, משתמש חדש, סריקה, דיסק.|העדפות ב-notify_admins עם קטגוריה.
+admin_search_everything|חיפוש גלובלי בפאנל|שורת חיפוש שמוצאת משתמש, סרט, שיר או הגדרה.|איחוד שאילתות לכל הטבלאות.
+settings_import_export|ייצוא וייבוא הגדרות|גיבוי הגדרות כ-JSON.|API שקורא וכותב את כל מפתחות meta.
+feature_presets|פריסטים של תכונות|ערכות מוכנות: מינימלי, מלא, ילדים.|features.apply_preset בקובץ JSON.
+maintenance_mode|מצב תחזוקה|הבוט מודיע למשתמשים "בתחזוקה" ורק מנהלים נכנסים.|bot.py: בדיקה בתחילת on_message ו-on_callback.
+custom_welcome|הודעת פתיחה מותאמת|טקסט שנשלח אחרי /start.|features.cfg("custom_welcome","text").
+announcement_banner|באנר הודעה באפליקציה|הודעה קבועה בראש המיני אפליקציה.|/api/features מחזיר banner ו-web מציג.
+usage_heatmap|מפת חום שימוש|שעות וימים עמוסים.|טבלת events ו-SVG בפאנל.
+top_users_board|לוח משתמשים מובילים|מי הכי פעיל השבוע.|סיכום לפי user_stats.
+db_browser|דפדפן מסד|צפייה קריאה בלבד בטבלאות.|API שמריץ SELECT מורשה לרשימת טבלאות.
+# ai|🧠 AI וחכמה
+catalog_aware_ai|AI שמכיר את הקטלוג|"תמליץ סרט אימה" מחזיר כפתורים לסרטים שבאמת יש.|app/hub.py: פרומפט עם [[movies: ...]] ושליפה מהקטלוג.
+personal_recs|המלצות אישיות|לפי מה שהמשתמש קיבל וצפה.|ז'אנרים מובילים לפי sent_log.
+smart_search_tmdb|חיפוש חכם|תיקון שגיאות כתיב וחיפוש לפי שחקן דרך TMDB.|tmdb.py: /search/multi ו-/search/person.
+voice_command|פקודות קוליות|"תמצא לי שובר שורות עונה 3".|תמלול ואז המרה לחיפוש.
+weekly_digest|סיכום שבועי|הודעה שבועית עם מה שנוסף, למי שהסכים.|לולאה שבועית וטבלת optin.
+ai_summarize_title|תקציר AI לכותר|תקציר קצר בעברית אם אין ב-TMDB.|AIRouter עם מטמון בטבלה.
+ai_name_fixer|תיקון שמות עם AI|שמות חשודים נשלחים ל-AI שמציע שם נקי.|הרצה אצווה מוגבלת וזיהוי ביטחון.
+ai_genre_fixer|השלמת ז'אנר עם AI|כשאין התאמה ב-TMDB ה-AI מציע ז'אנר, והמנהל מאשר.|כפתור אישור קיים ברעיון genre_confirm.
+ai_daily_tip|טיפ יומי|טיפ קצר על שימוש בבוט.|רשימת טיפים וסבב יומי.
+ai_translate_msg|תרגום הודעה|תרגום טקסט שהמשתמש שולח.|הוראה ב-SYSTEM_PROMPT.
+ai_persona|אישיות לעוזר|בחירת סגנון: רשמי, חברי, קצר.|העדפה לכל משתמש ושינוי פרומפט.
+ai_context_length|אורך הקשר|בחירת כמה הודעות ה-AI זוכר.|context_messages כהגדרה אישית.
+ai_clear_memory|איפוס זיכרון AI|כפתור מחיקת השיחה.|/reset קיים; כפתור במסכים.
+ai_image_understand|הבנת תמונה|שליחת תמונה של פוסטר והבוט מזהה סרט.|מודל vision בנתב.
+ai_rate_limit_user|מגבלת AI לכל משתמש|מספר שאלות ליום.|ספירה בטבלת usage.
+ai_model_per_role|מודל לפי תפקיד|מודל זול למשתמשים וחזק למנהל.|בחירה ב-AIRouter לפי role.
+ai_fallback_notice|הודעת מעבר מודל|הודעה למנהל כשמודל נכשל ועברו לאחר.|notify_admins קיים; הוספת סינון.
+ai_prompt_library|ספריית פרומפטים|פרומפטים שמורים למשתמש.|טבלת prompts.
+ai_safe_mode|מצב בטוח|סינון תוצאות מתאימות לגיל.|רשימת מילים והוראת מערכת.
+ai_cost_estimate|הערכת עלות|הצגת עלות משוערת לפני שאלה במודל יקר.|app/ai/models.py: מחירים קיימים.
+ai_streaming_reply|תשובה בזרימה|עריכת ההודעה תוך כדי יצירה.|editMessageText כל כמה מילים.
+ai_chat_export|ייצוא שיחה|שליחת השיחה כקובץ טקסט.|API וכפתור.
+ai_group_mode|עוזר בקבוצה|תגובה כשמזכירים את הבוט בקבוצה.|טיפול בהודעות group עם mention.
+ai_search_fallback|חיפוש נפילה ל-AI|כשחיפוש ריק ה-AI מציע שמות דומים.|שימוש בתוצאה ריקה כטריגר.
+# ui|📱 נוחות וממשק
+hide_keyboard|הסתרת מקלדת|אייקון שמסתיר את המקלדת הקבועה ומחזיר אותה.|bot.py: remove_keyboard וכפתור inline להחזרה.
+scroll_hide_tabbar|סרגל שמתחבא בגלילה|הסרגל התחתון נעלם בגלילה למטה.|web/movies.html ו-music.html: מאזין scroll.
+dark_light_theme|ערכת נושא|כהה, בהיר או לפי המכשיר.|CSS variables ו-prefers-color-scheme.
+font_size_setting|גודל טקסט|הגדלה והקטנה של הגופן.|משתנה CSS --fs ושמירה בהעדפות.
+rtl_polish|ליטוש RTL|תיקוני כיווניות במספרים ובשמות מעורבים.|בדיקה ידנית במסכים; שימוש ב-bdi ו-unicode-bidi.
+skeleton_loading|שלדי טעינה|מסגרות אפורות במקום מסך ריק.|CSS בכרטיסים.
+lazy_images|טעינה עצלה|פוסטרים נטענים רק כשמופיעים.|loading="lazy" ו-IntersectionObserver.
+pull_to_refresh_all|ריענון במשיכה בכל מסך|כבר קיים בחלק; להרחיב לכולם.|web/pull.js.
+haptics|רטט עדין|רטט קצר בלחיצות חשובות.|navigator.vibrate והגדרה.
+empty_states|מסכים ריקים יפים|הודעות ידידותיות כשאין תוצאות.|טקסטים וסימן.
+offline_banner|הודעת אין חיבור|באנר כשאין אינטרנט.|online/offline events.
+toast_undo|ביטול מהיר|הודעת Toast עם "בטל" אחרי מחיקה או הסתרה.|פונקציית toast עם callback.
+grid_density|צפיפות רשת|בחירה בין כרטיסים גדולים לקטנים.|שמירת העדפה ושינוי grid-template.
+language_switch|החלפת שפה|עברית ואנגלית בממשק.|קובץ i18n JSON.
+accessibility_labels|נגישות|תוויות aria וניגודיות.|מעבר על כפתורים ב-web.
+keyboard_shortcuts|קיצורי מקלדת|למי שפותח מהמחשב.|מאזין keydown.
+recent_searches_chips|חיפושים אחרונים|צ'יפים מתחת לשורת החיפוש.|localStorage.
+fab_quick_actions|כפתור פעולה מהיר|כפתור צף לפעולות נפוצות.|רכיב קטן ב-index.html.
+card_long_press|לחיצה ארוכה|תפריט מהיר על כרטיס.|pointer events.
+onboarding_tour|סיור היכרות|3 מסכים למשתמש חדש.|דגל seen_tour בהעדפות.
+shortcuts_home_screen|קיצורי מסך בית|קיצורים באנדרואיד לסרטים ולמוזיקה.|Capacitor shortcuts plugin.
+splash_branding|מסך פתיחה|מסך טעינה עם הלוגו.|capacitor.config.json.
+share_target|שיתוף אל האפליקציה|קבלת קישור משיתוף מהמכשיר והורדה.|Web Share Target ב-manifest.
+bot_menu_buttons|תפריט פקודות מעודכן|setMyCommands לפי תפקיד.|polling.setup_commands קיים.
+card_progress_eta|זמן משוער במשימות|הצגת ETA בפסי התקדמות.|jobs.py: חישוב קצב.
+credits_footer|קרדיטים בבוט ובאפליקציה|שורת קרדיטים ב-/about, במסך העזרה ובאפליקציית הניהול.|app/credits.py, הפקודה /about ב-bot.py ונקודת /api/credits.
+# perf|⚡ ביצועים ואמינות
+home_cache|מטמון מסך הבית|מסך הבית נשמר דקה ולא מחושב בכל פתיחה.|catalog.home(): מטמון בזיכרון עם TTL.
+auto_source_fallback|מקור גיבוי אוטומטי|קובץ שנמחק מקבוצה נשלח מקבוצה אחרת או מהמחסן.|files.send_file: לולאת מקורות.
+dead_file_check|בדיקת קבצים מתים|בדיקה תקופתית שמסמנת קבצים שלא קיימים.|upkeep.py: לולאה איטית עם getMessages.
+db_weekly_vacuum|תחזוקת מסד שבועית|VACUUM ו-integrity_check פעם בשבוע.|db.py: execute("VACUUM") מחוץ לטרנזקציה.
+daily_dl_limit|מגבלת הורדות יומית|מספר הורדות מקסימלי לכל משתמש ביום.|jobs.start_download: ספירה לפי meta מפתח dlcount.
+api_response_cache|מטמון תשובות API|קטלוג וז'אנרים נשמרים כמה שניות.|דקורטור TTL ב-main.py.
+gzip_responses|דחיסת תשובות|GZipMiddleware לתשובות גדולות.|main.py: app.add_middleware(GZipMiddleware).
+thumb_cache_disk|מטמון תמונות בדיסק|פוסטרים נשמרים בדיסק במקום להישלף.|movies.thumb עם קובץ מקומי.
+sqlite_wal|מצב WAL|WAL ו-synchronous NORMAL לביצועים.|db.py: PRAGMA journal_mode=WAL.
+index_review|בדיקת אינדקסים|אינדקסים על עמודות מסוננות.|db.py: CREATE INDEX IF NOT EXISTS.
+slow_query_log|יומן שאילתות איטיות|רישום שאילתה שלוקחת מעל חצי שנייה.|עטיפת DB.q עם מדידה.
+job_retry|ניסיון חוזר אוטומטי|משימה שנכשלה בשגיאת רשת נוסה שוב.|jobs._start: לולאה עם backoff.
+graceful_shutdown|כיבוי מסודר|שמירת מצב לפני הפעלה מחדש.|lifespan ב-main.py.
+memory_guard|שומר זיכרון|הפסקת משימות כבדות כשהזיכרון נמוך.|בדיקה לפני jobs._start.
+disk_guard|שומר דיסק|הודעה למנהל כשהדיסק מתמלא.|shutil.disk_usage בלולאה.
+telegram_flood_guard|שומר FloodWait|תור שליחה שמכבד FloodWait.|telegram.py: חיכוי לפי retry_after.
+webhook_dedupe|סינון עדכונים כפולים|התעלמות מ-update_id שכבר טופל.|קבוצה בזיכרון של 500 אחרונים.
+tmp_cleanup_often|ניקוי זמני|מחיקת קבצים זמניים ישנים כל שעה.|tmpclean.py קיים; להקטין מרווח.
+startup_selfcheck|בדיקה בעלייה|בדיקת תקינות בכל הפעלה והודעה למנהל.|syscheck.py בעלייה.
+request_timeouts|זמני קצבה אחידים|timeout לכל קריאה חיצונית.|httpx.Timeout אחיד.
+search_typo_tolerance|חיפוש סלחני לשגיאות|חיפוש שלא מצא מנסה שוב עם קידומות קצרות.|files.search: שאילתה שנייה עם 3 אותיות לכל מילה.
+# security|🔒 אבטחה ופרטיות
+rate_limit_api|הגבלת קצב ל-API|הגבלת בקשות לדקה לכל משתמש.|hub.rate_limit קיים; להפעיל ב-main.py לנתיבים כבדים.
+secret_scan_logs|סינון סודות מהלוג|מחיקת טוקנים מהודעות לוג.|מסנן logging.Filter.
+admin_2step|אישור כפול לפעולות מסוכנות|מחיקה או איפוס דורשים אישור שני.|ad: callbacks עם מסך אישור.
+session_expiry|תפוגת התחברות|טוקן אפליקציה פג אחרי X ימים.|security.make_token עם exp.
+ip_throttle_login|האטת ניסיונות כניסה|חסימה זמנית אחרי כמה כשלונות.|applogin.py: מונה לפי זהות.
+cors_tighten|הידוק CORS|הגבלת origins לכתובת הציבורית.|config.cors_origins.
+upload_zip_scan|בדיקת zip בעדכון|בדיקת נתיבים מסוכנים בארכיון עדכון.|updater.py: בדיקת zip-slip.
+env_secrets_audit|ביקורת סודות|רשימת משתנים חסרים או חלשים.|doctor.py: בדיקת SECRET_KEY ברירת מחדל.
+privacy_forget_me|מחיקת נתונים אישית|משתמש מוחק את כל הנתונים שלו.|/forgetme קיים; להרחיב לטבלאות חדשות.
+data_export_user|ייצוא נתוני משתמש|משתמש מקבל את הנתונים שלו כקובץ.|API שמרכז טבלאות לפי user_id.
+admin_action_confirm|אישור פעולות מנהל|הודעה לכל המנהלים על פעולה רגישה.|notify_admins בנקודות רגישות.
+safe_downloads|הורדות בטוחות|חסימת כתובות פנימיות וסוגי קבצים מסוכנים.|net.check_url קיים; להרחיב לרשימת סיומות.
+block_executables|חסימת קבצי הרצה|סירוב לשלוח קבצי exe ו-apk זרים.|בדיקת סיומת ב-files.index_message.
+token_rotation|החלפת טוקנים|כפתור שמחליף SECRET_KEY ומנתק את כולם.|טוקנים חדשים והודעה למנהל.
+hide_user_ids|הסתרת מזהים|הצגת מזהים מקוצרים בפאנל.|פורמט בעת הצגה.
+audit_download_urls|יומן קישורי הורדה|רישום כל קישור שהורד ועל ידי מי.|טבלת dl_log.
+age_gate|שער גיל|אישור גיל לתוכן מסומן.|סימון age ושאלה חד פעמית.
+content_report|דיווח תוכן|משתמש מדווח על תוכן בעייתי.|טבלת reports.
+two_admin_approval|אישור של שני מנהלים|פעולות הרסניות דורשות שני מנהלים.|טבלת pending_actions.
+# growth|🌱 הפצה וקהילה
+invite_links|קישורי הזמנה|רואים מי הביא את מי, ומכסה גדולה למי שמביא.|start=ref_ID וטבלת referrals.
+download_page|דף הורדה לאפליקציות|שלוש האפליקציות בדף אחד עם QR.|web/apk.html מורחב.
+native_android_app|אפליקציית אנדרואיד מלאה|אפליקציה נטיבית במקום עטיפת אתר.|פרויקט נפרד ב-Kotlin; ראה APK_HE.md.
+public_status_page|עמוד סטטוס ציבורי|דף שמראה אם הבוט פעיל.|/health קיים; עמוד HTML יפה.
+changelog_in_app|מה חדש באפליקציה|חלון "מה חדש" אחרי עדכון.|קריאת CHANGELOG_HE והצגת האחרון.
+feedback_form|טופס משוב|משתמשים שולחים הצעות ישירות לפאנל.|טבלת feedback ו-/feedback.
+rating_prompt|בקשת דירוג|הודעה עדינה אחרי שימוש מרובה.|מונה שימוש והודעה חד-פעמית.
+leaderboard_inviters|לוח מזמינים|דירוג מי הביא הכי הרבה חברים.|טבלת referrals.
+welcome_back_msg|ברוך שובך|הודעה למשתמש שחזר אחרי חודש.|בדיקת last_seen.
+community_requests_vote|הצבעה על בקשות|משתמשים מצביעים על סרטים שחסרים.|טבלת request_votes.
+share_bot_button|כפתור שתף את הבוט|קישור הזמנה אישי בלחיצה.|start=ref ועמוד.
+telegram_channel_news|ערוץ עדכונים|פרסום אוטומטי של מה שנוסף לערוץ.|שליחה ל-channel_id מוגדר.
+trial_period|תקופת ניסיון|משתמש חדש מקבל מכסה מוגדלת לשבוע.|first_seen וחישוב מכסה.
+referral_rewards|פרסים להזמנות|מכסה נוספת על כל חבר שהצטרף.|שימוש בטבלת referrals וב-personal_quota.
+# social|💬 חברתי
+watch_together|צפייה משותפת|הזמנת חבר לצפות באותו סרט.|שליחת קישור start וסנכרון בסיסי.
+friends_recs|המלצות מחברים|שליחת המלצה מהירה לחבר מתוך הכרטיס.|inline_share עם טקסט אישי.
+public_lists|רשימות ציבוריות|רשימות מומלצות שאפשר לשתף.|טבלת lists וקישור.
+profile_card|כרטיס פרופיל|סטטיסטיקות אישיות: צפיות, שירים, ימים.|שאילתות סיכום.
+badges|הישגים|תגים על אבני דרך.|טבלת badges וחוקים.
+daily_streak|רצף ימים|ספירת ימים רצופים בשימוש.|עמודת streak.
+polls|סקרים|המנהל יוצר סקר ומשתמשים מצביעים.|sendPoll של טלגרם.
+group_bot_commands|פקודות בקבוצה|חיפוש סרט בקבוצה עם /movie.|טיפול בהודעות chat type group.
+quote_of_day|ציטוט יומי|ציטוט מסרט ושליחה למי שמסכים.|מאגר ציטוטים קטן.
+anonymous_feedback|משוב אנונימי|משוב בלי חשיפת זהות.|שמירה בלי user_id.
+# notify|🔔 התראות
+notify_new_user|התראה על משתמש חדש|הודעה למנהל כשמשתמש מצטרף.|Hub.is_allowed מזהה first_seen.
+notify_scan_done|סריקה שהסתיימה|הודעה בסיום סריקה עם מספרים.|jobs: notify_admins בסיום.
+notify_error_burst|התראה על גל שגיאות|הודעה כש-5 שגיאות קורות בדקה.|monitor.report עם חלון זמן.
+notify_disk_low|דיסק מתמלא|הודעה מתחת ל-10% פנוי.|shutil.disk_usage.
+notify_key_exhausted|מפתח AI שנגמר|הודעה כשמפתח נכנס להמתנה.|router.notify קיים; סינון הודעות.
+notify_user_requests|בקשת סרט חדשה|הודעה למנהל על בקשה.|בדיקה בטבלת requests.
+notify_catalog_changes|שינויים בקטלוג|סיכום יומי של כותרים חדשים.|סיכום מתוזמן.
+quiet_hours|שעות שקט|בלי התראות בלילה.|בדיקת שעה ב-notify_admins.
+notify_digest_mode|התראות מרוכזות|שליחה אחת בשעה במקום הודעות רבות.|תור והודעה מאוחדת.
+notify_user_job_done|התראה למשתמש על סיום|הודעה למשתמש כשמשימה ארוכה הסתיימה.|jobs: הודעה בסיום.
+# dev|🛠 כלי תחזוקה ופיתוח
+feature_flags_core|מערכת מתגים|הפעלה, כיבוי וביטול לכל תכונה מהפאנל.|app/features: כבר מותקן בגרסה זו.
+dry_run_updates|עדכון ניסיוני|בדיקת zip בלי התקנה.|updater: מצב check בלבד.
+auto_tests_on_update|בדיקות לפני עדכון|הרצת הבדיקות לפני התקנה.|updater: הרצת pytest קצרה אם קיים.
+config_schema|סכמת הגדרות|אימות הגדרות והודעה על ערך שגוי.|config.py עם pydantic.
+structured_logging|לוגים מובנים|לוג JSON עם רמה ומקור.|logging.Formatter מותאם.
+metrics_endpoint|נקודת מדדים|/metrics בפורמט פשוט למעקב.|main.py: ספירת בקשות ומשימות.
+plugin_examples|תוספים לדוגמה|3 תוספים קצרים שמראים איך כותבים.|app/plugins/manager.py קיים.
+docs_in_bot|תיעוד בתוך הבוט|/docs שמחזיר מדריכים.|שליחת קבצי md.
+code_style_check|בדיקת סגנון|הרצת pyflakes ב-GitHub Actions.|.github/workflows/tests.yml.
+type_hints_cover|הרחבת טיפוסים|הוספת טיפוסים בקבצים מרכזיים.|בהדרגה, עם mypy אופציונלי.
+# bugfix|🐞 תיקוני באגים והקשחה
+bug_unused_imports|ניקוי ייבואים מיותרים|pyflakes מצא ייבואים שלא בשימוש (admin_ui, jobs, doctor, remote, hub, bot ועוד).|python -m pyflakes app; למחוק שורה לכל אזהרה. בטוח לחלוטין.
+bug_fstring_noplace|f-string בלי משתנים|app/bot.py שורה 737: f"✅ הסשן נשמר" בלי placeholders.|להסיר את ה-f; לא משנה התנהגות.
+bug_unused_job_var|משתנה job שלא בשימוש|app/bot.py שורה 887 במקרה /clip.|להשתמש בו (להציג מזהה) או להסיר את ההשמה.
+bug_fts_special|חיפוש עם תווים מיוחדים|חשד שדורש בדיקה: מילים עם גרש או מקף שוברות התאמה.|files.search: \w+ כבר מסנן; להוסיף נרמול של ' ו-".
+bug_backup_noadmin|גיבוי בלי מנהל|_backup_loop ניגש ל-sorted(admin_ids)[0].|הבדיקה קיימת בתנאי; להוסיף הגנה בתוך הלולאה.
+bug_cors_wildcard|CORS פתוח לכולם|ברירת המחדל "*" מאפשרת כל אתר.|להגדיר CORS_ORIGINS לכתובת הציבורית בפריסה.
+bug_default_secret|SECRET_KEY ברירת מחדל|dev-secret-change-me מאפשר זיוף טוקנים.|doctor: להתריע ולסרב לעלות ללא מפתח בייצור.
+bug_dirty_meta|meta_set לא מסמן שינוי|meta_set מעביר mark_dirty=False ולכן הגיבוי לא יישלח אחרי שינוי הגדרה בלבד.|db.py: לסמן dirty עבור מפתחות הגדרה (cfg, feat).
+bug_thread_lock|נעילת מסד|חשד שדורש בדיקה: כל קריאה מחזיקה נעילה גלובלית וחוסמת בזמן סריקות.|WAL ופתיחת חיבור קריאה נפרד.
+bug_catalog_loop_overlap|חפיפת עדכוני קטלוג|חשד שדורש בדיקה: catalog_loop יכול להתנגש עם עדכון ידני.|בדיקת hub.jobs.active קיימת; להוסיף נעילה גם לעדכון ידני.
+bug_job_cancel_cleanup|ניקוי אחרי ביטול|חשד שדורש בדיקה: משימה שבוטלה משאירה קבצים זמניים.|jobs: finally שמוחק work_dir של המשימה.
+bug_big_message_split|הודעות ארוכות|חשד שדורש בדיקה: טקסט מעל 4096 תווים נכשל.|_send: לפצל לחלקים.
+bug_callback_expired|כפתור ישן|חשד שדורש בדיקה: לחיצה על כפתור ישן מחזירה שגיאה.|answerCallbackQuery עם הודעה ידידותית.
+bug_he_digits|ספרות עבריות|חשד שדורש בדיקה: הודעות עם ספרות ערביות-הודיות לא מזוהות.|נרמול unicodedata.normalize ב-parse.norm.
+bug_year_title|שמות שהם שנה|נבדק: 1917.2019 מזוהה נכון. מומלץ להוסיף בדיקות יחידה לשמות שהם מספר.|tests/test_core.py: להוסיף מקרים ל-parse עם שמות 1917, 2012, 300.
+bug_series_nospace|שם סדרה בלי רווחים|נבדק: BreakingBad.S01E01 מזוהה נכון כסדרה, אבל השם נשאר בלי רווח (BreakingBad).|parse.py: פיצול camelCase לפני החיפוש ב-TMDB (re.sub(r'(?<=[a-z])(?=[A-Z])',' ',t)).
+bug_tmdb_ratelimit|מגבלת TMDB|429 כבר מטופל בקוד. מומלץ להוסיף כיבוד Retry-After והאטה אחרי כמה שגיאות רצופות.|tmdb.py: backoff וקריאה לפי retry-after.
+bug_poster_http|פוסטר בכתובת http|חשד שדורש בדיקה: תמונה שלא נטענת במיני אפליקציה.|להמיר ל-https בשרת.
+bug_stale_stats|סטטיסטיקות לא מעודכנות|חשד שדורש בדיקה: stats() נספר מחדש בכל פתיחה.|מטמון קצר.
+bug_empty_catalog_home|דף בית ריק|חשד שדורש בדיקה: עם קטלוג ריק מוחזר מבנה ללא שדות חדשים.|catalog.home: להחזיר את כל המפתחות.
+bug_double_send|שליחה כפולה|חשד שדורש בדיקה: לחיצה כפולה שולחת קובץ פעמיים.|נעילה קצרה לפי uid ו-id.
+bug_timezone|אזור זמן|"היום" נספר לפי UTC ולא לפי ישראל.|time.time()//86400 → היסט של שעות ישראל.
+bug_music_quota_reset|איפוס מכסת שירים|חשד שדורש בדיקה: מכסה יומית מתאפסת ב-UTC.|להשתמש באותה פונקציית יום מקומי.
+bug_zip_slip|התקנת zip|חשד שדורש בדיקה: ודא שנתיבים בארכיון לא יוצאים מהתיקייה.|updater.py: בדיקת normpath לכל שם.

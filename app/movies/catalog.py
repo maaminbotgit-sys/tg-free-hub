@@ -539,6 +539,19 @@ class Movies:
         return self.browse(q=q, limit=limit)["items"] if q.strip() else []
 
     def home(self) -> dict:
+        """The home screen. With the switch `home_cache` it is kept for a short time instead of being rebuilt on every open."""
+        from .. import features
+        if not features.on("home_cache"):
+            return self._home()
+        ttl = int(features.cfg("home_cache", "ttl", 60) or 0)
+        hit = getattr(self, "_home_hit", None)
+        if hit and ttl and time.time() - hit[0] < ttl and hit[2] == self.stats()["titles"]:
+            return hit[1]
+        out = self._home()
+        self._home_hit = (time.time(), out, out["stats"]["titles"] if "stats" in out else 0)
+        return out
+
+    def _home(self) -> dict:
         db = self.db
         st = self.stats()
         if not st["titles"]:

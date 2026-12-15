@@ -1,0 +1,110 @@
+# catalog|🎬 קטלוג סרטים וסדרות
+title_clean_extra|ניקוי שמות מורחב|מסיר שמות קבוצות, "צפייה מהנה", DL-WEB ושאריות אחרות משם הסרט לפני החיפוש ב-TMDB.|app/movies/parse.py: להוסיף רשימת מילים לניקוי ולהריץ אותה בסוף from_filename ו-from_caption.
+title_split_dual|פיצול שמות כפולים|שם כמו "A \ B" או "A / B" מפוצל לשני שמות, וכל אחד מחופש בנפרד ב-TMDB.|app/movies/parse.py: פונקציית split_titles; app/movies/tmdb.py: לולאה על כל שם עד התאמה.
+logo_poster_detect|זיהוי לוגו במקום פוסטר|תמונה שחוזרת על הרבה כותרים מאותה קבוצה מסומנת כלוגו ומוחלפת בכרטיס עם שם.|app/movies/catalog.py: לחשב hash לתמונה, אם מופיע ביותר מ-5 כותרים לסמן poster_is_logo.
+poster_manual_replace|החלפת פוסטר ידנית|במסך הכותר: חיפוש ב-TMDB ובחירת פוסטר מרשימה.|API חדש POST /api/admin/movies/{id}/poster; כפתור ⋯ ב-web/movies.html.
+genre_tmdb_only|ז'אנרים מ-TMDB בלבד|כשיש התאמה ב-TMDB הז'אנרים שלה קובעים. ניחוש מהכיתוב רק כשכתוב "ז'אנר:".|app/movies/genres.py: לקדם את מקור tmdb על פני caption.
+genre_confirm|אישור ז'אנר שנוחש|אזהרה "הז'אנר נוחש" עם כפתורי נכון/טעות ובחירה ידנית שננעלת.|עמודה genre_locked בטבלת movies; לדלג עליה בעדכון TMDB.
+genre_review_list|רשימת ז'אנרים לבדיקה|מעבר ברצף על כל הכותרים עם ז'אנר מנוחש.|מסך חדש ב-app/admin_ui.py עם דפדוף וכפתורי אישור.
+genre_extra_langs|ז'אנרים לפי שפת מקור|קוריאני, טורקי, הודי ואנימה לפי original_language ב-TMDB.|app/movies/genres.py: מיפוי שפה לז'אנר.
+exclude_podcasts|הוצאת פודקאסטים|קבצי שמע ארוכים וכותרים שמסומנים כפודקאסט לא נכנסים לקטלוג.|app/movies/catalog.py: לסנן לפי mime audio ומילות מפתח.
+real_seasons|עונות ופרקים אמיתיים|"5 עונות · 62 פרקים" מ-TMDB במקום ספירת קבצים, ופירוט לכל עונה.|app/movies/tmdb.py: קריאה ל-/tv/{id}/season/{n}; שמירה בטבלת seasons.
+last_update_info|מתי עודכן ומאיפה|לכל כותר: תאריך עדכון ומקור הז'אנר. במסך הקטלוג: מתי רץ העדכון האחרון.|עמודות enriched_at ו-genre_src בטבלת movies.
+merge_duplicates|איחוד כפולים|אותו סרט מכמה קבוצות בכרטיס אחד עם בחירת איכות לפי גודל.|app/movies/catalog.py: קיבוץ לפי norm(title)+year; ממשק בחירה ב-web/movies.html.
+net_count|ספירה נטו|מספר סרטים וסדרות שונים בלי כפולים.|stats() ב-catalog.py: COUNT(DISTINCT tmdb_id).
+movie_synopsis|תקציר ושחקנים|תקציר, שחקנים וטריילר לכל כותר וכל פרק.|tmdb.py: להביא overview, credits, videos; להציג במסך הכותר.
+collections|אוספים|כל הסרטים של סדרת סרטים (מארוול, הארי פוטר) במקום אחד.|TMDB belongs_to_collection; טבלת collections.
+il_trending|טרנדים בישראל|הכותרים החמים מ-TMDB עם סימון של מה שכבר בקטלוג ומה חסר.|tmdb.py: /trending; השוואה מול הקטלוג.
+quality_badges|תגיות איכות|תגית 4K, 1080p, HDR על כל כרטיס.|web/movies.html: להציג item.quality כתגית.
+audio_lang_badges|תגיות שפה|מדובב, מתורגם או כתוביות מובנות על הכרטיס.|parse.py: זיהוי מילים בכיתוב ושמירה בעמודה flags.
+year_filter|סינון לפי שנה|טווח שנים בדף הסינון.|/api/movies/browse: פרמטרים year_from, year_to.
+rating_filter|סינון לפי דירוג|מציג רק סרטים מעל דירוג שנבחר.|/api/movies/browse: פרמטר min_rating.
+sort_options|אפשרויות מיון|מיון לפי חדש, דירוג, שם, שנה, גודל.|/api/movies/browse: פרמטר sort עם רשימה מותרת.
+runtime_info|משך הסרט|משך בדקות מ-TMDB ומהקובץ.|tmdb.py: runtime; media/video.py: ffprobe אופציונלי.
+age_rating|דירוג גיל|סימון מתאים לילדים או למבוגרים בלבד מ-TMDB certification.|tmdb.py: /release_dates; עמודה age.
+similar_titles|דומים לזה|שורת "אולי תאהב" במסך הכותר.|tmdb.py: /similar; להציג רק כותרים שקיימים בקטלוג.
+directors_page|דף במאי ושחקן|לחיצה על שם פותחת את כל הכותרים שלו בקטלוג.|טבלת people וקישור movie_people.
+new_badge|תגית "חדש"|כרטיס שנוסף ב-7 הימים האחרונים מקבל תגית.|web/movies.html: להשוות added לזמן הנוכחי.
+missing_episodes|פרקים חסרים|בסדרה: סימון פרקים שחסרים בקטלוג לפי TMDB.|השוואת episode_count לקבצים; חיווי באדום.
+hide_by_rule|הסתרה לפי כלל|כללי הסתרה אוטומטיים: מילה בשם, גודל מינימלי, קבוצה.|טבלת hide_rules; בדיקה בבניית הקטלוג.
+min_file_size|גודל מינימלי לסרט|קבצים קטנים מ-X MB לא נכנסים לקטלוג כסרט.|catalog.py: סף בהגדרה min_movie_mb.
+sample_filter|סינון קבצי דוגמה|קבצים עם sample או trailer בשם לא נכנסים כסרט.|parse.py: זיהוי מילות sample.
+rename_rules|כללי שינוי שם|טבלת "מצא והחלף" שרצה על כל השמות לפני TMDB.|טבלת rename_rules וממשק עריכה בפאנל.
+catalog_export|ייצוא הקטלוג|הורדת הקטלוג כ-CSV או JSON.|API GET /api/admin/movies/export.
+catalog_import|ייבוא תיקונים|העלאת CSV עם תיקוני שמות וז'אנרים.|API POST /api/admin/movies/import עם אימות שורות.
+undo_catalog_edit|ביטול עריכת קטלוג|היסטוריית שינויים עם כפתור ביטול.|טבלת catalog_log עם ערכים לפני ואחרי.
+movie_notes|הערות מנהל לכותר|שדה הערה פנימי שלא מוצג למשתמשים.|עמודה note ושדה בעורך הקטלוג.
+featured_row|שורה מומלצת|המנהל מגדיר שורת "בחירת המערכת" בדף הבית.|טבלת featured; שורה ב-movies.home().
+# watch|▶️ צפייה וקבלת קבצים
+next_episode_btn|כפתור פרק הבא|אחרי שליחת פרק מופיע כפתור לפרק הבא.|app/bot.py: movie_callback אחרי send; מציאת episode+1.
+send_whole_season|שליחת עונה שלמה|כפתור ששולח את כל פרקי העונה לפי הסדר.|שליחה בלולאה עם השהיה של שנייה בין פרקים.
+file_tags|תגיות בבחירת קובץ|מתורגם, מדובב או כתוביות מובנות ליד הגודל.|parse.flags וכפתורי בחירה ב-bot.py.
+netflix_player|נגן בסגנון נטפליקס|נגן במיני אפליקציה עם כתוביות מסונכרנות.|web/player.html חדש ושרת סטרימינג מ-media/stream.
+device_download|הורדה למכשיר|כפתור הורדה בנגנים עם בחירת תיקייה.|בעטיפת Capacitor: Filesystem plugin.
+share_link|קישור שיתוף לכותר|קישור t.me/bot?start=mv_ID שפותח את הכותר.|bot.py: טיפול ב-/start mv_.
+inline_share|שיתוף inline|@הבוט ושם סרט בצ'אט עם חבר שולח כרטיס.|bot.py: טיפול ב-inline_query ו-answerInlineQuery.
+my_list|הרשימה שלי|שמירת סרטים וסדרות לצפייה בהמשך.|טבלת watchlist(user_id, movie_id).
+movie_requests|בקשות סרטים|משתמש מבקש סרט שאין, ומקבל הודעה כשהוא נכנס.|טבלת requests; בדיקה אחרי כל בניית קטלוג.
+new_episode_alert|התראה על פרק חדש|הודעה כשנכנס פרק בסדרה שעוקבים אחריה.|טבלת follows והשוואה אחרי בניית קטלוג.
+kids_mode|מצב ילדים|פרופיל שמסתיר תוכן למבוגרים.|עמודה age בקטלוג והעדפה kids בפרופיל.
+continue_watching|המשך צפייה|שורה "המשך מאיפה שעצרת" לפי מה שנשלח לאחרונה.|טבלת sent_log וחישוב בדף הבית.
+watched_mark|סימון נצפה|כפתור "נצפה" שמסתיר או מעמעם את הכותר.|טבלת watched.
+send_history|היסטוריית שליחות|רשימת מה שהמשתמש קיבל עד היום.|טבלת sent_log וכפתור ב-/history.
+resend_last|שליחה חוזרת|כפתור "שלח שוב" לקובץ שנמחק מהצ'אט.|שמירת file_id אחרון לכל משתמש.
+pick_quality_auto|בחירת איכות אוטומטית|הבוט בוחר את האיכות המתאימה לפי העדפת המשתמש.|השוואת quality לפי dlprefs.rank.
+subtitle_search|חיפוש כתוביות|כפתור שמחפש קובץ כתוביות בעברית לכותר.|שילוב מקור כתוביות חיצוני בהגדרה.
+random_movie|סרט אקראי|כפתור "הפתע אותי" עם סינון לפי ז'אנר.|ORDER BY RANDOM() עם סינון hidden.
+movie_of_day|סרט היום|כרטיס יומי שנבחר אוטומטית ומוצג בדף הבית.|random.Random(day) כמו ב-home().
+ratings_by_users|דירוג משתמשים|לייק ודיסלייק לכל כותר ודירוג פנימי.|טבלת votes וחישוב ממוצע.
+comments_on_title|תגובות לכותר|שורת תגובות קצרה בכל כותר, עם דיווח ומחיקה.|טבלת comments וכלי מודרציה בפאנל.
+report_broken_file|דיווח על קובץ שבור|כפתור "הקובץ לא עובד" שפותח משימה למנהל.|טבלת reports ורשימה בפאנל.
+auto_fix_broken|תיקון אוטומטי של קובץ שבור|דיווח שבור מפעיל חיפוש אחר מקור חלופי באותו כותר.|שימוש בטבלת הכפולים לבחירת קובץ אחר.
+batch_send|שליחה מרובה|בחירת כמה כותרים ושליחה בבת אחת.|מצב בחירה ב-web/movies.html.
+search_history_user|היסטוריית חיפושים|חיפושים אחרונים של המשתמש כצ'יפים.|localStorage באפליקציה או טבלת searches.
+voice_search|חיפוש קולי|הודעה קולית מתומללת ומחופשת בקטלוג.|Whisper או Gemini audio דרך AIRouter.
+share_card_image|תמונת שיתוף|יצירת תמונה יפה עם פוסטר ושם לשיתוף.|Pillow ב-app/cards: ציור פוסטר וטקסט.
+qr_for_title|QR לכותר|קוד QR שפותח את הכותר בבוט.|ספריית qrcode או חישוב QR פשוט.
+download_zip|הורדת עונה כ-zip|דרך הבוט: כל העונה בארכיון אחד.|רק אם קבצים קטנים מ-2GB; app/files.py.
+# music|🎵 מוזיקה
+user_playlists|פלייליסטים אישיים|יצירה, עריכה ומחיקה של פלייליסטים בתוך הנגן.|טבלאות playlists ו-playlist_items; ממשק ב-web/music.html.
+radio_mode|רדיו|ניגון בלי סוף לפי אמן או ז'אנר.|app/music/service.py: תור דינמי לפי deezer radio.
+sleep_timer|טיימר שינה|הנגן נעצר אחרי זמן שנבחר.|setTimeout בצד לקוח עם שמירה בהעדפות.
+lyrics_search|זיהוי שיר לפי מילים|כותבים שורה שזוכרים ומקבלים את השיר.|app/music/lyrics.py: חיפוש מקור מילים חיצוני.
+queue_manage|ניהול תור|הוספה, הסרה וסידור מחדש של התור.|מצב תור ב-web/music.html.
+crossfade|מעבר חלק בין שירים|crossfade של כמה שניות.|Web Audio API בנגן.
+equalizer|אקולייזר|מאזן תדרים עם פריסטים.|Web Audio API BiquadFilter.
+repeat_shuffle|חזרה ובלבול|מצבי repeat one, repeat all ו-shuffle.|מצב בנגן ושמירה בהעדפות.
+liked_songs|שירים שאהבתי|לב לכל שיר ורשימה אוטומטית.|טבלת likes.
+recently_played|הושמעו לאחרונה|שורת "שמעת לאחרונה" בדף הבית של המוזיקה.|טבלת plays.
+top_charts_il|מצעד ישראל|מצעד שבועי של השירים הכי מושמעים בבוט.|COUNT על טבלת plays לפי שבוע.
+artist_pages|דף אמן|תמונה, שירים פופולריים, אלבומים ואמנים דומים.|app/music/deezer.py: /artist endpoints.
+album_pages|דף אלבום|רשימת שירים ושמירת אלבום שלם.|deezer /album.
+download_album|הורדת אלבום|הורדת כל האלבום במשימה אחת.|jobs.start_music_import לפי רשימת שירים.
+lyrics_translate|תרגום מילים|תרגום שורה-שורה לעברית.|AIRouter עם פרומפט קצר ושמירה במטמון.
+song_share_link|קישור שיתוף לשיר|קישור שפותח את השיר בבוט.|start=sg_ID בטיפול ב-bot.py.
+mood_playlists|פלייליסטים לפי מצב רוח|ריצה, לימודים, שקט, מסיבה.|ז'אנרים ותגיות ב-deezer וקבצי קבוצות.
+ai_playlist|פלייליסט מ-AI|תיאור חופשי ומקבלים פלייליסט.|AIRouter מחזיר רשימת שירים והבוט מחפש כל אחד.
+song_info_card|כרטיס מידע לשיר|שנה, אלבום, BPM ואורך.|שדות מ-deezer ושמירה ב-music_tracks.
+failed_songs_log|יומן שירים שנכשלו|למה שיר לא ירד, עם כפתור ניסיון חוזר.|טבלת music_fail וכפתור בפאנל.
+replace_song_file|החלפת קובץ שיר|המנהל מחליף קובץ שיר שגוי.|API העלאה ועדכון file_id.
+duplicate_songs|איחוד שירים כפולים|זיהוי כפולים לפי כותר ואמן ומחיקת עודפים.|music/match.py: נרמול שם.
+music_quota_view|תצוגת מכסה|המשתמש רואה כמה שירים חדשים נשארו לו היום.|music_daily_quota מול ספירה יומית.
+gapless_prefetch|טעינה מראש|טעינה של השיר הבא כבר בזמן הנגינה.|Audio element שני בצד לקוח.
+lock_screen_controls|שליטה במסך נעילה|כפתורי הבא והקודם במסך נעילה.|Media Session API בנגן.
+karaoke_view|תצוגת קריוקי|מילים גדולות עם הדגשת השורה הנוכחית.|שימוש בכתוביות LRC הקיימות.
+# groups|👥 קבוצות וסריקות
+group_ranking|דירוג קבוצות|כל הקבוצות והערוצים לפי מספר הסרטונים, עם סימון מה שנסרק.|app/tguser: בקשת ספירה אחת לכל קבוצה בלי קריאת הודעות.
+group_search_name|חיפוש קבוצה בשם|שדה חיפוש במסך בחירת הקבוצה.|סינון רשימה ב-app/remote.py ובפאנל.
+group_last_info|מתי עלה סרט אחרון|ליד כל קבוצה: מתי עלה סרט אחרון ומתי נסרקה.|עמודות last_video_at ו-scanned_at.
+scheduled_scan|סריקה מתוזמנת|סריקה כל שעה או יום לכל קבוצה עם ספירה.|טבלת scan_schedule ולולאה ב-upkeep.py.
+group_pause|השהיית קבוצה|השהיה והסרה מהסריקות.|עמודה paused בטבלת groups.
+group_priority|עדיפות קבוצה|קבוצות איכותיות נסרקות קודם וקובעות בחירה בכפילויות.|עמודה priority ושימוש במיון כפילויות.
+group_blacklist|רשימה שחורה|קבוצות או שולחים שלא נכנסים לקטלוג.|טבלת blacklist ובדיקה בסריקה.
+group_health|בריאות קבוצה|אחוז קבצים שבורים ושמות לא תקינים לכל קבוצה.|דוח מצטבר לפי group_id.
+group_new_alert|התראה על קבוצה חדשה|הודעה כשהחשבון הצטרף לקבוצה חדשה.|השוואת רשימת קבוצות בכל סריקה.
+scan_resume|המשך סריקה שנקטעה|סריקה שנעצרה ממשיכה מהנקודה האחרונה.|שמירת last_message_id לכל קבוצה.
+scan_speed_adapt|התאמת מהירות לסריקה|האטה אוטומטית כשטלגרם מחזירה FloodWait.|app/tguser/history.py: flood_seconds כבר קיים.
+scan_dry_run|סריקת ניסיון|ספירה בלי כתיבה לקטלוג.|פרמטר dry_run ב-jobs.start_sync.
+scan_report|דוח סריקה|מה נוסף, מה נדחה ולמה.|שמירת תוצאות Job ופרסום בכרטיס.
+channel_forward_rules|כללי העברה|העברה אוטומטית של סרטים חדשים לערוץ המחסן.|טבלת rules ושימוש ב-copyMessage.
+store_health_check|בדיקת מחסן|איזה קבצים נמחקו מהמחסן.|getMessages על מדגם וסימון חסרים.

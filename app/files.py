@@ -7,6 +7,7 @@ sending an existing file_id or copying the original message never re-uploads any
 import re
 import time
 
+from . import features
 from .db import DB
 from .telegram import TG, TGError
 
@@ -80,6 +81,14 @@ def search(db: DB, query: str, limit: int = 20) -> list[dict]:
         "WHERE files_fts MATCH ? ORDER BY bm25(files_fts) LIMIT ?",
         (match, limit),
     )
+    if not rows and features.on("search_typo_tolerance"):      # no hit: retry with shorter word starts
+        short = [t[:max(3, len(t) - 2)] for t in tokens[:8] if len(t) >= 4]
+        if short:
+            rows = db.q(
+                "SELECT f.* FROM files_fts JOIN files f ON f.id = files_fts.rowid "
+                "WHERE files_fts MATCH ? ORDER BY bm25(files_fts) LIMIT ?",
+                (" ".join(f'"{t}"*' for t in short), limit),
+            )
     return [_row(r) for r in rows]
 
 

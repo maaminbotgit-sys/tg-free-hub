@@ -12,7 +12,7 @@ from .apk import ApkError
 from .apk.tg_ui import ApkUI
 from .phone.agent import PhoneError, render_audit
 from .phone.tg_ui import PhoneTgUI
-from .ai.smart import MODE_HE, MODES, TIERS
+from .ai.smart import MODE_HE, MODES
 from .ai.presets import PRESETS, key_problem
 from .ai.router import AllProvidersFailed, explain
 from .hub import Hub, RateLimited
@@ -21,6 +21,8 @@ from .media.common import MediaError
 from .movies import MovieError
 from .telegram import TGError
 from .tguser.history import HistoryError
+from . import features
+from .credits import credits_text
 from .version import APP_VERSION
 from .tguser import store as tgstore
 from .remote import Remote
@@ -176,6 +178,10 @@ class Bot:
         uid = cb["from"]["id"]
         data = cb.get("data", "")
         chat = (cb.get("message") or {}).get("chat", {}).get("id", uid)
+        if features.on("maintenance_mode") and not self.hub.is_admin(uid):
+            await self.tg.call("answerCallbackQuery", callback_query_id=cb["id"],
+                               text=str(features.cfg("maintenance_mode", "text"))[:180], show_alert=True)
+            return
         if data.startswith("lg:") and self.hub.is_admin(uid):
             toast = await self.remote.on_login_callback(uid, chat, data)
             await self.tg.call("answerCallbackQuery", callback_query_id=cb["id"], text=(toast or "")[:180])
@@ -270,6 +276,9 @@ class Bot:
         text = (m.get("text") or "").strip()
         caption = (m.get("caption") or "").strip()
 
+        if features.on("maintenance_mode") and not self.hub.is_admin(uid):
+            await self.tg.send_message(chat, features.cfg("maintenance_mode", "text"))
+            return
         if not self.hub.is_allowed(uid):
             await self.tg.send_message(chat, "⛔ אין לך הרשאה להשתמש בבוט הזה. שלחתי למנהל בקשה לאישור.")
             await self.remote.access_request(m)
@@ -528,7 +537,12 @@ class Bot:
             return await self.app_login_ask(uid, chat, rest[len("applogin_"):])
         if cmd == "/start":
             who = getattr(self, "_from", {}) or {}
-            return await self.home.home(uid, chat, who.get("first_name", ""), keyboard=True)
+            await self.home.home(uid, chat, who.get("first_name", ""), keyboard=True)
+            if features.on("custom_welcome") and features.cfg("custom_welcome", "text"):
+                await self.tg.send_message(chat, str(features.cfg("custom_welcome", "text")))
+            return
+        if cmd == "/about":
+            return await self._send(chat, credits_text(APP_VERSION))
         if cmd == "/help":
             return await self.home.help(uid, chat, rest.strip() or "home")
         if cmd in ("/clean", "/clear"):
@@ -672,6 +686,8 @@ class Bot:
         parts = rest.split()
         if cmd == "/admin":
             await self.admin.home(chat)
+        elif cmd == "/feat":
+            await self.admin.feat_command(uid, chat, rest)
         elif cmd == "/routing":
             if parts and parts[0] in MODES:
                 router.set_mode(parts[0])
@@ -734,7 +750,7 @@ class Bot:
             try:
                 self.hub.tguser.set_session(rest)
                 st = await self.hub.tguser.status()
-                await self._send(chat, f"✅ הסשן נשמר (מוצפן). " + (f"מחובר כ-{st['name']}." if st["connected"] else f"אבל: {st['error']}"))
+                await self._send(chat, "✅ הסשן נשמר (מוצפן). " + (f"מחובר כ-{st['name']}." if st["connected"] else f"אבל: {st['error']}"))
             except TgUserError as e:
                 await self._send(chat, f"❌ {e}")
         elif cmd == "/groups":

@@ -4,6 +4,8 @@
 Every screen has the same shape: a title line, two or three short lines, then buttons."""
 import re
 
+from . import features
+from .credits import credits_line
 from .telegram import TGError
 from .version import APP_VERSION
 
@@ -187,7 +189,8 @@ class HomeUI:
         topics = [t for t in HELP_TOPICS if (t[0] != "admin" or admin) and (t[0] != "apk" or apk)]
         rows = [[_b(a[1], f"hp:{a[0]}") for a in topics[i:i + 2]] for i in range(0, len(topics), 2)]
         rows.append([_b("🏠 מסך הבית", "hm:home")])
-        await self.cards.screen(chat, "❓ עזרה\nבחרו נושא. אין צורך לזכור פקודות: הכול גם בכפתורים.", rows)
+        foot = "\n\n" + credits_line() + " · /about" if features.on("credits_footer") else ""
+        await self.cards.screen(chat, "❓ עזרה\nבחרו נושא. אין צורך לזכור פקודות: הכול גם בכפתורים." + foot, rows)
 
     # ------------------------------------------------------------------ jobs and cleaning
     async def jobs(self, uid: int, chat: int) -> None:

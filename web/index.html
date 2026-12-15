@@ -433,7 +433,7 @@ function viewMake() {
 }
 
 /* ---------------- admin: smart management screen ---------------- */
-const ADMIN_TABS = [["overview", "📊 סקירה"], ["models", "🧠 מודלים"], ["movies", "🎬 סרטים"], ["convs", "💬 שיחות"], ["groups", "👥 קבוצות"]];
+const ADMIN_TABS = [["overview", "📊 סקירה"], ["models", "🧠 מודלים"], ["movies", "🎬 סרטים"], ["convs", "💬 שיחות"], ["groups", "👥 קבוצות"], ["features", "🧩 תכונות"]];
 const TIER_HE = { fast: "מהיר וזול", balanced: "מאוזן", strong: "חזק" };
 const fmt = (n) => Number(n || 0).toLocaleString("he-IL");
 
@@ -449,6 +449,7 @@ async function loadAdmin() {
     if (state.adminTab === "models") return adminShell(await viewModels());
     if (state.adminTab === "convs") return adminShell(await viewConvs());
     if (state.adminTab === "movies") return adminShell(await viewMoviesAdmin());
+    if (state.adminTab === "features") return adminShell(await viewFeatures());
     return adminShell(await viewGroups());
   } catch (e) { toast(e.message); }
 }
@@ -468,7 +469,8 @@ async function viewOverview() {
     h("div", { class: "row", style: "margin-top:14px" },
       h("a", { class: "btn small", href: "phone.html", style: "text-decoration:none" }, "📱 לוח שליטה בטלפון"),
       h("button", { class: "btn ghost small", onclick: loadAdmin }, "🔄 רענן"),
-      h("button", { class: "btn ghost small", onclick: async () => { try { await api("/api/admin/backup", { method: "POST" }); toast("הגיבוי נשלח אליך בטלגרם"); } catch (e) { toast(e.message); } } }, "💾 שלח לי גיבוי")));
+      h("button", { class: "btn ghost small", onclick: async () => { try { await api("/api/admin/backup", { method: "POST" }); toast("הגיבוי נשלח אליך בטלגרם"); } catch (e) { toast(e.message); } } }, "💾 שלח לי גיבוי")),
+    h("p", { class: "hint", id: "credits", style: "margin-top:18px;text-align:center" }, "💙 תודה מיוחדת למר ✖️✖️✖️✖️ ולYy15Aa26"));
 }
 async function viewModels() {
   const [p, pr, rt] = await Promise.all([api("/api/admin/providers"), api("/api/admin/presets"), api("/api/admin/routing")]);
@@ -588,6 +590,47 @@ async function viewMoviesAdmin() {
     h("p", { class: "hint" }, "העדכון קורא את פרטי הקבצים מכל הקבוצות שנסרקו (רק סרטונים וקבצים, מהר), מסדר לסרטים וסדרות, ומוסיף פוסטרים, תקצירים וז'אנרים בעברית מ-TMDB. קבצים חדשים נכנסים לבד כל 20 דקות."),
     h("div", { class: "sheet" }, h("h3", { style: "margin:0" }, "פוסטרים וז'אנרים מ-TMDB"),
       h("p", { class: "hint", style: "margin:0" }, "מפתח חינמי: themoviedb.org ← הרשמה ← Settings ← API. נשמר מוצפן."), key, saveKey));
+}
+/* ---------------- admin: feature switches (every idea: on / off / cancel) ---------------- */
+async function viewFeatures() {
+  const d = await api("/api/admin/features");
+  const view = state.featView = state.featView || { cat: "", q: "", st: "" };
+  const STATE_HE = { on: "פעיל", off: "כבוי", cancelled: "בוטל" }, ICON = { on: "✅", off: "⬜", cancelled: "🚫" };
+  const list = h("div", { style: "display:grid;gap:8px;margin-top:10px" });
+  const set = async (it, body) => { try { const r = await api("/api/admin/features/" + it.id, { method: "POST", body }); Object.assign(it, r); draw(); } catch (e) { toast(e.message); } };
+  const draw = () => {
+    const q = view.q.trim().toLowerCase();
+    const items = d.items.filter((i) => (!view.cat || i.cat === view.cat) && (!view.st || i.state === view.st)
+      && (!q || (i.name + " " + i.desc + " " + i.id).toLowerCase().includes(q)));
+    count.textContent = items.length + " רעיונות · " + d.items.filter((i) => i.state === "on").length + " פעילים מתוך " + d.items.length;
+    list.replaceChildren(...items.map((it) => {
+      const open = h("div", { class: "hint", style: "display:none;margin-top:6px" }, h("div", {}, it.desc), h("div", { style: "margin-top:6px" }, "איך בונים: " + it.how));
+      const cfgRow = Object.keys(it.cfg || {}).length ? h("div", { class: "row", style: "margin-top:8px" }, ...Object.entries(it.cfg).map(([k, v]) => {
+        const f = h("input", { class: "field", value: String(v), style: "min-height:40px;flex:1;min-width:120px", "aria-label": k });
+        return h("div", { class: "row", style: "flex:1" }, h("span", { class: "hint" }, k), f,
+          h("button", { class: "btn small", onclick: () => set(it, { cfg: { [k]: f.value } }) }, "שמור"));
+      })) : null;
+      const btn = (label, body, on) => h("button", { class: "btn small " + (on ? "" : "ghost"), onclick: () => set(it, body) }, label);
+      return h("div", { class: "card" },
+        h("div", { class: "row between" },
+          h("div", { style: "min-width:0" }, h("b", {}, ICON[it.state] + " " + it.name), " ",
+            h("span", { class: "hint" }, it.fixed ? "🛠 תוקן בקוד" : it.live ? "⚡ נבנה" : "מתוכנן")),
+          h("button", { class: "btn quiet small", onclick: () => { open.style.display = open.style.display === "none" ? "block" : "none"; } }, "פרטים")),
+        open, cfgRow,
+        it.fixed ? null : h("div", { class: "row", style: "margin-top:8px" },
+          btn("✅ הפעל", { state: "on" }, it.state === "on"), btn("⬜ כבה", { state: "off" }, it.state === "off"),
+          btn("🚫 בטל", { state: "cancelled" }, it.state === "cancelled"), btn("↩️", { reset: true }, false)));
+    }));
+  };
+  const count = h("div", { class: "hint" });
+  const cat = h("select", { class: "field", onchange: () => { view.cat = cat.value; draw(); } },
+    h("option", { value: "" }, "כל הנושאים"), ...d.cats.map((c) => h("option", { value: c.id, selected: view.cat === c.id }, c.title)));
+  const st = h("select", { class: "field", onchange: () => { view.st = st.value; draw(); } },
+    ...[["", "כל המצבים"], ["on", "פעילים"], ["off", "כבויים"], ["cancelled", "מבוטלים"]].map(([v, l]) => h("option", { value: v, selected: view.st === v }, l)));
+  const q = h("input", { class: "field", placeholder: "חיפוש רעיון", value: view.q, oninput: () => { view.q = q.value; draw(); } });
+  draw();
+  return h("div", {}, h("p", { class: "hint" }, "כל רעיון הוא מתג. פעיל: עובד. כבוי: לא עובד. בוטל: מוסתר מהרשימות ולא עובד (אפשר להחזיר). ⚡ = כבר נבנה, \"מתוכנן\" = המתג רשום וישפיע ברגע שהרעיון ייבנה."),
+    q, h("div", { class: "row", style: "margin-top:8px" }, cat, st), count, list);
 }
 async function viewConvs() {
   const r = await api("/api/admin/conversations");

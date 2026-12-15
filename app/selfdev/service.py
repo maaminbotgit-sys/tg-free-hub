@@ -10,9 +10,7 @@ within 5 minutes of installation, the bot returns to the previous version and te
 """
 import asyncio
 import logging
-import os
 import re
-import subprocess
 import sys
 import time
 from dataclasses import dataclass, field

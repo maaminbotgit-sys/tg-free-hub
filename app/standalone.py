@@ -3,7 +3,6 @@ Everything works from the chat (search, AI, /addkey, /dl, /clip, /video, /backup
 Install: pip install httpx cryptography Pillow yt-dlp   (+ edge-tts for voice)"""
 import asyncio
 import logging
-import os
 
 import httpx
 

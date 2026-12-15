@@ -10,7 +10,6 @@
 
 Secrets (api_hash, session, 2FA password, login code) are never echoed back, and the messages that carry them are deleted.
 """
-import io
 import json
 import logging
 import os

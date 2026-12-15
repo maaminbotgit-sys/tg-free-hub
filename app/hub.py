@@ -4,10 +4,11 @@ from collections import defaultdict, deque
 
 from . import conversations
 from . import files as filelib
-from .ai.router import AIRouter, AllProvidersFailed
+from .ai.router import AIRouter
 from .apk import Factory
 from .cards import Cards
 from .config import Settings
+from . import features
 from .db import DB
 from .movies import Movies
 from .music import Music
@@ -36,6 +37,8 @@ class Hub:
     def __init__(self, settings: Settings, db: DB, tg: TG, router: AIRouter):
         self.s = settings
         self.db = db
+        self.features = features.Flags(db)
+        features.install(self.features)
         self.tg = tg
         self.router = router
         self._hits: dict[int, deque] = defaultdict(deque)

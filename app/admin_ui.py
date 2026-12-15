@@ -1,9 +1,8 @@
 """Admin screens inside the bot. Every button label is Hebrew. Callback data is `ad:<action>[:<arg>]`."""
 import time
 
-from . import conversations, insights
+from . import conversations, features, insights
 from .ai.smart import MODE_HE, MODES, TIER_HE
-from .files import human_size
 from .tguser import store as tgstore
 from .telegram import TGError
 from .tguser.manager import TgUserError
@@ -41,7 +40,8 @@ TOPICS = {
     "system": ("🩺 מערכת ותקלות", "כשמשהו לא עובד: בדיקות, לוגים והפעלה מחדש.", [
         [("📊 סקירה כללית", "ad:overview"), ("🩺 בדיקת תקינות", "ad:doctor")],
         [("🐞 בדיקת באגים", "ad:check"), ("📜 לוג אחרון", "ad:logs")],
-        [("🧾 קובץ אבחון", "ad:diag"), ("🔄 הפעלה מחדש", "ad:restart")]]),
+        [("🧾 קובץ אבחון", "ad:diag"), ("🔄 הפעלה מחדש", "ad:restart")],
+        [("🧩 תכונות ורעיונות", "ad:feat")]]),
 }
 TOPIC_OF = {data: t for t, (_n, _d, rows) in TOPICS.items() for row in rows for _l, data in row}
 
@@ -113,6 +113,101 @@ class AdminUI:
         except (JobError, MovieError) as e:
             await self.say(chat, f"❌ {e}", [BACK])
             return "לא בוצע"
+
+    # ------------------------------------------------------------------ feature switches
+    PAGE = 8
+
+    async def a_feat(self, uid, chat, arg):
+        """Every idea is a switch. Topics -> list -> one idea with on / off / cancel."""
+        flags = self.hub.features
+        c = flags.counts()
+        rows, cur = [], []
+        for cid, (title, _e) in features.CATS.items():
+            ids = [f.id for f in features.CATALOG.values() if f.cat == cid]
+            on = sum(1 for i in ids if flags.state(i) == "on")
+            cur.append(_b(f"{title} ({on}/{len(ids)})", f"ad:fc:{cid}:0"))
+            if len(cur) == 2:
+                rows.append(cur)
+                cur = []
+        if cur:
+            rows.append(cur)
+        await self.say(chat, f"🧩 תכונות ורעיונות\n{len(features.CATALOG)} רעיונות, כל אחד עם מתג.\n"
+                             f"✅ {c['on']} פעילים · ⬜ {c['off']} כבויים · 🚫 {c['cancelled']} מבוטלים\n"
+                             "⚡ = כבר נבנה. השאר רשומים, והמתג שלהם ישפיע ברגע שייבנו (ראה IDEAS_HE.md).",
+                       rows + [BACK])
+
+    async def a_fc(self, uid, chat, arg):
+        cid, _, page = arg.partition(":")
+        if cid not in features.CATS:
+            return await self.a_feat(uid, chat, "")
+        flags = self.hub.features
+        items = [f for f in features.CATALOG.values() if f.cat == cid]
+        n = max(0, min(int(page) if page.isdigit() else 0, (len(items) - 1) // self.PAGE))
+        part = items[n * self.PAGE:(n + 1) * self.PAGE]
+        rows = [[_b(f"{features.STATE_ICON[flags.state(f.id)]} {'⚡' if f.live else ''}{'🛠' if f.fixed else ''}{f.name}"[:60],
+                    f"ad:fd:{f.id}")] for f in part]
+        nav = []
+        if n > 0:
+            nav.append(_b("◀️", f"ad:fc:{cid}:{n - 1}"))
+        if (n + 1) * self.PAGE < len(items):
+            nav.append(_b("▶️", f"ad:fc:{cid}:{n + 1}"))
+        await self.say(chat, f"{features.CATS[cid][0]}\nעמוד {n + 1} מתוך {(len(items) - 1) // self.PAGE + 1}. לחצו על רעיון.",
+                       rows + ([nav] if nav else []) + [[_b("⬅️ לנושאים", "ad:feat")]])
+
+    async def a_fd(self, uid, chat, arg):
+        fid = arg
+        if fid not in features.CATALOG:
+            return await self.a_feat(uid, chat, "")
+        f, flags = features.CATALOG[fid], self.hub.features
+        st = flags.state(fid)
+        lines = [f"{features.STATE_ICON[st]} {f.name}", f"מצב: {features.STATE_HE[st]}"
+                 + (" · נבנה ⚡" if f.live else " · מתוכנן" if not f.fixed else " · תוקן בקוד 🛠"), "", f.desc, "", "איך בונים: " + f.how]
+        cfg = features.CFG_DEFAULTS.get(fid)
+        if cfg:
+            lines += ["", "הגדרות: " + ", ".join(f"{k}={flags.cfg(fid, k)}" for k in cfg),
+                      f"לשינוי: /feat {fid} <שם> <ערך>"]
+        rows = [[_b("✅ הפעל", f"ad:fs:{fid}:on"), _b("⬜ כבה", f"ad:fs:{fid}:off")],
+                [_b("🚫 בטל", f"ad:fs:{fid}:cancelled"), _b("↩️ ברירת מחדל", f"ad:fs:{fid}:reset")],
+                [_b("⬅️ לרשימה", f"ad:fc:{f.cat}:0")]]
+        await self.say(chat, "\n".join(lines), rows)
+
+    async def a_fs(self, uid, chat, arg):
+        fid, _, state = arg.partition(":")
+        if fid not in features.CATALOG:
+            return "לא נמצא"
+        flags = self.hub.features
+        flags.reset(fid) if state == "reset" else flags.set_state(fid, state)
+        await self.a_fd(uid, chat, fid)
+        return features.STATE_HE[flags.state(fid)]
+
+    async def feat_command(self, uid, chat, rest):
+        """/feat | /feat <id> | /feat <id> on|off|cancel|reset | /feat <id> <setting> <value>"""
+        parts = rest.split(None, 2)
+        if not parts:
+            return await self.a_feat(uid, chat, "")
+        fid = parts[0]
+        if fid not in features.CATALOG:
+            hits = [f for f in features.CATALOG.values() if fid.lower() in f.id or fid in f.name]
+            if not hits:
+                return await self.say(chat, "לא מצאתי רעיון כזה. /feat בלי כלום פותח את הרשימה.")
+            return await self.say(chat, "\n".join(f"{features.STATE_ICON[self.hub.features.state(f.id)]} {f.id} · {f.name}"
+                                                  for f in hits[:25]) + "\n\n/feat מזהה פותח את הרעיון.")
+        if len(parts) == 1:
+            return await self.a_fd(uid, chat, fid)
+        arg = parts[1].lower()
+        alias = {"on": "on", "off": "off", "cancel": "cancelled", "cancelled": "cancelled", "פעיל": "on", "כבוי": "off", "בטל": "cancelled"}
+        try:
+            if arg in alias:
+                self.hub.features.set_state(fid, alias[arg])
+            elif arg == "reset":
+                self.hub.features.reset(fid)
+            elif len(parts) == 3:
+                self.hub.features.set_cfg(fid, **{parts[1]: parts[2]})
+            else:
+                return await self.say(chat, "שימוש: /feat מזהה on|off|cancel|reset  או  /feat מזהה הגדרה ערך")
+        except ValueError as e:
+            return await self.say(chat, f"❌ {e}")
+        await self.a_fd(uid, chat, fid)
 
     # ------------------------------------------------------------------ server chores from the chat
     async def a_login(self, uid, chat, arg):

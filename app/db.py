@@ -455,6 +455,15 @@ class DB:
             mark_dirty=False,
         )
 
+    def maintain(self, today: str) -> str:
+        """Weekly: integrity check, drop yesterday's download counters, VACUUM. Returns the integrity result."""
+        with self._lock:
+            res = self.conn.execute("PRAGMA integrity_check").fetchone()[0]
+            self.conn.execute("DELETE FROM meta WHERE k LIKE 'dlcount:%' AND k NOT LIKE ?", (f"dlcount:%:{today}",))
+            self.conn.commit()
+            self.conn.execute("VACUUM")
+        return res
+
     def snapshot(self, dest: str):
         with self._lock:
             out = sqlite3.connect(dest)

@@ -6,6 +6,7 @@ import shutil
 import time
 import re
 
+from . import features
 from . import files as filelib
 from . import prefs as dlprefs
 from . import tmpclean
@@ -13,7 +14,7 @@ from .cards import Frame, about, bar, clock
 from .ai.router import AllProvidersFailed
 from .hub import Hub
 from .media import mtproto, net, video
-from .media.common import MediaError, safe_name
+from .media.common import MediaError
 from .movies import MovieError
 from .telegram import TGError
 from .tguser.history import HistoryError
@@ -154,6 +155,19 @@ class Jobs:
             j.task.cancel()
         return True
 
+    def _daily_limit(self, uid: int) -> None:
+        """Switch `daily_dl_limit`: regular users get N downloads per day (Israel time). Admins: no limit."""
+        if not features.on("daily_dl_limit") or self.hub.is_admin(uid):
+            return
+        limit = int(features.cfg("daily_dl_limit", "limit", 5) or 0)
+        if limit <= 0:
+            return
+        key = f"dlcount:{uid}:{features.today()}"
+        n = int(self.hub.db.meta_get(key, "0") or 0)
+        if n >= limit:
+            raise JobError(f"הגעת למגבלה היומית: {limit} הורדות ביום. מחר תוכלו שוב.")
+        self.hub.db.meta_set(key, str(n + 1))
+
     def start_download(self, uid: int, url: str, audio: bool = False, quality: str | None = None,
                        fmt: str | None = None, bitrate: int | None = None, card: int | None = None) -> Job:
         """quality / fmt / bitrate: None = the user's default (/dlprefs). Video quality is capped for regular users."""
@@ -162,6 +176,7 @@ class Jobs:
         if self.s.download_admin_only and not self.hub.is_admin(uid):
             raise JobError("הורדה מקישורים זמינה למנהלים בלבד.")
         net.check_url(url)  # fail fast, before queueing
+        self._daily_limit(uid)
         p = dlprefs.get(self.hub, uid)
         opt = {"quality": dlprefs.cap_quality(self.hub, uid, quality), "fmt": fmt if fmt in dlprefs.AUDIO_FORMATS else p["audio"],
                "bitrate": bitrate if bitrate in dlprefs.BITRATES else p["bitrate"]}

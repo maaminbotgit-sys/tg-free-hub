@@ -10,6 +10,8 @@ Nothing here talks to the network; it must be fast (tens of thousands of rows pe
 import re
 import unicodedata
 
+from .. import features
+
 VIDEO_EXT = {"mkv", "mp4", "avi", "mov", "m4v", "wmv", "flv", "webm", "ts", "mpg", "mpeg", "3gp", "m2ts", "vob", "divx", "ogv"}
 
 _HEB = re.compile(r"[֐-׿]")
@@ -71,11 +73,37 @@ def _cut(t: str) -> str:
     return t[:min(cuts)]
 
 
+# group names, thanks and release leftovers that survive the first cleaning (feature: title_clean_extra)
+_EXTRA_NOISE = re.compile(r"(צפייה מהנה|צפיה מהנה|צפייה נעימה|צפיה נעימה|שימו לב|dl[\s._-]?web|web[\s._-]?dl)", re.I)
+_LEAD_WORD = re.compile(r"^(?:סרט|סדרה)\s+(?=\S+\s*\S)")
+_DUAL = re.compile(r"\s*\\\s*|\s+/\s+")
+
+
+def _extra_clean(t: str) -> str:
+    if not t or not features.on("title_clean_extra"):
+        return t
+    if not re.search(r"\s", t):                    # "BreakingBad" -> "Breaking Bad" (only names with no spaces at all)
+        t = re.sub(r"(?<=[a-z]{3})(?=[A-Z][a-z])", " ", t)
+    t = _EXTRA_NOISE.sub(" ", t)
+    t = _LEAD_WORD.sub("", _tidy(t))
+    return _tidy(t)
+
+
+def split_dual(title: str) -> tuple[str, str]:
+    """\"Avengers \\ הנוקמים\" -> (hebrew part, latin part). One side may be empty. Only a mix of scripts is split."""
+    parts = [p.strip() for p in _DUAL.split(title or "") if p.strip()]
+    if len(parts) < 2:
+        return "", ""
+    he = next((p for p in parts if _HEB.search(p)), "")
+    en = next((p for p in parts if _LAT.search(p) and not _HEB.search(p)), "")
+    return (he, en) if he and en else ("", "")
+
+
 def from_filename(name: str) -> str:
     stem = name.rsplit(".", 1)[0] if "." in name and name.rsplit(".", 1)[1].lower() in VIDEO_EXT else name
     stem = re.sub(r"^\s*[\[\(@][^\]\)]{0,30}[\]\)]\s*", "", stem)      # [Group] or (@channel) prefix
     stem = re.sub(r"^@\w+[\s._-]+", "", stem)
-    return _tidy(_cut(_tidy(stem.replace("_", " ").replace(".", " "))))
+    return _extra_clean(_tidy(_cut(_tidy(stem.replace("_", " ").replace(".", " ")))))
 
 
 def from_caption(caption: str) -> str:
@@ -89,7 +117,7 @@ def from_caption(caption: str) -> str:
         ln = ln.strip()
         if not ln or _NOISE_LINE.search(ln):
             continue
-        t = _tidy(_cut(ln))
+        t = _extra_clean(_tidy(_cut(ln)))
         if len(t) < 2 or t.lower() in _GENERIC or not (_HEB.search(t) or _LAT.search(t)):
             continue
         if len(t) > 70:                              # a sentence, not a title
@@ -137,6 +165,12 @@ def parse(file_name: str = "", caption: str = "") -> dict | None:
         fn_title = ""
     title_he = next((t for t in (cap_title, fn_title) if t and _HEB.search(t)), "")
     title_en = next((t for t in (fn_title, cap_title) if t and (_LAT.search(t) or numeric_name) and not _HEB.search(t)), "")
+    if features.on("title_split_dual"):             # "Avengers \\ הנוקמים": each name is searched on its own
+        for src in (title_he, title_en):
+            he, en = split_dual(src)
+            if he and en:
+                title_he, title_en = he, en
+                break
     title = title_he or title_en
     if not title:
         return None

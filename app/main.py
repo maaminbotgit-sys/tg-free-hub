@@ -13,7 +13,8 @@ from fastapi.responses import JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
-from . import applogin, conversations, insights
+from . import applogin, conversations, features, insights
+from .credits import credits_json
 from . import files as filelib
 from .ai.presets import PRESETS
 from .ai.router import AIRouter, AllProvidersFailed, ProviderError
@@ -147,6 +148,12 @@ class TmdbReq(BaseModel):
     key: str
 
 
+class FeatureReq(BaseModel):
+    state: str | None = None        # on | off | cancelled
+    reset: bool = False
+    cfg: dict | None = None
+
+
 class OtpReq(BaseModel):
     user_id: int
 
@@ -231,6 +238,8 @@ def create_app(settings: Settings | None = None, client: httpx.AsyncClient | Non
             raise HTTPException(401, "לא מחובר")
         if not hub.is_allowed(uid):
             raise HTTPException(403, "אין לך הרשאה")
+        if features.on("maintenance_mode") and not hub.is_admin(uid):
+            raise HTTPException(503, str(features.cfg("maintenance_mode", "text")))
         return {"id": uid, "is_admin": hub.is_admin(uid)}
 
     async def admin_user(user: dict = Depends(current_user)) -> dict:
@@ -319,6 +328,37 @@ def create_app(settings: Settings | None = None, client: httpx.AsyncClient | Non
         return r
 
     # ------------------------------------------------------------ user API
+    @app.get("/api/credits")
+    async def api_credits():
+        return {"credits": credits_json(), "version": APP_VERSION}
+
+    @app.get("/api/features")
+    async def api_features(request: Request, user: dict = Depends(current_user)):
+        """Which built features are on: the apps hide what is off."""
+        fl = hub_of(request).features
+        return {"flags": fl.public(), "welcome": fl.on("custom_welcome"), "credits": fl.on("credits_footer")}
+
+    @app.get("/api/admin/features")
+    async def admin_features(request: Request, user: dict = Depends(admin_user)):
+        fl = hub_of(request).features
+        return {"cats": [{"id": k, "title": v[0]} for k, v in features.CATS.items()], "items": fl.view(), "counts": fl.counts()}
+
+    @app.post("/api/admin/features/{fid}")
+    async def admin_feature_set(fid: str, body: FeatureReq, request: Request, user: dict = Depends(admin_user)):
+        fl = hub_of(request).features
+        try:
+            if body.reset:
+                fl.reset(fid)
+            if body.state:
+                fl.set_state(fid, body.state)
+            if body.cfg:
+                fl.set_cfg(fid, **body.cfg)
+        except KeyError:
+            raise HTTPException(404, "רעיון לא מוכר")
+        except ValueError as e:
+            raise HTTPException(400, str(e))
+        return next(i for i in fl.view() if i["id"] == fid)
+
     @app.get("/api/me")
     async def me(request: Request, user: dict = Depends(current_user)):
         hub: Hub = hub_of(request)
