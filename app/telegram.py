@@ -39,12 +39,20 @@ class TG:
         self.client = client
         self.base = f"https://api.telegram.org/bot{token}/"
         self.on_sent = None          # cards.Cards: remembers the bot's messages (for "🧹 ניקוי הצ'אט")
+        from .panelnav import PanelNav
+        self.nav = PanelNav()        # 2.29.0 panel_prev_next: "⬅️ הקודם" / "הבא ➡️" under every panel
 
     perf = None                    # wave 8: telegram_flood_guard, tg_send_queue
 
     async def call(self, method: str, http_timeout: float = 30, **params):
         from .botstyle import apply as _style            # wave 6: bot_message_style, bot_button_icons
         params = _style(method, params)
+        nav = getattr(self, "nav", None)
+        if nav is not None:
+            try:
+                params = nav.before(method, params)
+            except Exception:  # noqa: BLE001 - the buttons must never break a send
+                pass
         for attempt in range(2):
             if self.perf is not None:
                 await self.perf.before_send(method)
@@ -64,6 +72,11 @@ class TG:
                     return False                              # bug_callback_expired: an old button; nothing to answer, not an error
                 raise err
             break
+        if nav is not None:
+            try:
+                nav.after(method, params, data["result"])
+            except Exception:  # noqa: BLE001
+                pass
         if self.on_sent and method in SENT_METHODS:
             try:
                 self.on_sent(method, params, data["result"])
@@ -98,12 +111,25 @@ class TG:
     async def send_photo_bytes(self, chat_id: int, data: bytes, caption: str = "", reply_markup: dict | None = None):
         import json as _json
         form = {"chat_id": str(chat_id), "caption": caption[:1020]}
+        nav = getattr(self, "nav", None)
+        p = {"chat_id": chat_id, "caption": caption[:1020], "reply_markup": reply_markup} if reply_markup else {}
+        if reply_markup and nav is not None:
+            try:
+                p = nav.before("sendPhoto", p)
+                reply_markup = p["reply_markup"]
+            except Exception:  # noqa: BLE001
+                pass
         if reply_markup:
             form["reply_markup"] = _json.dumps(reply_markup)
         r = await self.client.post(self.base + "sendPhoto", data=form, files={"photo": ("screen.jpg", data)}, timeout=60)
         j = r.json()
         if not j.get("ok"):
             raise TGError("sendPhoto", j.get("description", "unknown"), j.get("error_code", 0))
+        if p and nav is not None:
+            try:
+                nav.after("sendPhoto", p, j["result"])
+            except Exception:  # noqa: BLE001
+                pass
         return j["result"]
 
     async def download(self, file_id: str) -> bytes:

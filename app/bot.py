@@ -221,6 +221,27 @@ class Bot:
                     ac.step(self._entry_uid, self._entry[0], "done")                    # adv_exp_funnels
 
     # ------------------------------------------------------------------
+    async def _panel_nav(self, cb: dict, chat, data: str) -> None:
+        from .panelnav import strip
+        nav = getattr(self.tg, "nav", None)
+        msg = cb.get("message") or {}
+        mid = msg.get("message_id")
+        text = ""
+        if nav is None or not mid:
+            text = "אין מסך קודם בתפריט הזה"
+        elif not nav.enabled():
+            text = "התכונה כבויה כרגע"
+            try:                                                    # only our two buttons go; the menu stays
+                await self.tg.call("editMessageReplyMarkup", chat_id=chat, message_id=mid, reply_markup=strip(msg.get("reply_markup") or {}))
+            except TGError:
+                pass
+        else:
+            text = await nav.press(self.tg, chat, mid, -1 if data == "nv:p" else 1)
+        try:
+            await self.tg.call("answerCallbackQuery", callback_query_id=cb["id"], **({"text": text} if text else {}))
+        except TGError:
+            pass
+
     async def on_callback(self, cb: dict) -> None:
         uid = cb["from"]["id"]
         data = cb.get("data", "")
@@ -228,6 +249,9 @@ class Bot:
         if features.on("maintenance_mode") and not self.hub.is_admin(uid):
             await self.tg.call("answerCallbackQuery", callback_query_id=cb["id"],
                                text=str(features.cfg("maintenance_mode", "text"))[:180], show_alert=True)
+            return
+        if data in ("nv:p", "nv:n"):                                   # 2.29.0 panel_prev_next: the screen before / after
+            await self._panel_nav(cb, chat, data)
             return
         owner = regsf.callback_owner(data)
         if owner:

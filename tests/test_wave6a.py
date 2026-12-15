@@ -204,6 +204,9 @@ class CommunityTests(unittest.TestCase):
             self.assertIn(k, p)
 
     def test_changelog_reader(self):
+        from tests._tree import has
+        if not has("CHANGELOG_HE.md"):
+            self.skipTest("an update from the bot without the guides")
         d = latest_changes()
         self.assertTrue(d["version"][0].isdigit())
         self.assertTrue(d["lines"])

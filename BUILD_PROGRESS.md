@@ -2,7 +2,7 @@
 
 ## מצב נוכחי
 - גל נוכחי: 10
-- פריט אחרון שנבנה: גל 10 (30 רעיונות APK + 3 מגל 3) – כל הגלים הושלמו – 2.28.0
+- פריט אחרון שנבנה: כפתורי הקודם / הבא, הוראות הפעלה (MANUAL_HE.txt), תיקון בדיקות בעדכון מהבוט – 2.29.0
 - פריט הבא: אין. כל הגלים הושלמו
 
 ## הושלם
@@ -45,6 +45,7 @@
 | גל 9 חלק ג: 16 רעיונות (משתמש, ניסויים, תפעול, פיתוח) | 2.26.0 | app/adv_c.py, adv_c_web.py (FeatureLimitASGI, /api/ext), web/features.html, playground.html, my.html, scripts/feat.py | tests/test_wave9c.py + דפדפן |
 | גל 9 חלק ד: 16 רעיונות 🚀 (עוזר, קול, A/B, תנאים, חשיפה הדרגתית, סביבת בדיקה, קנרי, SDK, מחולל) | 2.27.0 | app/adv_d.py, adv_d_web.py, adv_expr.py, הוקים ב-Layouts.save_guards, PluginManager.extra_files, hub._override, features.js, adv-x.js, admin-core.js | tests/test_wave9d.py + דפדפן |
 | גל 10: 30 רעיונות APK + 3 מגל 3 (קיצורים, שיתוף אל האפליקציה, מסך פתיחה) | 2.28.0 | app/apk_x.py, apk_x_web.py, app/apk/native.py, template.py, factory._tpl, web/core/apk-x.js, web/sw.js, music/movies/index, adv-x.js (📱) | tests/test_wave10.py + דפדפן + javac |
+| panel_prev_next + MANUAL_HE.txt + תיקון updater | 2.29.0 | app/panelnav.py (ב-TG.call), bot._panel_nav, prevNext() ב-index.html, admin-x.js, admin-core.js, updater.allowed, tests/_tree.py | tests/test_panelnav.py + דפדפן + הרצה בתיקיית עדכון מדומה |
 | core_native_gate | 2.7.0 | X-App-Version/X-App-Caps, needs_update | AdapterTests |
 
 ## נתקע / דורש אישור
@@ -105,6 +106,8 @@
 - גל 10: הקוד הנייטיב (tools/apply_native.py, ג'אווה, מניפסט, gradle) רץ רק במכונת הבנייה של GitHub. כאן נבדק מול עץ אנדרואיד מדומה וקומפילציה מול ממשקים מדומים, לא בנייה אמיתית. אחרי הדלקה של תכונה מובנית צריך לבנות מחדש את האפליקציות (🛰 מתקדם ← 🔨 בנייה מחדש).
 - גל 10: push צריך פרויקט Firebase: google-services.json (נכנס לאפליקציה בבנייה) ומפתח service account (לשליחה, מוצפן בשרת).
 - גל 3 (shortcuts_home_screen, share_target, splash_branding) נבנו בגל 10. במיני-אפליקציה של טלגרם: קיצור = addToHomeScreen של טלגרם. share_target ו-splash_branding פועלים רק באפליקציה (בטלגרם אין יעד שיתוף, ומסך הטעינה נקבע ב-BotFather).
+
+- panel_prev_next: היסטוריית מסכים לכל הודעה, בזיכרון (3000 הודעות, 20 מסכים). חזרה מציגה צילום של המסך ולא מריצה שוב את הכפתור, כדי שפעולה (מחיקה, הורדה) לא תחזור. תפריט = 2 כפתורי callback ומעלה.
 
 ## החלטות ארכיטקטורה
 - המתגים הקיימים (`app/features`, טבלת meta `feat:<id>`) נשארים מקור תואם-לאחור; ה-registry החדש נבנה מעליהם עם דגל `registry_enabled`.

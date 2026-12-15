@@ -144,6 +144,12 @@ h3{font-size:var(--t18);font-weight:800;font-stretch:85%}
 .key .grow{flex:1;min-width:0}
 .st-ok{color:var(--ok)} .st-cool{color:var(--warn)} .st-off{color:var(--muted)}
 .seg{display:flex;gap:6px;margin:0 0 var(--s3);overflow-x:auto;scrollbar-width:none}
+.pnav-w{margin:var(--s4) 0 var(--s2)}
+.pnav-w .hint{margin:0 0 4px;font-size:12px}
+.pnav{display:flex;gap:8px}
+.pnav .btn{flex:1 1 0;min-width:0;display:flex;flex-direction:row;flex-wrap:nowrap;justify-content:center;gap:6px;padding:0 10px;white-space:nowrap}
+.pnav .btn .t{min-width:0;overflow:hidden;text-overflow:ellipsis}
+.pnav .btn .a{flex:none;font-size:18px;line-height:1}
 .seg::-webkit-scrollbar{display:none}
 .seg-b{flex:none;white-space:nowrap;background:var(--surface);border:1px solid var(--line);border-radius:999px;min-height:40px;
   padding:0 var(--s4);font-weight:700;font-size:var(--t14);color:var(--muted)}
@@ -491,10 +497,26 @@ const ADMIN_TABS = [["overview", "📊 סקירה"], ["models", "🧠 מודלי
 const TIER_HE = { fast: "מהיר וזול", balanced: "מאוזן", strong: "חזק" };
 const fmt = (n) => Number(n || 0).toLocaleString("he-IL");
 
+/* panel_prev_next (2.29.0): "→ הקודם" / "הבא ←" at the bottom of a panel with tabs. list = [[id, label], …].
+   In a right-to-left page the earlier tab is on the right, so is its button. At the ends it goes round. */
+function prevNext(list, cur, go, what) {
+  if (!(window.Features && Features.on("panel_prev_next")) || !list || list.length < 2) return null;
+  const i = Math.max(0, list.findIndex(([id]) => id === cur));
+  const p = list[(i - 1 + list.length) % list.length], n = list[(i + 1) % list.length];
+  const b = (t, l, arrow, id, first) => {
+    const a = h("span", { class: "a", "aria-hidden": "true" }, arrow), x = h("span", { class: "t" }, `${t}: ${l}`);
+    return h("button", { class: "btn ghost small", "aria-label": `${t}: ${l}`, onclick: () => { go(id); const m = document.querySelector("main"); if (m) m.scrollTop = 0; } }, first ? [a, x] : [x, a]);
+  };
+  what = what || "מעבר בין המסכים";
+  return h("div", { class: "pnav-w" }, h("p", { class: "hint" }, what),
+    h("nav", { class: "pnav", "aria-label": what }, b("הקודם", p[1], "→", p[0], true), b("הבא", n[1], "←", n[0], false)));
+}
+window.prevNext = prevNext;
 function adminShell(content) {
   const bar = h("div", { class: "seg", role: "tablist" }, ADMIN_TABS.map(([id, label]) =>
     h("button", { class: "seg-b", role: "tab", "aria-selected": String(state.adminTab === id), onclick: () => { state.adminTab = id; loadAdmin(); } }, label)));
-  $("#view").replaceChildren(bar, content);
+  const nav = prevNext(ADMIN_TABS, state.adminTab, (id) => { state.adminTab = id; loadAdmin(); }, "מעבר בין מסכי הניהול");
+  $("#view").replaceChildren(...[bar, content, nav].filter(Boolean));
 }
 window.onHubShare = (text, link) => { if (!link) return toast("לא נמצא קישור במה ששותף"); window.HUB_SHARED = link; setTab("make"); toast("הקישור מוכן. בחרו הורדה"); };
 async function loadAdmin() {

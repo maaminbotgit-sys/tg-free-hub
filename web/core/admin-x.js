@@ -768,6 +768,7 @@
       h("button", { class: "seg-b", role: "tab", "aria-selected": String(state.toolsTab === id), onclick: () => { state.toolsTab = id; loadAdmin(); } }, l)));
     let ver = null;                                                // version_everywhere (wave 8)
     try { const v = await api("/api/app/version"); if (v.show) ver = h("p", { class: "hint", style: "text-align:center;margin:2px 0 8px" }, "גרסה " + v.version); } catch {}
-    return h("div", {}, ver, bar, await VIEWS[state.toolsTab](d));
+    const nav = window.prevNext ? prevNext(SUB, state.toolsTab, (id) => { state.toolsTab = id; loadAdmin(); }, "מעבר בין מסכי הכלים") : null;
+    return h("div", {}, ver, bar, await VIEWS[state.toolsTab](d), nav);
   };
 })();

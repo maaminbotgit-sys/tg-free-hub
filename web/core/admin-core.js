@@ -649,7 +649,7 @@
     root.replaceChildren(
       h("div", { class: "sub", role: "tablist", style: "margin-top:4px" }, tabs().map(([id, l]) => h("button", { class: "seg-b", role: "tab", "aria-selected": String(S.tab === id), onclick: () => { S.tab = id; S.shown = PAGE; render(); } }, l))),
       ...[S.undo ? h("button", { class: "btn small", style: "margin-bottom:8px", onclick: undo }, "↩️ ביטול השינוי האחרון") : null,
-        body].filter(Boolean));
+        body, window.prevNext ? window.prevNext(tabs(), S.tab, (id) => { S.tab = id; S.shown = PAGE; render(); }, "מעבר בין מסכי התכונות") : null].filter(Boolean));
     banner(root);
     if (root.closest("main")) root.closest("main").scrollTop = y;
   }

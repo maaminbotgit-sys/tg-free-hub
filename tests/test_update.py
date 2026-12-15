@@ -210,8 +210,8 @@ class UpdaterTests(unittest.TestCase):
     def test_zip_checks(self):
         files, ignored = read_update(bot_zip("9.9.5"))
         self.assertIn("app/hub.py", files)
-        self.assertNotIn("README.md", files)
-        self.assertEqual(ignored, 1)
+        self.assertIn("README.md", files)                 # 2.29.0: the guides come with an update from the bot too
+        self.assertEqual(ignored, 0)
         bad = io.BytesIO()
         with zipfile.ZipFile(bad, "w") as z:
             z.writestr("../../etc/cron.d/x", "evil")

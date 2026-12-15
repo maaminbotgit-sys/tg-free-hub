@@ -25,8 +25,15 @@ from .version import APP_VERSION
 
 log = logging.getLogger("updater")
 
-ALLOWED_TOP = ("app/", "web/", "tests/")
+ALLOWED_TOP = ("app/", "web/", "tests/", "scripts/", "ideas_by_wave/")      # 2.29.0: scripts and the idea files too
 ALLOWED_FILES = ("requirements.txt",)
+
+
+def allowed(p: str) -> bool:
+    """What an update from Telegram installs: the code, plus the guides in the top folder (*.md and the manual)."""
+    if p.startswith(ALLOWED_TOP) or p in ALLOWED_FILES:
+        return True
+    return "/" not in p and p.lower().endswith((".md", ".txt")) and not p.startswith(".")
 REQUIRED = ("app/version.py", "app/main.py", "app/hub.py", "app/bot.py", "app/boot.py", "app/standalone.py",
             "web/index.html")
 MAX_ZIP = 20 * 2**20
@@ -111,7 +118,7 @@ def read_update(data: bytes) -> tuple[dict[str, bytes], int]:
         for p, b in files.items():
             if p.endswith(".py") and b"\x00" in b:
                 raise UpdateError(f"הקובץ {p[:60]} לא נראה כמו קוד פייתון. לא התקנתי כלום.")
-    used = {p: b for p, b in files.items() if p.startswith(ALLOWED_TOP) or p in ALLOWED_FILES}
+    used = {p: b for p, b in files.items() if allowed(p)}
     missing = [r for r in REQUIRED if r not in used]
     if missing:
         raise UpdateError("זה לא נראה כמו zip של הבוט הזה. חסר: " + ", ".join(missing[:4]))

@@ -155,7 +155,9 @@ LIVE = {"feature_flags_core", "title_clean_extra", "title_split_dual", "search_t
         "apk_force_update", "apk_biometric", "apk_native_share", "apk_clipboard_hint", "apk_network_aware", "apk_data_saver",
         "apk_crash_report", "apk_shrink", "apk_server_fallback", "apk_offline_autoretry", "apk_per_app_locale", "apk_edge_polish",
         # wave 3 ideas that waited for the APK pipeline
-        "shortcuts_home_screen", "share_target", "splash_branding"}
+        "shortcuts_home_screen", "share_target", "splash_branding",
+        # 2.29.0
+        "panel_prev_next"}
 # bugs that were fixed in the code itself (no switch needed)
 FIXED = {"bug_unused_imports", "bug_fstring_noplace",
          # 2.23.0 - wave 8 (part D): fixed in the code itself, tests, CI and developer files
@@ -166,7 +168,7 @@ FIXED = {"bug_unused_imports", "bug_fstring_noplace",
          "bug_timezone", "bug_music_quota_reset", "bug_zip_slip"}
 # switched on out of the box: safe fixes only. Everything that changes what users can do starts off.
 DEFAULT_ON = {"feature_flags_core", "title_clean_extra", "title_split_dual", "search_typo_tolerance", "home_cache",
-              "db_weekly_vacuum", "credits_footer"}
+              "db_weekly_vacuum", "credits_footer", "panel_prev_next"}
 # ideas that were already working in the music player before the switches existed: they start on (once), so an update
 # takes nothing away; the manager can turn them off from then on.
 EXISTING_ON = {"repeat_shuffle", "liked_songs", "recently_played", "artist_pages", "album_pages", "gapless_prefetch",

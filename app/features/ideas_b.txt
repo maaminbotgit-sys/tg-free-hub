@@ -88,6 +88,7 @@ share_target|שיתוף אל האפליקציה|קבלת קישור משיתוף
 bot_menu_buttons|תפריט פקודות מעודכן|setMyCommands לפי תפקיד.|polling.setup_commands קיים.
 card_progress_eta|זמן משוער במשימות|הצגת ETA בפסי התקדמות.|jobs.py: חישוב קצב.
 credits_footer|קרדיטים בבוט ובאפליקציה|שורת קרדיטים ב-/about, במסך העזרה ובאפליקציית הניהול.|app/credits.py, הפקודה /about ב-bot.py ונקודת /api/credits.
+panel_prev_next|כפתורי הקודם / הבא בכל פאנל|"⬅️ הקודם" ו"הבא ➡️" בתחתית כל תפריט בבוט ובכל פאנל בפאנל הניהול.|app/panelnav.py (היסטוריית מסכים לכל הודעה, ב-TG.call), ובאתר: prevNext() ב-index.html.
 # perf|⚡ ביצועים ואמינות
 home_cache|מטמון מסך הבית|מסך הבית נשמר דקה ולא מחושב בכל פתיחה.|catalog.home(): מטמון בזיכרון עם TTL.
 auto_source_fallback|מקור גיבוי אוטומטי|קובץ שנמחק מקבוצה נשלח מקבוצה אחרת או מהמחסן.|files.send_file: לולאת מקורות.
