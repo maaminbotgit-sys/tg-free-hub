@@ -8,6 +8,7 @@
 <title>הספרייה</title>
 <script src="https://telegram.org/js/telegram-web-app.js"></script>
 <script src="config.js"></script>
+<script src="applogin.js"></script>
 <script src="pull.js"></script>
 <style>
 @font-face{font-family:"Hall";src:url(fonts/opensans-he.woff) format("woff");font-weight:300 800;font-stretch:75% 100%;font-display:swap}
@@ -155,6 +156,11 @@ h3{font-size:var(--t18);font-weight:800;font-stretch:85%}
 #toast.show{opacity:1;transform:none}
 @media (prefers-reduced-motion:reduce){#toast{transition:none}}
 .login{max-width:380px;margin:12vh auto 0;display:grid;gap:var(--s3);padding:0 var(--s4)}
+.btn.primary{background:var(--primary);color:var(--primary-ink)}
+.btn.quiet{background:none;color:var(--muted);border:0}
+.spin{width:18px;height:18px;border-radius:50%;border:2px solid currentColor;border-inline-end-color:transparent;animation:rot .7s linear infinite}
+@keyframes rot{to{transform:rotate(360deg)}}
+@media (prefers-reduced-motion:reduce){.spin{animation-duration:2s}}
 .login h2{margin:0 0 4px;font-size:var(--t24);font-weight:800;font-stretch:85%}
 </style>
 </head>
@@ -194,7 +200,11 @@ if (tg) {
   try { tg.disableVerticalSwipes && tg.disableVerticalSwipes(); } catch {}
   try { const bg = theme === "light" ? "#F2F1EC" : "#0D0F14"; tg.setHeaderColor(bg); tg.setBackgroundColor(bg); } catch {}
 }
-if (!(tg && tg.initData)) document.querySelectorAll(".rooms a").forEach((a) => { a.href = a.getAttribute("href") + "?app=1"; });
+const QS = new URLSearchParams(location.search);
+const ADMIN_APP = QS.has("app") && QS.get("tab") === "admin";     // the separate management app (Android)
+if (QS.has("app")) document.querySelector(".rooms")?.remove();       // the Android apps are separate: no jumping between
+if (ADMIN_APP) { document.title = "ניהול הבוט"; $("#title").textContent = "ניהול"; }
+else if (!(tg && tg.initData)) document.querySelectorAll(".rooms a").forEach((a) => { a.href = a.getAttribute("href") + "?app=1"; });
 const BASE = (window.APP_CONFIG && APP_CONFIG.API_BASE || "").replace(/\/$/, "");
 const $ = (s) => document.querySelector(s);
 const state = { me: null, tab: "search", token: localStorage.getItem("hub_token") || "", providers: [], presets: {} };
@@ -233,6 +243,11 @@ async function api(path, opts = {}) {
 /* ---------------- login (APK / browser) ---------------- */
 function showLogin() {
   $("#tabs").classList.add("hidden"); $("#composer").classList.add("hidden");
+  if (window.AppLogin) {                       // one tap in the bot, like the movies and music apps
+    return AppLogin.show({ root: $("#view"), title: ADMIN_APP ? "ניהול הבוט" : "הספרייה",
+      icon: ADMIN_APP ? "icons/admin-192.png" : "icons/movies-192.png", base: BASE,
+      onDone: () => { state.token = AppLogin.token(); boot(); } });
+  }
   const id = h("input", { class: "field", inputmode: "numeric", placeholder: "מזהה טלגרם מספרי", "aria-label": "מזהה טלגרם", dir: "ltr" });
   const code = h("input", { class: "field hidden", inputmode: "numeric", placeholder: "קוד בן 6 ספרות", "aria-label": "קוד", dir: "ltr", maxlength: 6 });
   const go = h("button", { class: "btn" }, "שלח לי קוד בטלגרם");
@@ -648,9 +663,16 @@ async function boot() {
     $("#view").replaceChildren(h("p", { class: "empty" }, e.message)); return;
   }
   $("#count").textContent = Number(state.me.files || 0).toLocaleString("he-IL") + " קבצים";
-  if (state.me.can_apk) $("#apkLink").classList.remove("hidden");
+  if (state.me.can_apk) $("#apkLink")?.classList.remove("hidden");
   $("#tabs").classList.remove("hidden");
   $("#adminTab").classList.toggle("hidden", !state.me.is_admin);
+  if (ADMIN_APP && !state.me.is_admin) {
+    $("#tabs").classList.add("hidden");
+    return $("#view").replaceChildren(h("div", { class: "login" }, h("h2", {}, "למנהלים בלבד"),
+      h("p", { class: "hint" }, "אפליקציית הניהול נפתחת רק לחשבון של מנהל הבוט."),
+      h("button", { class: "btn ghost", onclick: () => { try { localStorage.removeItem("hub_token"); } catch {} location.reload(); } }, "כניסה עם חשבון אחר")));
+  }
+  if (ADMIN_APP && state.tab === "search") state.tab = "admin";
   setTab(state.tab);
 }
 document.querySelectorAll("#tabs button").forEach((b) => b.addEventListener("click", () => setTab(b.dataset.tab)));

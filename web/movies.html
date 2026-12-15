@@ -808,7 +808,7 @@ function showLogin() {
 }
 /* pull down from the top (or come back after a while): fresh catalog */
 window.PullRefresh && PullRefresh({
-  blocked: () => $("#sheet").classList.contains("open") || !!document.querySelector(".login"),
+  blocked: () => $("#sheet").classList.contains("open") || !!document.querySelector(".al-wrap, .login"),
   onRefresh: async () => {
     state.home = null;
     if (state.refresh) return state.refresh();
@@ -818,7 +818,12 @@ window.PullRefresh && PullRefresh({
       : (setTab(state.tab, false, true), null));
   },
 });
-/* the movies <-> music switch: keeps the app mode (outside Telegram) */
+/* the movies <-> music switch, inside Telegram. The Android apps are separate (one for movies, one for music),
+   so there the page shows its own title instead */
+if (new URLSearchParams(location.search).has("app")) {
+  document.querySelector(".switch")?.remove();
+  document.querySelector(".brand h1")?.classList.remove("sr");
+}
 document.querySelectorAll(".switch a[data-go]").forEach(a => {
   if (APP) a.href = a.getAttribute("href") + "?app=1";
   a.addEventListener("click", e => {

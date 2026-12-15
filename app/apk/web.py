@@ -63,6 +63,8 @@ def register(app, hub_of, current_user) -> None:
                 "private_default": f.private_default(uid), "self_url": s.public_url or "",
                 "movies_ready": (s.public_url or "").startswith("https://"),
                 "movies_app": (f.movies_row(uid) or {"id": 0})["id"] if connected else 0,
+                "bot_apps": {k: (f.bot_app_row(uid, k) or {"id": 0})["id"] if connected else 0
+                             for k in f.BOT_APPS if k != "admin" or user["is_admin"]},
                 "token_url": "https://github.com/settings/tokens/new?scopes=repo,workflow&description=apk-factory-bot",
                 "is_admin": user["is_admin"], "access": s.apk_access}
 
@@ -140,6 +142,19 @@ def register(app, hub_of, current_user) -> None:
         except ApkError as e:
             fail(e)
         return {"task": f.start_task(uid, "movies", lambda progress: f.movies_app(uid, progress=progress))}
+
+    @app.post("/api/apk/botapp/{kind}")
+    async def apk_bot_app(kind: str, request: Request, user: dict = Depends(apk_user)):
+        """One of the bot's own apps (movies, music, admin), each a separate Android app."""
+        f, uid = factory(request), user["id"]
+        if kind not in f.BOT_APPS or (kind == "admin" and not user["is_admin"]):
+            raise HTTPException(404, "אין אפליקציה כזו")
+        try:
+            f.bot_app_url(kind)
+            f.gh(uid)
+        except ApkError as e:
+            fail(e)
+        return {"task": f.start_task(uid, kind, lambda progress: f.bot_app(uid, kind, progress=progress))}
 
     @app.get("/api/apk/tasks/{tid}")
     async def apk_task(tid: str, request: Request, user: dict = Depends(apk_user)):

@@ -433,35 +433,59 @@ class Factory(MiniAppMixin):
             self._busy.discard(app_id)
 
     # ================================================================== the bot's own movies app
-    MOVIES_NAME = "סרטים ומוזיקה"          # one app, both pages (a switch at the top moves between them)
-    OLD_MOVIES_NAMES = ("הסרטים",)
+    # The bot's own pages as Android apps, three separate apps (each its own icon, package and sign-in).
+    # kind -> (name, slug, page, icon, older names to rename)
+    BOT_APPS = {
+        "movies": ("הסרטים", "movies", "movies.html?app=1", "movies.png", ("סרטים ומוזיקה",)),
+        "music": ("המוזיקה", "music", "music.html?app=1", "music.png", ()),
+        "admin": ("ניהול הבוט", "admin", "index.html?app=1&tab=admin", "admin.png", ()),
+    }
+    BOT_APP_HE = {"movies": "אפליקציית הסרטים", "music": "אפליקציית המוזיקה", "admin": "אפליקציית הניהול"}
+    MOVIES_NAME = BOT_APPS["movies"][0]
 
-    def movies_url(self) -> str:
+    def bot_app_url(self, kind: str = "movies") -> str:
         base = (self.hub.s.public_url or "").rstrip("/")
         if not base.startswith("https://"):
-            raise ApkError("כדי לבנות את אפליקציית הסרטים צריך כתובת ציבורית ב-https לבוט (PUBLIC_URL).")
-        return base + "/movies.html?app=1"
+            raise ApkError("כדי לבנות את האפליקציות של הבוט צריך כתובת ציבורית ב-https לבוט (PUBLIC_URL).")
+        return f"{base}/{self.BOT_APPS[kind][2]}"
 
-    def movies_row(self, uid: int):
+    def bot_app_row(self, uid: int, kind: str = "movies"):
+        page = "/" + self.BOT_APPS[kind][2].split("?")[0]
         for r in self.apps(uid):
-            if r["mode"] == "url" and "/movies.html" in (r["url"] or ""):
+            if r["mode"] == "url" and page in (r["url"] or ""):
                 return r
         return None
 
-    async def movies_app(self, uid: int, progress=None):
-        """One tap: the movies page as an Android app (login once through the bot). Built again = a new version."""
-        url = self.movies_url()
-        row = self.movies_row(uid)
+    async def bot_app(self, uid: int, kind: str = "movies", progress=None):
+        """One tap: a page of the bot as an Android app (sign in once through the bot). Built again = a new
+        version that installs over the old one."""
+        if kind not in self.BOT_APPS:
+            raise ApkError("אפליקציה לא מוכרת.")
+        if kind == "admin" and not self.hub.is_admin(uid):
+            raise ApkError("אפליקציית הניהול זמינה למנהלים בלבד.")
+        name, slug, _page, icon_file, old_names = self.BOT_APPS[kind]
+        url = self.bot_app_url(kind)
+        row = self.bot_app_row(uid, kind)
         if row:
-            if row["name"] in self.OLD_MOVIES_NAMES:       # 2.5.0: the movies app now holds the music too
-                self.db.x("UPDATE apk_apps SET name=? WHERE id=?", (self.MOVIES_NAME, row["id"]))
+            if row["name"] in old_names:              # 2.5.0 called the movies app "סרטים ומוזיקה"
+                self.db.x("UPDATE apk_apps SET name=? WHERE id=?", (name, row["id"]))
             return await self.upgrade(uid, row["id"], "rebuild" if row["url"] == url else "url", url=url,
                                       progress=progress)
         icon = None
-        p = Path(__file__).resolve().parent.parent.parent / "web" / "icons" / "movies.png"
+        p = Path(__file__).resolve().parent.parent.parent / "web" / "icons" / icon_file
         if p.exists():
             icon = p.read_bytes()
-        return await self.create(uid, self.MOVIES_NAME, "url", url=url, icon=icon, slug="movies", progress=progress)
+        return await self.create(uid, name, "url", url=url, icon=icon, slug=slug, progress=progress)
+
+    # the names the rest of the bot already uses for the movies app
+    def movies_url(self) -> str:
+        return self.bot_app_url("movies")
+
+    def movies_row(self, uid: int):
+        return self.bot_app_row(uid, "movies")
+
+    async def movies_app(self, uid: int, progress=None):
+        return await self.bot_app(uid, "movies", progress=progress)
 
     # ================================================================== upgrade
     async def _editable(self, gh: GitHub, row) -> tuple[list[dict], dict[str, dict]]:

@@ -127,20 +127,45 @@ class MoviesApp(unittest.TestCase):
         run(hub.apk.connect(1, TOKEN))
         b = run(hub.apk.movies_app(1))
         row = hub.apk.app(1, b["app_id"])
-        self.assertEqual((row["name"], row["url"], row["slug"]),
-                         ("סרטים ומוזיקה", "https://bot.example.com/movies.html?app=1", "movies"))
+        self.assertEqual((row["name"], row["url"], row["slug"]), ("הסרטים", "https://bot.example.com/movies.html?app=1", "movies"))
         self.assertIn("octo/apk-movies", gh.repos)
         self.assertTrue(row["icon"])                                # the film icon, not a letter
         gh.finish("octo/apk-movies")
         run(hub.apk.tick())
-        hub.db.x("UPDATE apk_apps SET name='הסרטים' WHERE id=?", (b["app_id"],))   # built before 2.5.0
+        hub.db.x("UPDATE apk_apps SET name='סרטים ומוזיקה' WHERE id=?", (b["app_id"],))   # what 2.5.0/2.5.1 built
         b2 = run(hub.apk.movies_app(1))
         self.assertEqual(b2["app_id"], b["app_id"])                 # the same app: a new version, not a new app
         self.assertEqual(b2["version"], "1.0.1")
         self.assertEqual(len(hub.apk.apps(1)), 1)
-        self.assertEqual(hub.apk.app(1, b["app_id"])["name"], "סרטים ומוזיקה")    # one app for movies and music
+        self.assertEqual(hub.apk.app(1, b["app_id"])["name"], "הסרטים")   # movies only again
         app_json = json.loads(gh.files("octo/apk-movies")["app.json"])
-        self.assertEqual(app_json["name"], "סרטים ומוזיקה")        # the new name reaches the build
+        self.assertEqual(app_json["name"], "הסרטים")                 # the name reaches the build
+
+    def test_three_separate_apps(self):
+        hub, tg, gh, ai = make_apk()
+        hub.s.public_url = "https://bot.example.com"
+        run(hub.apk.connect(1, TOKEN))
+        ids = {}
+        for kind in ("movies", "music", "admin"):
+            b = run(hub.apk.bot_app(1, kind))
+            ids[kind] = b["app_id"]
+        self.assertEqual(len(set(ids.values())), 3)                 # three apps, three packages
+        rows = {k: hub.apk.app(1, i) for k, i in ids.items()}
+        self.assertEqual(rows["music"]["url"], "https://bot.example.com/music.html?app=1")
+        self.assertEqual(rows["admin"]["url"], "https://bot.example.com/index.html?app=1&tab=admin")
+        self.assertEqual((rows["music"]["name"], rows["admin"]["name"]), ("המוזיקה", "ניהול הבוט"))
+        self.assertEqual(len({r["package"] for r in rows.values()}), 3)
+        self.assertEqual(hub.apk.bot_app_row(1, "music")["id"], ids["music"])
+        self.assertTrue(rows["admin"]["icon"])
+
+    def test_admin_app_is_for_admins_only(self):
+        hub, tg, gh, ai = make_apk(apk_access="users")
+        hub.s.public_url = "https://bot.example.com"
+        run(hub.apk.connect(2, TOKEN))
+        with self.assertRaises(ApkError):
+            run(hub.apk.bot_app(2, "admin"))
+        b = run(hub.apk.bot_app(2, "music"))                        # the music app is fine for a user
+        self.assertTrue(b["app_id"])
 
 
 class DownloadButtons(unittest.TestCase):

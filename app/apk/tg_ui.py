@@ -158,24 +158,39 @@ class ApkUI:
         apps = self.f.apps(uid)
         priv = self.f.private_default(uid)
         rows = [[_b("➕ אפליקציה חדשה", "ak:new"), _b(f"📋 האפליקציות שלי ({len(apps)})", "ak:list")],
-                [_b("🎬 אפליקציית הסרטים והמוזיקה" + (" (גרסה חדשה)" if self.f.movies_row(uid) else ""), "ak:movies")],
+                [_b("🎬 הסרטים" + (" ⟳" if self.f.bot_app_row(uid, "movies") else ""), "ak:movies"),
+                 _b("🎵 המוזיקה" + (" ⟳" if self.f.bot_app_row(uid, "music") else ""), "ak:botapp:music")]]
+        if self.hub.is_admin(uid):
+            rows[-1].append(_b("⚙️ ניהול" + (" ⟳" if self.f.bot_app_row(uid, "admin") else ""), "ak:botapp:admin"))
+        rows += [
                 [_b("🔒 ריפו חדש: פרטי" if priv else "🌍 ריפו חדש: ציבורי", "ak:defpriv"),
                  _b("🔄 ייבוא מ-GitHub", "ak:import")],
                 [_b("🔌 ניתוק GitHub", "ak:ghoff")]]
         if self.hub.s.public_url:
             rows.insert(0, [{"text": "🖥 פתיחה במיני אפליקציה", "web_app": {"url": self.hub.s.public_url + "/apk.html"}}])
-        await self.say(chat, f"📱 מפעל ה-APK\nמחובר ל-GitHub בתור @{login}\nאפליקציות: {len(apps)}", rows)
+        await self.say(chat, f"📱 מפעל ה-APK\nמחובר ל-GitHub בתור @{login}\nאפליקציות: {len(apps)}\n\n"
+                             "אפליקציות הבוט (כל אחת נפרדת): לחיצה בונה אותה. ⟳ = כבר נבנתה, ולחיצה בונה גרסה חדשה "
+                             "שמותקנת על הקודמת.", rows)
 
     async def movies_app(self, uid: int, chat: int) -> None:
-        """The movies page as an Android app, in one tap (a new version if it was built before)."""
+        await self.bot_app(uid, chat, "movies")
+
+    async def bot_app(self, uid: int, chat: int, kind: str) -> None:
+        """A page of the bot (movies, music, admin) as its own Android app, in one tap (a new version if it was
+        built before: it installs over the old one)."""
         if not self.f.token(uid):
             return await self.home(uid, chat)
-        self.f.movies_url()                            # no https address: a clear refusal before anything starts
-        again = bool(self.f.movies_row(uid))
-        progress = await self._progress(chat, "🎬 מכין את אפליקציית הסרטים והמוזיקה…" if not again else "🎬 מכין גרסה חדשה של אפליקציית הסרטים והמוזיקה (מותקנת על הקודמת)…")
+        if kind not in self.f.BOT_APPS or (kind == "admin" and not self.hub.is_admin(uid)):
+            return await self.say(chat, "האפליקציה הזו זמינה למנהלים בלבד.")
+        self.f.bot_app_url(kind)                       # no https address: a clear refusal before anything starts
+        name = self.f.BOT_APP_HE[kind]
+        icon = {"movies": "🎬", "music": "🎵", "admin": "⚙️"}[kind]
+        again = bool(self.f.bot_app_row(uid, kind))
+        progress = await self._progress(chat, f"{icon} מכין את {name}…" if not again else
+                                        f"{icon} מכין גרסה חדשה של {name} (מותקנת על הקודמת)…")
 
         async def go():
-            b = await self.f.movies_app(uid, progress=progress)
+            b = await self.f.bot_app(uid, kind, progress=progress)
             await self._started(chat, b, progress)
             await self.say(chat, "כשהאפליקציה מותקנת: פותחים אותה, לוחצים \"כניסה דרך טלגרם\" ומאשרים כאן בבוט. "
                                  "זה הכול, פעם אחת.")
@@ -461,7 +476,9 @@ class ApkUI:
             await self.say(chat, ("✅ יובאו: " + ", ".join(added)) if added else "לא נמצאו ריפואים חדשים לייבוא.",
                            [[_b("📋 האפליקציות שלי", "ak:list")]])
         elif action == "movies":
-            await self.movies_app(uid, chat)
+            await self.bot_app(uid, chat, "movies")
+        elif action == "botapp":
+            await self.bot_app(uid, chat, arg)
         elif action == "cancel":
             self.cancel(uid)
             await self.say(chat, "בוטל.")
