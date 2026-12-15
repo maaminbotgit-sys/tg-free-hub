@@ -69,7 +69,24 @@
             el("li", {}, el("b", {}, "1"), "לוחצים על הכפתור, וטלגרם נפתחת"),
             el("li", {}, el("b", {}, "2"), "בבוט לוחצים \"כן, זה אני\""),
             el("li", {}, el("b", {}, "3"), "חוזרים לכאן: הכניסה קורית לבד")),
-          el("button", { class: "btn primary", onclick: start }, "כניסה דרך טלגרם"), err);
+          el("button", { class: "btn primary", onclick: start }, "כניסה דרך טלגרם"), codeBtn, err);
+      }
+      /* link_devices: a 6-digit code from a device that is already signed in */
+      const codeBtn = el("button", { class: "btn quiet", style: "display:none", onclick: () => withCode() }, "יש לי קוד ממכשיר אחר");
+      call(base, "/api/auth/code").then((r) => { if (r.enabled) codeBtn.style.display = ""; }).catch(() => {});
+      function withCode() {
+        const inp = el("input", { class: "al-code", inputmode: "numeric", maxlength: "6", placeholder: "000000", "aria-label": "הקוד", autocomplete: "one-time-code",
+          style: "font-size:28px;letter-spacing:8px;text-align:center;width:100%;min-height:56px;border-radius:12px;border:1px solid var(--line-2,#444);background:var(--surface,#151922);color:var(--text,#eee)" });
+        const go = el("button", { class: "btn primary", onclick: async () => {
+          go.disabled = true;
+          try { const r = await call(base, "/api/auth/code", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ code: inp.value }) });
+            store.set(KEY, r.token); onDone && onDone(); }
+          catch (e) { err.textContent = e.message; go.disabled = false; }
+        } }, "כניסה");
+        body.replaceChildren(el("img", { src: icon, alt: "", width: "88", height: "88" }), el("h1", {}, "כניסה עם קוד"),
+          el("p", {}, "במכשיר שכבר מחובר: האזור שלי ← חשבון ← \"קוד לחיבור מכשיר\" (או /linkcode בבוט)."), inp, go,
+          el("button", { class: "btn quiet", onclick: () => idle() }, "חזרה"), err);
+        inp.focus();
       }
       function waiting() {
         body.replaceChildren(

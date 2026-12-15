@@ -1,0 +1,55 @@
+<!doctype html>
+<html lang="he" dir="rtl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#0D0F14">
+<title>הורדת האפליקציות</title>
+<script src="config.js"></script>
+<script src="core/qr.js"></script>
+<link rel="stylesheet" href="core/ui.css">
+<style>
+.apps{display:grid;gap:12px}
+.app{display:grid;grid-template-columns:auto 1fr;gap:14px;align-items:center;background:var(--surface);border:1px solid var(--line);border-radius:var(--r-lg);padding:14px}
+.app .ic{width:56px;height:56px;border-radius:14px;display:grid;place-items:center;font-size:24px;font-weight:800;color:#fff;overflow:hidden}
+.app .ic img{width:100%;height:100%}
+.app h2{margin:0;font-size:var(--t18)}
+.app .acts{grid-column:1/-1;display:flex;gap:12px;align-items:center;flex-wrap:wrap}
+.qr{background:#fff;border-radius:10px;padding:6px;line-height:0}
+@media (max-width:420px){.qr{display:none}}
+</style>
+</head>
+<body>
+<div class="top"><h1>הורדת האפליקציות</h1></div>
+<main class="wrap" id="view" aria-live="polite"><div class="sk" style="height:140px"></div></main>
+<script>
+"use strict";
+/* download_page: the public apps (APK factory, non-private, last good build) and the web links, each with a QR code
+   for opening on another phone. No sign-in. */
+const BASE = ((window.APP_CONFIG && APP_CONFIG.API_BASE) || "").replace(/\/$/, "");
+document.documentElement.dataset.theme = matchMedia("(prefers-color-scheme: light)").matches ? "light" : "dark";
+function el(tag, attrs, ...kids) { const e = document.createElement(tag); for (const [k, v] of Object.entries(attrs || {})) { if (k === "class") e.className = v; else if (v != null) e.setAttribute(k, v); } for (const c of kids) if (c != null) e.append(c.nodeType ? c : document.createTextNode(c)); return e; }
+const mb = (b) => b ? (b / 1048576).toFixed(1) + " MB" : "";
+function card(name, sub, url, color, iconB64, label) {
+  const ic = el("div", { class: "ic", "aria-hidden": "true" }); ic.style.background = color || "#334155";
+  if (iconB64) ic.append(el("img", { src: "data:image/png;base64," + iconB64, alt: "" })); else ic.textContent = (name || "?")[0];
+  const qr = el("div", { class: "qr", "aria-hidden": "true" }); try { qr.append(QR.svg(url, { size: 110, label: "QR: " + name })); } catch { qr.textContent = ""; }
+  return el("div", { class: "app" }, ic, el("div", {}, el("h2", {}, name), sub ? el("div", { class: "hint" }, sub) : null),
+    el("div", { class: "acts" }, el("a", { class: "btn", href: url, rel: "noopener" }, label), qr));
+}
+(async () => {
+  const v = document.getElementById("view");
+  try {
+    const r = await fetch(BASE + "/api/public/apps", { cache: "no-store" });
+    if (r.status === 404) return v.replaceChildren(el("div", { class: "state" }, el("h3", {}, "הדף כבוי כרגע")));
+    const d = await r.json();
+    const list = el("div", { class: "apps" });
+    d.apps.forEach((a) => list.append(card(a.name, [a.version ? "גרסה " + a.version : "", mb(a.size)].filter(Boolean).join(" · "), a.url, a.color, a.icon, "⬇️ הורדה (APK)")));
+    d.web.forEach((w) => list.append(card(w.name, "בלי התקנה", w.url, "#0E7466", "", "פתיחה")));
+    v.replaceChildren(list.children.length ? list : el("div", { class: "state" }, el("h3", {}, "עוד אין אפליקציות להורדה")),
+      el("p", { class: "hint" }, "באנדרואיד: אחרי ההורדה פותחים את הקובץ ומאשרים התקנה ממקור לא ידוע. QR מאפשר לפתוח בטלפון אחר."));
+  } catch { v.replaceChildren(el("div", { class: "state" }, el("h3", {}, "השרת לא עונה כרגע"))); }
+})();
+</script>
+</body>
+</html>

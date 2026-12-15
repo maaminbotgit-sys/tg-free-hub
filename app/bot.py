@@ -1,8 +1,10 @@
+import asyncio
 import logging
 import os
 import re
 import tempfile
 import time
+import urllib.parse
 
 from . import applogin, conversations
 from . import cards as cardlib
@@ -15,6 +17,7 @@ from .phone.tg_ui import PhoneTgUI
 from .ai.smart import MODE_HE, MODES
 from .ai.presets import PRESETS, key_problem
 from .ai.router import AllProvidersFailed, explain
+from .ai_x import AILimit
 from .hub import Hub, RateLimited
 from .jobs import JobError
 from .media.common import MediaError
@@ -22,6 +25,8 @@ from .movies import MovieError
 from .telegram import TGError
 from .tguser.history import HistoryError
 from . import features
+from .registry import surfaces as regsf
+from . import wave3
 from .credits import credits_text
 from .version import APP_VERSION
 from .tguser import store as tgstore
@@ -138,18 +143,48 @@ class Bot:
         self.dl_ui = DownloadUI(hub, self)
         self.selftest_ui = SelfTestUI(hub, self)
         self.home = HomeUI(hub, self)
+        from .my_ui import MyUI
+        self.my_ui = MyUI(hub, self)
+        from .movies.bot_extra import MoviesBotExtra
+        self.mv_extra = MoviesBotExtra(self)
+        from .community_bot import CommunityBot
+        self.cmb = CommunityBot(self)                     # wave 6 A
+        from .account_bot import AccountBot, register_entries as _acc_entries
+        self.acb = AccountBot(self)                       # wave 6 D
+        _acc_entries()
+        from .admin_more_bot import AdminMoreBot, register_entries as _am_entries
+        self.amb = AdminMoreBot(self)                     # wave 7 C
+        _am_entries()
+        from .ai_x_bot import AIXBot, register_entries as _ax_entries
+        self.axb = AIXBot(self)                           # wave 8 A
+        _ax_entries()
+        from .adv_bot import AdvBot, register_entries as _av_entries
+        self.avb = AdvBot(self)                           # wave 9
+        _av_entries()
         self.stores = StoresUI(hub, self)
         self.pending: dict[int, str] = {}      # what the next plain message means (search / video / download)
         self.remote = Remote(hub, self)
+        self._entry = None
 
     async def handle(self, update: dict) -> None:
+        perf = getattr(self.hub, "perf", None)
+        if perf is not None and perf.duplicate(update.get("update_id")):      # webhook_dedupe (wave 8)
+            return
         cb = update.get("callback_query") or {}
         msg = update.get("message") or cb.get("message") or {}
         chat = (msg.get("chat") or {}).get("id")
         cardlib.begin(chat, msg.get("message_id") if cb else None)
+        self._entry = None                                         # wave 9: the button / command being handled (self heal)
+        self._entry_uid = None
+        _t0 = time.perf_counter()
+        am = getattr(self.hub, "advm", None)
+        if am is not None:
+            am.seen("bot", ((update.get("message") or {}).get("from") or cb.get("from") or {}).get("id"))
         try:
             if "callback_query" in update:
                 await self.on_callback(update["callback_query"])
+            elif "inline_query" in update:                # @bot name of a movie (inline_share)
+                await self.mv_extra.inline(update["inline_query"])
             elif "channel_post" in update:
                 post = update["channel_post"]
                 cid = (post.get("chat") or {}).get("id")
@@ -163,6 +198,8 @@ class Bot:
                 await self.stores.on_my_chat_member(update["my_chat_member"])
             elif "message" in update:
                 await self.on_message(update["message"])
+            elif "poll_answer" in update:                 # polls: a vote in a poll the admin sent
+                self.hub.community.poll_answer(update["poll_answer"])
         except TGError as e:
             log.warning("telegram error: %s", e)
         except USER_ERRORS as e:            # a refusal the user should read (limits, missing setup), never a "bug"
@@ -171,7 +208,17 @@ class Bot:
                 await self.home.error(uid, chat, str(e))
         except Exception as e:  # noqa: BLE001
             log.exception("handler crashed")
+            am = getattr(self.hub, "advm", None)
+            if am is not None and self._entry:
+                am.entry_failed(self._entry[0], self._entry[1], f"{type(e).__name__}: {e}")
+            self._entry = None
             await self.hub.monitor.report(e, "טיפול בהודעה/כפתור")
+        finally:
+            ac = getattr(self.hub, "advc", None)
+            if ac is not None and self._entry:
+                ac.measure(self._entry[0], (time.perf_counter() - _t0) * 1000)          # adv_ops_perf_budget
+                if getattr(self, "_entry_uid", None):
+                    ac.step(self._entry_uid, self._entry[0], "done")                    # adv_exp_funnels
 
     # ------------------------------------------------------------------
     async def on_callback(self, cb: dict) -> None:
@@ -181,6 +228,98 @@ class Bot:
         if features.on("maintenance_mode") and not self.hub.is_admin(uid):
             await self.tg.call("answerCallbackQuery", callback_query_id=cb["id"],
                                text=str(features.cfg("maintenance_mode", "text"))[:180], show_alert=True)
+            return
+        owner = regsf.callback_owner(data)
+        if owner:
+            self._entry, self._entry_uid = (owner, data.split(":")[0][:20]), uid
+            am = getattr(self.hub, "advm", None)
+            if am is not None:
+                am.used(owner)
+        if owner and not self.hub.core.policy.effective(uid, owner, "bot"):
+            # a button of an idea that was switched off (or an old menu): a polite answer and the stale buttons go
+            await self.tg.call("answerCallbackQuery", callback_query_id=cb["id"], text="התכונה כבויה כרגע")
+            mid = (cb.get("message") or {}).get("message_id")
+            if mid:
+                try:
+                    await self.tg.call("editMessageReplyMarkup", chat_id=chat, message_id=mid,
+                                       reply_markup={"inline_keyboard": []})
+                except TGError:
+                    pass
+            return
+        if data.startswith("cm:") and await self.cmb.callback(uid, chat, data, cb["id"]):
+            return
+        if data.startswith("nt:") and await self.acb.callback(uid, chat, data, cb["id"]):
+            return
+        if data.startswith("am:") and await self.amb.callback(uid, chat, data, cb["id"]):
+            return
+        if data.startswith("av:") and await self.avb.callback(uid, chat, data, cb["id"]):
+            return
+        if data.startswith("dx:") and features.on("docs_in_bot"):      # wave 8 D: a guide as a file
+            import os as _os
+            from .devtools import DOCS, ROOT
+            name = data[3:] + ".md"
+            if name in DOCS and _os.path.exists(_os.path.join(ROOT, name)):
+                with open(_os.path.join(ROOT, name), "rb") as f:
+                    await self.tg.send_document_bytes(chat, name, f.read(), caption="📄 " + name)
+            await self.tg.call("answerCallbackQuery", callback_query_id=cb["id"])
+            return
+        if data.startswith("sx:"):                                     # wave 8 C: two-admin approval, consent
+            p = data.split(":")
+            toast = ""
+            if p[1] in ("ok", "no") and len(p) > 2 and self.hub.is_admin(uid):
+                toast = self.hub.sec.approve(int(p[2]), uid, p[1] == "ok")
+            elif p[1] == "consent":
+                self.hub.sec.consent(uid)
+                toast = "✅ תודה!"
+            await self.tg.call("answerCallbackQuery", callback_query_id=cb["id"], text=toast[:180])
+            return
+        if data.startswith("ax:") and self.hub.is_allowed(uid) and await self.axb.callback(uid, chat, data, cb["id"]):
+            return
+        if data.startswith("uca:") and self.hub.is_admin(uid):      # an access request: approve / refuse
+            from .registry import RegistryError
+            from .registry.notify import tell_decision
+            _, rid, ans = (data.split(":") + ["", ""])[:3]
+            try:
+                r = self.hub.core.ucx.decide(int(rid), ans in ("y", "a"), uid, "arrange" if ans == "a" else "hide")
+                toast = "כבר טופל" if r.get("already") else ("אושר" if r["status"] == "approved" else "נדחה")
+                if not r.get("already"):
+                    await tell_decision(self.hub, r)
+            except (RegistryError, ValueError) as e:
+                toast = str(e)[:150]
+            await self.tg.call("answerCallbackQuery", callback_query_id=cb["id"], text=toast)
+            mid = (cb.get("message") or {}).get("message_id")
+            if mid:
+                try:
+                    await self.tg.call("editMessageReplyMarkup", chat_id=chat, message_id=mid, reply_markup={"inline_keyboard": []})
+                except TGError:
+                    pass
+            return
+        if data.startswith("ntc:") and self.hub.is_allowed(uid):     # "קראתי" on a forced notice
+            try:
+                self.hub.core.ucx.ack(uid, int(data[4:]))
+            except ValueError:
+                pass
+            await self.tg.call("answerCallbackQuery", callback_query_id=cb["id"], text="תודה")
+            mid = (cb.get("message") or {}).get("message_id")
+            if mid:
+                try:
+                    await self.tg.call("editMessageReplyMarkup", chat_id=chat, message_id=mid, reply_markup={"inline_keyboard": []})
+                except TGError:
+                    pass
+            return
+        if data.startswith("mpl:") and self.hub.is_allowed(uid):    # save / join a shared playlist
+            _, act, tok = (data.split(":", 2) + ["", ""])[:3]
+            try:
+                x = self.hub.music.x
+                x.save_shared(uid, tok) if act == "s" else x.join(uid, tok)
+                toast = "נשמר אצלך ✅" if act == "s" else "הצטרפת לעריכה 🤝"
+            except ValueError as e:
+                toast = str(e)[:150]
+            await self.tg.call("answerCallbackQuery", callback_query_id=cb["id"], text=toast)
+            return
+        if data.startswith("my:") and self.hub.is_allowed(uid):
+            toast = await self.my_ui.on_callback(uid, chat, data)
+            await self.tg.call("answerCallbackQuery", callback_query_id=cb["id"], text=(toast or "")[:180])
             return
         if data.startswith("lg:") and self.hub.is_admin(uid):
             toast = await self.remote.on_login_callback(uid, chat, data)
@@ -255,6 +394,8 @@ class Bot:
             toast = await self.model_pick(uid, chat, data[4:], (cb.get("message") or {}).get("message_id"))
             await self.tg.call("answerCallbackQuery", callback_query_id=cb["id"], text=(toast or "")[:180])
             return
+        if data.startswith(("mvq:", "mvk:", "mvc:")) and self.hub.is_allowed(uid):
+            return await self.mv_extra.on_callback(uid, chat, data, cb["id"])
         if data.startswith(("mv:", "mvs:", "mvss:", "mvl:")) and self.hub.is_allowed(uid):
             await self.movie_callback(uid, chat, data, cb["id"])
             return
@@ -268,8 +409,28 @@ class Bot:
         else:
             await self.tg.call("answerCallbackQuery", callback_query_id=cb["id"])
 
+    async def _forced_notices(self, uid: int, chat: int) -> None:
+        """adv_uc_forced_notices: a notice nobody can hide, shown until the user taps "קראתי" (again after 10 min)."""
+        try:
+            pend = self.hub.core.ucx.pending_notices(uid)
+        except Exception:  # noqa: BLE001 - never block a message because of this
+            return
+        if wave3.muted(self.hub.db, uid):
+            return
+        shown = self.__dict__.setdefault("_notice_shown", {})
+        for n in pend[:2]:
+            if time.time() - shown.get((uid, n["id"]), 0) < 600:
+                continue
+            shown[(uid, n["id"])] = time.time()
+            await self.tg.send_message(chat, "📢 " + n["text"],
+                                       reply_markup={"inline_keyboard": [[{"text": "✅ קראתי", "callback_data": f"ntc:{n['id']}"}]]})
+
     async def on_message(self, m: dict) -> None:
         if m["chat"]["type"] != "private":
+            if m["chat"]["type"] in ("group", "supergroup") and (m.get("text") or "").startswith("/"):
+                await self.hub.community.on_group(m)     # group_bot_commands: /movie in a group
+            elif m["chat"]["type"] in ("group", "supergroup") and features.on("ai_group_mode"):
+                await self.group_ai(m)                   # wave 8: the assistant answers when it is mentioned
             return
         uid = m["from"]["id"]
         chat = m["chat"]["id"]
@@ -279,11 +440,50 @@ class Bot:
         if features.on("maintenance_mode") and not self.hub.is_admin(uid):
             await self.tg.send_message(chat, features.cfg("maintenance_mode", "text"))
             return
+        if self.hub.admin.is_blocked(uid) and not self.hub.is_owner(uid):     # user_block: no access request either
+            await self.tg.send_message(chat, self.hub.admin.text("blocked"))
+            return
         if not self.hub.is_allowed(uid):
-            await self.tg.send_message(chat, "⛔ אין לך הרשאה להשתמש בבוט הזה. שלחתי למנהל בקשה לאישור.")
+            await self.tg.send_message(chat, self.hub.admin.text("not_allowed"))
             await self.remote.access_request(m)
             return
+        await self._forced_notices(uid, chat)
+        try:                                              # wave 6: users, streaks, badges, invites, welcome back
+            await self.hub.community.on_private(uid, m.get("from") or {}, text,
+                                                lambda t, mk=None: self.tg.send_message(chat, t, **({"reply_markup": mk} if mk else {})))
+        except Exception as e:  # noqa: BLE001 - never blocks the message itself
+            log.warning("community: %s", e)
 
+        if m.get("voice") and features.on("voice_command"):             # wave 8: speak instead of typing
+            try:
+                data = await self.tg.download(m["voice"]["file_id"])
+                said = await self.hub.aix.transcribe(data, m["voice"].get("mime_type") or "audio/ogg")
+            except Exception as e:  # noqa: BLE001
+                return await self.tg.send_message(chat, f"🎙 לא הצלחתי להבין את ההקלטה. {e}")
+            if not said:
+                return await self.tg.send_message(chat, "🎙 לא נשמע כלום בהקלטה.")
+            await self.tg.send_message(chat, f"🎙 \"{said[:300]}\"")
+            return await self.ai(uid, chat, said)
+        if m.get("photo") and not caption and features.on("ai_image_understand") and not self.apk_ui.flows.get(uid):
+            caption = "/poster"                                          # wave 8: any photo is read as a poster
+        if m.get("photo") and caption.split()[:1] == ["/poster"] and (features.on("image_search_poster") or features.on("ai_image_understand")):
+            from .movies.search_web import poster_title
+            try:
+                data = await self.tg.download(m["photo"][-1]["file_id"])
+            except Exception:  # noqa: BLE001
+                return await self.tg.send_message(chat, "❌ לא הצלחתי להוריד את התמונה.")
+            title = await poster_title(self.hub, "image/jpeg", data)
+            if not title:
+                return await self.tg.send_message(chat, "🤔 לא זיהיתי את הכותר בתמונה. נסו צילום ברור יותר של הפוסטר.")
+            await self.tg.send_message(chat, f"🖼 נראה כמו: {title}")
+            return await self.movies_search(uid, chat, title)
+        if self.hub.is_admin(uid) and m.get("audio") and caption.startswith("/replace") and features.on("replace_song_file"):
+            arg = caption.split()[1] if len(caption.split()) > 1 else ""
+            try:
+                self.hub.music.x.replace_file(int(arg), m["audio"], chat, m["message_id"])
+                return await self.tg.send_message(chat, f"✅ הקובץ של שיר {arg} הוחלף.")
+            except (ValueError, TypeError) as e:
+                return await self.tg.send_message(chat, f"❌ {e}. שימוש: קובץ שמע עם הכיתוב /replace מספר_השיר")
         if self.hub.is_admin(uid) and m.get("contact"):          # "send my number" button of /login
             return await self.remote.handle_contact(uid, chat, m["contact"])
         if self.hub.is_admin(uid) and text and self.pending.get(uid, "").startswith("login_") \
@@ -375,6 +575,21 @@ class Bot:
             await self.home.help(uid, chat, data[3:] or "home")
             return ""
         act = data[3:]
+        if act == "last":                                  # last_chat_memory: "↩️ להמשיך"
+            last = wave3.last(self.hub.db, uid)
+            if last:
+                await self.command(uid, chat, last)
+            return ""
+        if act == "hidekb" and features.on("hide_keyboard"):
+            await self.tg.send_message(chat, "⌨️ המקלדת הוסתרה.", reply_markup={"remove_keyboard": True})
+            await self.tg.send_message(chat, "כדי להחזיר אותה:", reply_markup={"inline_keyboard": [[{"text": "⌨️ החזרת המקלדת", "callback_data": "hm:showkb"}]]})
+            return "הוסתרה"
+        if act == "surprise":
+            await self.command(uid, chat, "/surprise")
+            return ""
+        if act == "showkb":
+            await self.home.give_keyboard(uid, chat, "⌨️ המקלדת חזרה.")
+            return ""
         if act == "home":
             await self.home.home(uid, chat)
         elif act == "reset":
@@ -451,9 +666,14 @@ class Bot:
         return await self.home.help(uid, chat)
 
     async def pending_action(self, uid: int, chat: int, kind: str, text: str) -> None:
+        if kind.startswith("nt_") and await self.acb.pending(uid, chat, kind, text):
+            return
+        if kind == "feedback":
+            return await self.command(uid, chat, "/feedback " + text)
         if kind == "search":
             return await self.command(uid, chat, "/search " + text)
         if kind == "movies":
+            wave3.remember(self.hub.db, uid, "/movies " + text)
             return await self.movies_search(uid, chat, text)
         if kind == "phone_goal":
             return await self.phone_start(chat, text)
@@ -518,6 +738,11 @@ class Bot:
                                                                 {"text": "❌ ביטול", "callback_data": "h:cancel"}]]})
         elif action == "forgetyes":
             n = conversations.forget(self.hub.db, uid)
+            if features.on("privacy_forget_me"):                # wave 8: everything personal, not only the chat
+                self.hub.reset_history(uid)
+                more = self.hub.sec.forget(uid)
+                return await self._send(chat, f"🗑 נמחקו {n} הודעות ועוד {sum(more.values())} רשומות אישיות "
+                                              f"({len(more)} סוגים: היסטוריה, רשימות, חיפושים, התראות…). החשבון עצמו נשאר.")
             await self._send(chat, f"🗑 נמחקו {n} הודעות.")
         else:
             await self._send(chat, "בוטל.")
@@ -527,19 +752,144 @@ class Bot:
         rest = parts[1].strip() if len(parts) > 1 else ""
         admin = self.hub.is_admin(uid)
 
+        if features.on("bot_aliases") and cmd in wave3.ALIASES:       # /s /r /m …
+            cmd = wave3.ALIASES[cmd]
+        if rest and cmd in ("/search", "/movies", "/dl", "/music"):
+            wave3.remember(self.hub.db, uid, f"{cmd} {rest}")
+        owner = regsf.command_owner(cmd[1:])
+        if owner and not self.hub.core.policy.effective(uid, owner, "bot"):
+            return await self._send(chat, "התכונה כבויה כרגע.")
+        if owner:
+            self._entry, self._entry_uid = (owner, cmd[1:]), uid
+            am = getattr(self.hub, "advm", None)
+            if am is not None:
+                am.used(owner)
+                if am.broken(owner, cmd[1:]) and not admin:                 # adv_adapt_self_heal
+                    return await self._send(chat, "הפקודה הזו מושבתת זמנית בגלל תקלה. המנהל קיבל הודעה.")
+            ac = getattr(self.hub, "advc", None)
+            if ac is not None:
+                if not ac.allow(owner, f"u{uid}"):                         # adv_ops_rate_by_feature
+                    return await self._send(chat, "יותר מדי בקשות לתכונה הזו. נסו שוב בעוד דקה.")
+                ac.step(uid, owner, "tap")
+                await self.avb.after_command(uid, chat, owner)              # adv_exp_feedback_inline (once)
+        if cmd == "/my":
+            return await self.my_ui.screen(uid, chat)
+        if await self.cmb.command(uid, chat, cmd, rest):
+            return
+        if cmd == "/docs" and features.on("docs_in_bot"):              # wave 8: the guides, inside the bot
+            docs = self.hub.dev.docs()
+            rows = [[{"text": f"📄 {d['title'][:40]}", "callback_data": f"dx:{d['name'][:-3]}"}] for d in docs]
+            return await self._send(chat, "📚 המדריכים של הבוט (לחיצה שולחת את הקובץ):" if docs else "אין מדריכים.", reply_markup={"inline_keyboard": rows})
+        if cmd == "/examples" and features.on("plugin_examples") and self.hub.is_admin(uid):
+            for x in self.hub.dev.examples():
+                await self.tg.send_document_bytes(chat, f"{x['name']}.py", x["code"].encode("utf-8"),
+                                                  caption=f"🧩 {x['doc']}\nלהתקנה: שלחו את הקובץ חזרה עם הכיתוב /addcode {x['name']}")
+            return
+        if await self.amb.command(uid, chat, cmd, rest):
+            return
+        if await self.avb.command(uid, chat, cmd, rest):
+            return
+        if await self.axb.command(uid, chat, cmd, rest):
+            return
+        if await self.acb.command(uid, chat, cmd, rest):
+            return
+        if cmd == "/start" and re.fullmatch(r"mv_\d+(_s\d+)?", rest):              # a link to a title (or one season)
+            mid, _, season = rest[3:].partition("_s")
+            if season and features.on("season_deeplink"):
+                return await self.movie_callback(uid, chat, f"mvss:{mid}:{season}", None)
+            return await self.movie_callback(uid, chat, f"mv:{mid}", None)
+        if cmd in ("/mylist", "/request", "/sent", "/kids") and await self.mv_extra.command(uid, chat, cmd, rest):
+            return
+        if cmd == "/start" and re.fullmatch(r"sg_\d+(_t\d+)?", rest) and features.on("song_share_link"):   # a song link
+            tid = int(rest[3:].split("_t")[0])
+            mu = self.hub.music
+            r = mu.row(tid)
+            if not r:
+                return await self._send(chat, "השיר לא נמצא.")
+            if self.s.public_url:
+                at = rest.split("_t")[1] if "_t" in rest and features.on("song_link_time") else ""
+                url = f"{self.s.public_url}/music.html#t={tid}" + (f"&at={at}" if at else "")
+                await self._send(chat, f"🎵 {r['title']} · {r['artist']}", reply_markup={"inline_keyboard": [[{"text": "▶️ לנגן", "web_app": {"url": url}}]]})
+            if r["status"] == "ready":
+                await mu.send_to_chat(uid, tid)
+            return
+        if cmd == "/start" and rest.startswith("pl_") and features.on("playlist_share"):          # a shared playlist
+            tok = rest[3:]
+            try:
+                sh = self.hub.music.x.shared(tok)
+            except ValueError as e:
+                return await self._send(chat, f"❌ {e}")
+            rows = [[{"text": "💾 שמור אצלי", "callback_data": f"mpl:s:{tok}"[:64]}]]
+            if features.on("collab_playlist"):
+                rows[0].append({"text": "🤝 הצטרף לעריכה", "callback_data": f"mpl:j:{tok}"[:64]})
+            return await self._send(chat, f"🎶 פלייליסט ששיתפו איתך: {sh['name']} ({len(sh['rows'])} שירים)", reply_markup={"inline_keyboard": rows})
+        if cmd == "/replace" and admin and features.on("replace_song_file"):
+            return await self._send(chat, "שולחים את קובץ השיר הנכון, ובכיתוב: /replace מספר_השיר")
+        if cmd == "/surprise" and features.on("surprise_me"):
+            r = wave3.surprise(self.hub.db, uid)
+            if not r:
+                return await self._send(chat, "🎲 אין עוד מה להציע: קיבלת כבר הכל! 🎉")
+            return await self.movie_callback(uid, chat, f"mv:{r['id']}", None)
+        if cmd == "/dnd" and features.on("bot_dnd"):
+            if rest in ("off", "כבוי", "0"):
+                wave3.set_dnd(self.hub.db, uid, 0)
+                return await self._send(chat, "🔔 ההשתקה בוטלה.")
+            try:
+                hours = float(rest or 3)
+            except ValueError:
+                return await self._send(chat, "שימוש: /dnd 3 (שעות) או /dnd off")
+            wave3.set_dnd(self.hub.db, uid, hours)
+            return await self._send(chat, f"🔕 הבוט לא ישלח לך הודעות יזומות ב-{hours:g} השעות הקרובות. מה שתבקש יענה כרגיל. ביטול: /dnd off")
+        if cmd == "/feedback" and features.on("quick_feedback_btn"):
+            text = " ".join(rest.split())[:1000]
+            if len(text) < 2:
+                self.pending[uid] = "feedback"
+                return await self._send(chat, "💬 מה תרצו לספר? כתבו בהודעה אחת, והיא תגיע למנהל.")
+            await self.hub.notify_admins(f"💬 משוב ממשתמש {uid}:\n{text}")
+            return await self._send(chat, self.hub.admin.text("feedback_thanks"))
+        if cmd == "/notice" and admin:
+            from .registry import RegistryError
+            if not rest:
+                act = self.hub.core.ucx.notices()
+                return await self._send(chat, "📢 הודעות חובה פעילות:\n" + ("\n".join(f"#{n['id']} · {n['acks']} קראו · {n['text'][:80]}" for n in act)
+                                                                         if act else "אין.") + "\n\nחדשה: /notice הטקסט · סיום: /notice end מספר")
+            if rest.startswith("end "):
+                self.hub.core.ucx.end_notice(int(rest[4:].strip() or 0)) if rest[4:].strip().isdigit() else None
+                return await self._send(chat, "ההודעה הסתיימה.")
+            try:
+                n = self.hub.core.ucx.add_notice(rest, uid)
+            except RegistryError as e:
+                return await self._send(chat, f"❌ {e}")
+            return await self._send(chat, f"📢 הודעה #{n['id']} תוצג לכל המשתמשים עד שיאשרו שקראו.")
         if cmd == "/menu":
             return await self.home.more(uid, chat)
         if cmd == "/history":
             return await self.history_screen(uid, chat, int(rest) if rest.isdigit() else 10)
         if cmd == "/forgetme":
             return await self.history_callback(uid, chat, "forget")
+        if cmd == "/mydata" and features.on("data_export_user"):           # wave 8: all my data, one file
+            import json as _json
+            data = _json.dumps(self.hub.sec.export(uid), ensure_ascii=False, indent=1, default=str).encode("utf-8")
+            return await self.tg.send_document_bytes(chat, "my-data.json", data, caption="📦 כל המידע שלך שנשמר בבוט")
+        if cmd == "/terms" and features.on("terms_privacy_pages"):
+            base = self.s.public_url
+            return await self._send(chat, "📜 תנאי השימוש ומדיניות הפרטיות" + (f":\n{base}/terms.html\n{base}/privacy.html" if base else " זמינים באפליקציה."))
         if cmd == "/start" and rest.startswith("applogin_"):
             return await self.app_login_ask(uid, chat, rest[len("applogin_"):])
         if cmd == "/start":
             who = getattr(self, "_from", {}) or {}
             await self.home.home(uid, chat, who.get("first_name", ""), keyboard=True)
+            if self.hub.sec.needs_consent(uid):                         # terms_privacy_pages (wave 8): one tap, once
+                base = self.s.public_url
+                await self.tg.send_message(chat, "📜 השימוש בבוט כפוף לתנאי השימוש ולמדיניות הפרטיות" +
+                                           (f":\n{base}/terms.html\n{base}/privacy.html" if base else "."),
+                                           reply_markup={"inline_keyboard": [[{"text": "✅ קראתי ואני מסכים/ה", "callback_data": "sx:consent"}]]})
             if features.on("custom_welcome") and features.cfg("custom_welcome", "text"):
                 await self.tg.send_message(chat, str(features.cfg("custom_welcome", "text")))
+            elif features.on("branding") and self.hub.admin.branding().get("welcome"):       # branding (wave 7)
+                await self.tg.send_message(chat, self.hub.admin.branding()["welcome"])
+            if features.on("edit_all_texts") and self.hub.admin.text("welcome_extra"):
+                await self.tg.send_message(chat, self.hub.admin.text("welcome_extra"))
             return
         if cmd == "/about":
             return await self._send(chat, credits_text(APP_VERSION))
@@ -900,7 +1250,7 @@ class Bot:
                 parts = rest.split()
                 if len(parts) != 3:
                     return await self._send(chat, "שימוש: /clip קישור התחלה סוף\nלדוגמה: /clip https://... 1:30 2:10")
-                job = jobs.start_clip(uid, *parts)
+                jobs.start_clip(uid, *parts)                   # bug_unused_job_var: its live card is the answer (like /video)
             else:  # /video
                 lang = (re.search(r"-l\s+(\w+)", rest) or [None, "he"])[1]
                 n = int((re.search(r"-n\s+(\d+)", rest) or [None, 6])[1])
@@ -990,8 +1340,25 @@ class Bot:
 
     async def movies_search(self, uid: int, chat: int, q: str) -> None:
         found = self.hub.movies.search(q, 10)
+        sx = self.hub.movies.searchx
+        if not found and features.on("translit_search"):          # wave 6: the AI's guess for a Hebrew spelling
+            guess = await sx.ai_translit(self.hub.router, q)
+            if guess:
+                found = self.hub.movies.search(guess, 10)
         if not found:
-            return await self._send(chat, f"🔎 לא מצאתי סרט או סדרה בשם \"{q}\". נסה מילה אחרת, באנגלית או בעברית.")
+            rows = []
+            dym = sx.did_you_mean(q) if features.on("did_you_mean") else ""
+            if dym:
+                rows.append([{"text": f"🔎 {dym}", "callback_data": f"mvl:q:{dym}"[:64]}])
+            if features.on("search_alert"):
+                sx.alert(uid, q)
+                return await self._send(chat, f"🔎 לא מצאתי \"{q}\"." + (f" התכוונת ל{dym}?" if dym else "")
+                                        + "\n🔔 אודיע לך כשמשהו כזה ייכנס לקטלוג.", **({"reply_markup": {"inline_keyboard": rows}} if rows else {}))
+            if dym:
+                return await self._send(chat, f"🔎 לא מצאתי \"{q}\". התכוונת ל{dym}?", reply_markup={"inline_keyboard": rows})
+            self.hub.admin.log_search(uid, q, 0, "bot")
+            return await self._send(chat, self.hub.admin.text("movie_not_found", q=q))
+        self.hub.admin.log_search(uid, q, len(found), "bot")
         await self._send(chat, f"🔎 {len(found)} תוצאות עבור \"{q}\". בחר:", reply_markup=_kb_movies(found))
 
     async def movie_callback(self, uid: int, chat: int, data: str, cb_id: str) -> None:
@@ -1007,9 +1374,14 @@ class Bot:
                 await mv.send(int(arg), uid)
             except MovieError as e:
                 await self._send(chat, f"❌ {e}")
+                return
+            await self.mv_extra.after_send(uid, chat, int(arg))
             return
-        await self.tg.call("answerCallbackQuery", callback_query_id=cb_id)
+        if cb_id:
+            await self.tg.call("answerCallbackQuery", callback_query_id=cb_id)
         if kind == "mvl":
+            if arg.startswith("q:"):                              # "did you mean": search the suggested name
+                return await self.movies_search(uid, chat, arg[2:])
             if arg == "search":
                 self.pending[uid] = "movies"
                 return await self._send(chat, "🔎 איזה סרט או סדרה לחפש? כתוב שם (בעברית או באנגלית).")
@@ -1024,7 +1396,7 @@ class Bot:
             rows = [[{"text": f"📥 {x['label']}" + (f" · {x['quality']}" if x["quality"] else "") +
                       (f" · {x['size']}" if x["size"] else ""), "callback_data": f"mvs:{x['id']}"}] for x in eps]
             return await self._send(chat, f"📺 {it['title']} · עונה {season}", reply_markup={"inline_keyboard": rows})
-        it = mv.item(int(arg))
+        it = self.hub.account.sort_sources(uid, mv.item(int(arg)))      # content_lang_pref
         if not it:
             return await self._send(chat, "הכותר לא נמצא.")
         head = f"{'📺' if it['type'] == 'series' else '🎬'} {it['title']}" + (f" ({it['year']})" if it["year"] else "")
@@ -1038,7 +1410,7 @@ class Bot:
         else:
             rows = [[{"text": f"📥 {x['label']}" + (f" · {x['quality']}" if x["quality"] else "") +
                       (f" · {x['size']}" if x["size"] else ""), "callback_data": f"mvs:{x['id']}"}] for x in it["sources"][:10]]
-        kb = {"inline_keyboard": rows}
+        kb = {"inline_keyboard": rows + self.mv_extra.item_rows(uid, it) + self.axb.title_row(it)}
         if it["poster"]:
             try:
                 await self.tg.call("sendPhoto", chat_id=chat, photo=it["poster"].replace("/w342/", "/w500/"),
@@ -1073,12 +1445,43 @@ class Bot:
 
     # ------------------------------------------------------------------
     async def ai(self, uid: int, chat: int, text: str) -> None:
+        ax = self.hub.aix
+        try:                                              # ai_intent (wave 8): "the next episode of X", "play me X"
+            it = await ax.intent(uid, text)
+        except Exception:  # noqa: BLE001
+            it = None
+        if it:
+            if it["kind"] == "episode":
+                try:
+                    await self.hub.movies.send(it["source_id"], uid)
+                    return await self.tg.send_message(chat, f"▶️ {it['title']} · עונה {it['season']} פרק {it['episode']}")
+                except Exception as e:  # noqa: BLE001
+                    return await self.tg.send_message(chat, f"❌ {e}")
+            if it["kind"] == "song":
+                rows = [[{"text": f"🎵 חיפוש: {it['q'][:30]}", "web_app": {"url": f"{self.s.public_url}/music.html?q={urllib.parse.quote(it['q'])}"}}]] \
+                    if self.s.public_url else None
+                return await self.tg.send_message(chat, f"🎵 \"{it['q']}\"" + ("" if rows else " · פתחו את המוזיקה ב-/music"),
+                                                  **({"reply_markup": {"inline_keyboard": rows}} if rows else {}))
+            if it["kind"] == "none":
+                return await self.tg.send_message(chat, it["text"])
         try:
             await self.tg.call("sendChatAction", chat_id=chat, action="typing")
         except TGError:
             pass
+        live = {"mid": None}
+
+        async def on_delta(t):                            # ai_streaming_reply: the message grows while it is written
+            try:
+                if live["mid"] is None:
+                    live["mid"] = await self.hub.cards.send(chat, t + " ▌", kind="ai", keep=True)
+                else:
+                    await self.hub.cards.edit(chat, live["mid"], t + " ▌", wait=False)
+            except Exception:  # noqa: BLE001
+                pass
         try:
-            out = await self.hub.chat(uid, text)
+            out = await self.hub.chat(uid, text, on_delta=on_delta if features.on("ai_streaming_reply") else None)
+        except AILimit as e:
+            return await self._send(chat, str(e))
         except RateLimited:
             return await self._send(chat, "⏳ יותר מדי הודעות בדקה האחרונה. נסה שוב עוד רגע.")
         except AllProvidersFailed as e:
@@ -1096,7 +1499,40 @@ class Bot:
         reply = out["reply"]
         if out.get("fallback"):
             reply += f"\n\n(המודל שבחרת לא ענה, ענה {out['model']} במקומו)"
-        await self.hub.cards.send(chat, reply, rows[:12] if rows else None, kind="ai", keep=True)
+        rows = rows[:12]
+        if features.on("ai_clear_memory"):               # wave 8: a new conversation in one tap
+            rows.append([{"text": "🧹 שיחה חדשה", "callback_data": "hm:reset"}])
+        if live["mid"] and await self.hub.cards.edit(chat, live["mid"], reply, rows or None, force=True):
+            return
+        await self.hub.cards.send(chat, reply, rows or None, kind="ai", keep=True)
+
+    async def group_ai(self, m: dict) -> None:
+        """ai_group_mode: a message in a group that mentions the bot (or answers it) gets an answer there."""
+        text = (m.get("text") or "").strip()
+        uid = (m.get("from") or {}).get("id")
+        if not text or not uid:
+            return
+        me = (await self.hub.bot_username() or "").lower()
+        rep = (m.get("reply_to_message") or {}).get("from") or {}
+        mentioned = bool(me) and f"@{me}" in text.lower()
+        if not mentioned and not (rep.get("is_bot") and (rep.get("username") or "").lower() == me):
+            return
+        if not self.hub.is_allowed(uid):
+            return
+        q = re.sub(rf"@{re.escape(me)}\b", "", text, flags=re.I).strip() if me else text
+        if not q:
+            return
+        try:
+            out = await self.hub.chat(uid, q)
+            reply = out["reply"]
+        except AILimit as e:
+            reply = str(e)
+        except (RateLimited, AllProvidersFailed):
+            reply = "⏳ העוזר עמוס כרגע. נסו שוב עוד מעט."
+        try:
+            await self.tg.send_message(m["chat"]["id"], reply[:4000], reply_to_message_id=m["message_id"])
+        except TGError:
+            pass
 
     def render_providers(self) -> str:
         provs = self.hub.router.list_providers()
@@ -1150,12 +1586,7 @@ class Bot:
         await self.send_backup(chat)
 
     async def send_backup(self, chat: int) -> None:
-        with tempfile.TemporaryDirectory() as d:
-            path = os.path.join(d, "hub-backup.db")
-            self.hub.db.snapshot(path)
-            with open(path, "rb") as f:
-                data = f.read()
-        name = time.strftime("hub-backup-%Y%m%d-%H%M.db")
+        data, name = await asyncio.to_thread(self.hub.perf.backup_bytes)       # backup_compress (wave 8): .db.gz
         await self.tg.send_document_bytes(
             chat, name, data, "גיבוי. מפתחות ה-API מוצפנים ב-SECRET_KEY שלך. לשחזור: שלח אותי חזרה עם הכיתוב /restore")
         self.hub.db.dirty = False

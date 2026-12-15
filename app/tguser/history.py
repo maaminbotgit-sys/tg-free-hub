@@ -231,7 +231,8 @@ async def fetch_all_group_history(
             if wait is not None:
                 stats.flood_waits += 1
                 stats.flood_seconds += wait + 1
-                if stats.flood_waits > max_flood_waits:
+                from .. import features as _f
+                if stats.flood_waits > max_flood_waits or not _f.on("scan_speed_adapt"):
                     raise HistoryError("טלגרם הגבילה את הקצב יותר מדי פעמים. נסה שוב מאוחר יותר.") from e
                 await flush()                   # save what we have BEFORE sleeping
                 await sleep(wait + 1 + random.random())

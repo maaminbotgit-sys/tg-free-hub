@@ -22,7 +22,7 @@ class CatalogTests(unittest.TestCase):
         for f in features.CATALOG.values():
             self.assertIn(f.cat, features.CATS)
             self.assertTrue(f.name and f.desc and f.how, f.id)
-            self.assertRegex(f.id, r"^[a-z0-9_]{3,28}$")          # fits a Telegram callback (ad:fs:<id>:cancelled < 64 bytes)
+            self.assertRegex(f.id, r"^[a-z0-9_]{3,32}$")          # fits a Telegram callback (ad:fs:<id>:cancelled < 64 bytes)
             self.assertLess(len(f"ad:fs:{f.id}:cancelled".encode()), 64)
         for fid in features.LIVE | features.FIXED | features.DEFAULT_ON | set(features.CFG_DEFAULTS):
             self.assertIn(fid, features.CATALOG, fid)

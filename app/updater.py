@@ -10,6 +10,7 @@
 """
 import asyncio
 import io
+import json
 import logging
 import os
 import re
@@ -102,6 +103,14 @@ def read_update(data: bytes) -> tuple[dict[str, bytes], int]:
             raise UpdateError("התוכן של ה-zip גדול מדי אחרי פתיחה.")
         raw[p] = z.read(info)
     files = strip_root(raw)
+    from . import features
+    if features.on("upload_zip_scan"):                          # wave 8: no programs hidden inside an update
+        bad = [p for p in files if p.lower().endswith((".exe", ".dll", ".so", ".dylib", ".bin", ".apk", ".msi", ".bat", ".cmd", ".scr", ".jar"))]
+        if bad:
+            raise UpdateError("בקובץ יש קבצי הרצה שלא שייכים לבוט (" + ", ".join(b[:40] for b in bad[:3]) + "). לא התקנתי כלום.")
+        for p, b in files.items():
+            if p.endswith(".py") and b"\x00" in b:
+                raise UpdateError(f"הקובץ {p[:60]} לא נראה כמו קוד פייתון. לא התקנתי כלום.")
     used = {p: b for p, b in files.items() if p.startswith(ALLOWED_TOP) or p in ALLOWED_FILES}
     missing = [r for r in REQUIRED if r not in used]
     if missing:
@@ -208,6 +217,29 @@ class Updater:
                             stage, 600, env)
         return rc == 0, out
 
+    async def dry_run(self, info: dict, progress=None) -> dict:
+        """dry_run_updates: unpack into a test folder, check that it loads and run its tests - and install nothing."""
+        say = progress or (lambda _t: asyncio.sleep(0))
+        if self.busy:
+            raise UpdateError("כבר מתקין עדכון. חכה שיסתיים.")
+        self.busy = True
+        stage = boot.releases_dir() / f"{info['version']}.check"
+        try:
+            await say("📂 פורס לתיקיית בדיקה…")
+            await asyncio.to_thread(self._write, stage, info["data"])
+            await say("🧪 בודק שהקוד נטען…")
+            ok, out = await asyncio.to_thread(self.check_import, stage)
+            res = {"loads": ok, "load_output": "" if ok else (explain(out) or out.strip()[-500:]), "tests": None, "summary": ""}
+            res["manifest"] = _manifest_problems(stage)
+            if ok and info["tests"]:
+                await say("🧪 מריץ את הבדיקות (עד כמה דקות)…")
+                tok, tout = await asyncio.to_thread(self.run_tests, stage)
+                res.update(tests=tok, summary=_test_summary(tout), output=tout.strip()[-900:] if not tok else "")
+            return res
+        finally:
+            shutil.rmtree(stage, ignore_errors=True)
+            self.busy = False
+
     async def install(self, chat: int, data: bytes | None = None, info: dict | None = None, progress=None,
                       force: bool = False) -> dict:
         """-> {"ok": True} (the bot restarts in a moment) or {"tests_failed": True, "output": ...}. Raises UpdateError."""
@@ -217,6 +249,10 @@ class Updater:
             raise UpdateError(LAUNCHER_HINT)
         if self.busy:
             raise UpdateError("כבר מתקין עדכון. חכה שיסתיים.")
+        from . import features
+        if force and features.on("auto_tests_on_update"):          # wave 8: with tests that fail there is no "install anyway"
+            raise UpdateError("הבדיקות של הגרסה נכשלו, ובמצב 'בדיקות לפני עדכון' אי אפשר להתקין בכל זאת. "
+                              "כדי לעקוף: כבו את auto_tests_on_update בלשונית התכונות.")
         say = progress or (lambda _t: asyncio.sleep(0))
         info = info or self.inspect(data or b"")
         v = info["version"]
@@ -245,6 +281,10 @@ class Updater:
                 why = explain(out)
                 raise UpdateError("הגרסה החדשה לא נטענת, אז לא התקנתי אותה. הבוט ממשיך בגרסה הנוכחית.\n"
                                   + (f"הסיבה: {why}\n" if why else "") + "\n" + out.strip()[-700:])
+            bad = _manifest_problems(stage)
+            if bad:                                  # adv_dev_schema_validate: a broken manifest does not go up
+                shutil.rmtree(stage, ignore_errors=True)
+                raise UpdateError("קובץ התכונות (features_manifest.json) בגרסה לא תקין, אז לא התקנתי אותה:\n" + "\n".join(bad[:6]))
             if info["tests"] and not force:
                 await say("🧪 מריץ את הבדיקות של הגרסה החדשה (עד כמה דקות)…")
                 ok, out = await asyncio.to_thread(self.run_tests, stage)
@@ -331,6 +371,19 @@ class Updater:
                 await self.hub.notify_admins(text)
         except Exception as e:  # noqa: BLE001
             log.warning("update report failed: %s", e)
+
+
+def _manifest_problems(stage: Path) -> list[str]:
+    from . import features
+    p = Path(stage) / "app" / "registry" / "features_manifest.json"
+    if not features.on("adv_dev_schema_validate") or not p.exists():
+        return []
+    from .adv_schema import SCHEMAS, check
+    try:
+        data = json.loads(p.read_text(encoding="utf-8"))
+    except ValueError as e:
+        return [f"JSON לא תקין: {e}"]
+    return check(SCHEMAS["manifest"], data)
 
 
 def _test_summary(out: str) -> str:

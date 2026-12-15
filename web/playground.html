@@ -1,0 +1,107 @@
+<!doctype html>
+<html lang="he" dir="rtl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#0D0F14">
+<title>מגרש משחקים</title>
+<script src="https://telegram.org/js/telegram-web-app.js"></script>
+<script src="config.js"></script>
+<link rel="stylesheet" href="core/ui.css">
+<style>
+body{overflow-x:hidden}
+.bar{display:flex;gap:8px;flex-wrap:wrap;align-items:center;padding:8px 12px;border-bottom:1px solid var(--line);position:sticky;top:0;background:var(--bg);z-index:3}
+.bar input{flex:1;min-width:180px}
+.pend{display:flex;gap:6px;flex-wrap:wrap;padding:6px 12px}
+.pend span{font-size:12px;border:1px solid var(--line-2);border-radius:99px;padding:2px 8px}
+.res{display:grid;gap:4px;padding:0 12px 8px;max-height:200px;overflow:auto}
+.res button{display:flex;justify-content:space-between;gap:8px;min-height:40px;border:1px solid var(--line);background:var(--surface);border-radius:10px;padding:0 10px;font:inherit;color:inherit;text-align:start}
+.stage{display:flex;gap:16px;overflow-x:auto;padding:12px;align-items:flex-start;scroll-snap-type:x mandatory}
+.dev{flex:none;scroll-snap-align:center;display:grid;gap:6px;justify-items:center}
+.dev b{font-size:13px;color:var(--muted)}
+.frame{width:320px;height:600px;border:10px solid #1c1f27;border-radius:32px;overflow:hidden;background:var(--bg);box-shadow:0 10px 30px rgba(0,0,0,.35)}
+.frame iframe{width:100%;height:100%;border:0}
+.chat{width:320px;height:600px;border:10px solid #1c1f27;border-radius:32px;background:#0e1621;color:#e8eef5;display:flex;flex-direction:column;overflow:hidden}
+.chat .msgs{flex:1;overflow:auto;padding:10px;display:grid;gap:6px;align-content:start}
+.bub{background:#182533;border-radius:12px;padding:8px 10px;font-size:13px;line-height:1.5;max-width:90%}
+.kb{display:grid;gap:4px;padding:6px;background:#17212b}
+.kb div{display:flex;gap:4px}
+.kb span{flex:1;text-align:center;font-size:12px;padding:8px 4px;border-radius:8px;background:#2b5278;color:#fff;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.menu{font-size:12px;color:#8ba3bd;padding:6px 10px;border-top:1px solid #0b1118;max-height:150px;overflow:auto}
+</style>
+</head>
+<body>
+<div class="bar">
+  <b>🧪 מגרש משחקים</b>
+  <input class="field" id="q" type="search" placeholder="חפשו תכונה ושנו את המצב שלה (רק בתצוגה)" aria-label="חיפוש תכונה">
+  <button class="btn small" id="apply">🔄 רענן תצוגה</button>
+  <button class="btn small ghost" id="clear">↺ נקה</button>
+</div>
+<div class="res" id="res"></div>
+<div class="pend" id="pend"></div>
+<div class="stage" id="stage"></div>
+<script>
+"use strict";
+/* adv_dev_playground: the bot, the app and the Mini App side by side, built from a temporary manifest.
+   The switches changed here are never saved: the preview token lives 15 minutes, in memory only. */
+const tg = window.Telegram && Telegram.WebApp;
+const BASE = ((window.APP_CONFIG && APP_CONFIG.API_BASE) || "").replace(/\/$/, "");
+document.documentElement.dataset.theme = matchMedia("(prefers-color-scheme: light)").matches ? "light" : "dark";
+const $ = (s) => document.querySelector(s);
+const pend = new Map();
+let items = [], token = "";
+function hd() { const h = { "Content-Type": "application/json", "X-Requested-With": "hub" }; if (tg && tg.initData) h["X-Init-Data"] = tg.initData; else { try { const t = localStorage.getItem("hub_token"); if (t) h.Authorization = "Bearer " + t; } catch {} } return h; }
+async function api(p, o = {}) { const r = await fetch(BASE + p, { ...o, headers: hd(), body: o.body ? JSON.stringify(o.body) : undefined }); const d = await r.json().catch(() => ({})); if (!r.ok) throw new Error(d.detail || "שגיאה " + r.status); return d; }
+function el(t, c, x) { const e = document.createElement(t); if (c) e.className = c; if (x != null) e.textContent = x; return e; }
+const ST = { on: "✅", off: "⬜", cancelled: "🚫" };
+function drawRes() {
+  const q = $("#q").value.trim().toLowerCase(), box = $("#res");
+  box.replaceChildren();
+  if (!q) return;
+  for (const it of items.filter((i) => (i.name + " " + i.id).toLowerCase().includes(q)).slice(0, 8)) {
+    const cur = pend.has(it.id) ? pend.get(it.id) : it.state;
+    const b = el("button"); b.append(el("span", "", it.name), el("span", "", ST[cur]));
+    b.onclick = () => { const next = cur === "on" ? "off" : "on"; if (next === it.state) pend.delete(it.id); else pend.set(it.id, next); drawRes(); drawPend(); };
+    box.append(b);
+  }
+}
+function drawPend() {
+  const box = $("#pend"); box.replaceChildren();
+  for (const [k, v] of pend) { const it = items.find((i) => i.id === k); box.append(el("span", "", `${ST[v]} ${it ? it.name : k}`)); }
+  if (!pend.size) box.append(el("span", "", "בלי שינויים: כך זה נראה עכשיו"));
+}
+async function bot() {
+  const m = await api(`/api/admin/advc/playground/manifest?token=${encodeURIComponent(token)}&surface=bot`);
+  const c = el("div", "chat"), msgs = el("div", "msgs"), kb = el("div", "kb"), menu = el("div", "menu");
+  msgs.append(el("div", "bub", "/start"), el("div", "bub", "👋 ברוכים הבאים! (הדמיה של הבוט)"));
+  const btns = m.entries.filter((e) => e.kind === "button");
+  const rows = new Map(); btns.forEach((b, i) => { const r = Math.floor(i / 2); if (!rows.has(r)) rows.set(r, []); rows.get(r).push(b); });
+  for (const r of rows.values()) { const d = el("div"); r.forEach((b) => d.append(el("span", "", b.label || b.id))); kb.append(d); }
+  const cmds = m.entries.filter((e) => e.kind === "command");
+  menu.textContent = "תפריט /: " + (cmds.map((e) => "/" + e.id).join(" ") || "—");
+  c.append(msgs, kb, menu);
+  return c;
+}
+async function render() {
+  try { token = (await api("/api/admin/advc/playground", { method: "POST", body: { states: Object.fromEntries(pend) } })).token; }
+  catch (e) { $("#stage").replaceChildren(el("p", "hint", e.message)); return; }
+  const st = $("#stage"); st.replaceChildren();
+  const dev = (title, node) => { const d = el("div", "dev"); d.append(el("b", "", title), node); st.append(d); };
+  try { dev("🤖 בוט", await bot()); } catch (e) { dev("🤖 בוט", el("p", "hint", e.message)); }
+  for (const [title, q] of [["📱 אפליקציה", "?app=1&"], ["🧩 מיני-אפליקציה", "?"]]) {
+    const f = el("div", "frame"), i = document.createElement("iframe");
+    i.title = title; i.src = `index.html${q}preview=${encodeURIComponent(token)}`; i.setAttribute("loading", "lazy");
+    f.append(i); dev(title, f);
+  }
+}
+$("#q").addEventListener("input", drawRes);
+$("#apply").onclick = render;
+$("#clear").onclick = () => { pend.clear(); drawPend(); drawRes(); render(); };
+(async () => {
+  try { items = (await api("/api/admin/features")).items.filter((i) => !i.fixed); }
+  catch (e) { $("#stage").replaceChildren(el("p", "hint", "המסך הזה למנהלים בלבד: " + e.message)); return; }
+  drawPend(); render();
+})();
+</script>
+</body>
+</html>

@@ -7,9 +7,19 @@ class MediaError(Exception):
     """Error with a message that is safe to show to the user."""
 
 
+def _nice() -> None:
+    try:
+        os.nice(10)
+    except OSError:
+        pass
+
+
 async def run(cmd: list[str], timeout: float = 900) -> tuple[str, str]:
+    from .. import features
+    # worker_split (wave 8, partial): ffmpeg / yt-dlp run at a lower CPU priority, so the bot keeps answering
+    pre = _nice if features.on("worker_split") and os.name == "posix" else None
     proc = await asyncio.create_subprocess_exec(
-        *cmd, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE)
+        *cmd, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE, preexec_fn=pre)
     try:
         out, err = await asyncio.wait_for(proc.communicate(), timeout)
     except (asyncio.TimeoutError, asyncio.CancelledError):

@@ -1,0 +1,54 @@
+<!doctype html>
+<html lang="he" dir="rtl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#0D0F14">
+<title>בקשת הסרת תוכן</title>
+<script src="config.js"></script>
+<link rel="stylesheet" href="core/ui.css">
+<style>
+form{display:grid;gap:10px}label{font-size:var(--t14);color:var(--muted)}
+.field{width:100%;min-height:48px;padding:12px 14px;border-radius:var(--r-md);border:1px solid var(--line-2,var(--line));background:var(--surface);color:var(--text);font:inherit}
+textarea.field{min-height:120px}
+.btn{min-height:50px;border:0;border-radius:var(--r-md);background:var(--primary);color:var(--primary-ink,#fff);font:inherit;font-weight:800;cursor:pointer}
+.msg{padding:14px;border-radius:var(--r-md);background:var(--surface);border:1px solid var(--line)}
+</style>
+</head>
+<body>
+<div class="top"><h1>בקשת הסרת תוכן</h1></div>
+<main class="wrap">
+<p class="hint">לבעלי זכויות: מלאו את הפרטים, והתוכן שציינתם יוסתר מיד עד שהמנהל יבדוק את הבקשה.</p>
+<form id="f" novalidate>
+<label for="name">שם מלא / שם החברה</label><input class="field" id="name" required autocomplete="name">
+<label for="email">אימייל לחזרה</label><input class="field" id="email" type="email" required autocomplete="email" dir="ltr">
+<label for="work">היצירה (שם הסרט, הסדרה או השיר)</label><input class="field" id="work" required>
+<label for="target">קישור לכותר באפליקציה או מספר הכותר (לא חובה)</label><input class="field" id="target" dir="ltr" placeholder="movies.html#m=123">
+<label for="claim">פירוט: מה הזכויות שלכם ולמה התוכן מפר אותן</label><textarea class="field" id="claim" required></textarea>
+<button class="btn" type="submit">שליחת הבקשה</button>
+</form>
+<div id="out" aria-live="polite"></div>
+</main>
+<script>
+"use strict";
+document.documentElement.dataset.theme = matchMedia("(prefers-color-scheme: light)").matches ? "light" : "dark";
+const BASE = ((window.APP_CONFIG && APP_CONFIG.API_BASE) || "").replace(/\/$/, "");
+const $ = (id) => document.getElementById(id);
+$("f").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  const b = e.submitter || e.target.querySelector("button"); b.disabled = true;
+  const body = { name: $("name").value, email: $("email").value, work: $("work").value, target: $("target").value, claim: $("claim").value };
+  const out = $("out"); out.textContent = "";
+  try {
+    const r = await fetch(BASE + "/api/public/takedown", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+    const d = await r.json().catch(() => ({}));
+    if (!r.ok) throw new Error(d.detail || (r.status === 404 ? "הטופס כבוי כרגע" : "השליחה נכשלה"));
+    $("f").remove();
+    const m = document.createElement("div"); m.className = "msg";
+    m.textContent = `✅ הבקשה התקבלה (מספר ${d.id}).` + (d.hidden ? " התוכן הוסתר עד להחלטה." : "") + " נחזור אליכם באימייל.";
+    out.append(m);
+  } catch (err) { const m = document.createElement("p"); m.className = "msg"; m.setAttribute("role", "alert"); m.textContent = err.message; out.append(m); b.disabled = false; }
+});
+</script>
+</body>
+</html>

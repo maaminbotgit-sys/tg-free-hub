@@ -48,22 +48,37 @@ def validate_init_data(init_data: str, bot_token: str, max_age: int = 86400) -> 
 
 
 def make_token(secret: str, user_id: int, ttl: int = 30 * 86400) -> str:
-    exp = int(time.time()) + ttl
-    body = f"{user_id}.{exp}"
+    """uid.exp.iat.sig (iat: when it was given, for "log out everywhere"). Old tokens (uid.exp.sig) are still read."""
+    now = int(time.time())
+    body = f"{user_id}.{now + ttl}.{now}"
     sig = hmac.new(secret.encode(), body.encode(), hashlib.sha256).hexdigest()[:32]
     return f"{body}.{sig}"
 
 
-def read_token(secret: str, token: str) -> int | None:
+def read_token_full(secret: str, token: str) -> tuple[int, int] | None:
+    """-> (user id, issued at; 0 for an old token) or None."""
     try:
-        uid, exp, sig = token.split(".")
-        body = f"{uid}.{exp}"
+        parts = token.split(".")
+        if len(parts) == 3:
+            uid, exp, sig = parts
+            iat = "0"
+            body = f"{uid}.{exp}"
+        elif len(parts) == 4:
+            uid, exp, iat, sig = parts
+            body = f"{uid}.{exp}.{iat}"
+        else:
+            return None
         good = hmac.new(secret.encode(), body.encode(), hashlib.sha256).hexdigest()[:32]
         if not hmac.compare_digest(good, sig) or int(exp) < time.time():
             return None
-        return int(uid)
+        return int(uid), int(iat)
     except (ValueError, AttributeError):
         return None
+
+
+def read_token(secret: str, token: str) -> int | None:
+    r = read_token_full(secret, token)
+    return r[0] if r else None
 
 
 def new_code() -> str:

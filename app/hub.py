@@ -1,3 +1,4 @@
+import logging
 import re
 import time
 from collections import defaultdict, deque
@@ -21,6 +22,8 @@ from .telegram import TG
 from .selfsync import SelfSync
 from .updater import Updater
 
+log = logging.getLogger("hub")
+
 SYSTEM_PROMPT = (
     "אתה עוזר אישי חכם בתוך בוט טלגרם. ענה בשפה שבה פונה אליך המשתמש (ברירת מחדל: עברית), "
     "בקצרה ובבהירות. אם המשתמש מבקש למצוא קובץ, סרט, סדרה או מסמך מהספרייה שלו, ענה אך ורק בשורה אחת "
@@ -39,6 +42,17 @@ class Hub:
         self.db = db
         self.features = features.Flags(db)
         features.install(self.features)
+        from .registry import Core
+        from pathlib import Path as _P
+        bdir = None if db.path == ":memory:" else str(_P(db.path).resolve().parent / "backups")
+        self.core = Core(db, live=features.LIVE | features.FIXED, backup_dir=bdir, flags=self.features)
+        self.features.registry = self.core.reg
+        self._seed_existing_on(db)                  # before the listeners: no menu refresh from inside __init__
+        self.core.reg.listeners.append(self._registry_changed)
+        self.core.reg.on_auto_off = self._feature_auto_off
+        from . import wave3
+        wave3.ensure(db)
+        self.core.extras.append(lambda v: wave3.extras(self, v))
         self.tg = tg
         self.router = router
         self._hits: dict[int, deque] = defaultdict(deque)
@@ -54,9 +68,146 @@ class Hub:
         self.updater = Updater(self)
         self.selfsync = SelfSync(self)
         self.router.notify = self.notify_admins
+        from .community import Community
+        self.community = Community(self)                 # wave 6 A: users, growth, social, admin notifications
+        self.core.extras.append(lambda v: {"role": "admin"} if v.is_admin and features.on("role_ui_tint") else {})   # wave 6 B
+        from .account import Account
+        from .notifs import Notifs
+        self.account = Account(self)                     # wave 6 D: profiles, prefs, export / import, delete, sessions
+        self.notifs = Notifs(self)                       # wave 6 D: the notification center, support, FAQ, schedules
+        from .groups_x import GroupsX
+        self.groups = GroupsX(self)                      # wave 7 A: groups and scans
+        from .admin_x import AdminX
+        self.admin = AdminX(self)                        # wave 7 B: the admin panel
+        self.core.extras.append(self.admin.extras)
+        self.router.budget_check = self.admin.over_budget
+        from .admin_more import AdminMore
+        self.more = AdminMore(self)                      # wave 7 C + D: more admin tools, statistics
+        from .ai_x import AIX
+        self.aix = AIX(self)                             # wave 8 A: AI and smarts
+        from .perf import Perf
+        self.perf = Perf(self)                           # wave 8 B: performance and infrastructure
+        from .sec import Sec
+        self.sec = Sec(self)                             # wave 8 C: security and privacy
+        from .devtools import Dev, apply_logging, migrate
+        self.dev = Dev(self)                             # wave 8 D: development tools
+        from .adv import Adv
+        self.adv = Adv(self)                             # wave 9: advanced extensions of the core
+        from .adv_more import AdvMore
+        self.advm = AdvMore(self)                        # wave 9 B: more of them
+        from .adv_c import AdvC
+        self.advc = AdvC(self)                           # wave 9 C: personal control, experiments, operations, developers
+        from .adv_d import AdvD
+        self.advd = AdvD(self)                           # wave 9 D: AI, A/B, rollouts, staging, canary, SDK
+        from .apk_x import ApkX
+        self.apkx = ApkX(self)                           # wave 10: the bot's own Android apps
+        if features.on("schema_migrate"):
+            try:
+                done = migrate(self.db)
+                if done:
+                    log.info("migrations: %s", done)
+            except Exception as e:  # noqa: BLE001
+                log.warning("migrations: %s", e)
+        apply_logging()
+        self.db.on_query = self.perf.query_hook
+        try:
+            self.perf.tune_db()
+        except Exception as e:  # noqa: BLE001
+            log.warning("db tune: %s", e)
+        try:
+            self.tg.perf = self.perf
+        except AttributeError:
+            pass
+        self.router.task_hook = self.aix.task_model
+        self.core.policy.override_hook = self._override
+        self.router.on_cooldown = lambda prov, secs, err: self._spawn(self.community.key_cooldown(prov, secs, err))
+        self.movies.personal.on_request = lambda uid, q: self._spawn(self.community.on_request(uid, q))
+
+    # ------------------------------------------------------------ registry events (core_live_sync)
+    def _spawn(self, coro) -> None:
+        import asyncio
+        try:
+            loop = asyncio.get_running_loop()
+        except RuntimeError:                   # no loop (tests, scripts): nothing to refresh live
+            coro.close()
+            return
+        t = loop.create_task(coro)
+        self._bg = getattr(self, "_bg", set())
+        self._bg.add(t)
+        t.add_done_callback(self._bg.discard)
+
+    def _registry_changed(self, kind: str, keys: list[str]) -> None:
+        """A switch, a layout or the policy changed: the bot's "/" menu is rebuilt (once, a moment later).
+        The apps see the new features_rev on their next check (every 30 seconds, on focus and on navigation)."""
+        try:
+            self.movies._home_hit = None        # rows of the home screen follow the switches
+        except AttributeError:
+            pass
+        if getattr(self, "_cmd_refresh_pending", False):
+            return
+        self._cmd_refresh_pending = True
+        self._spawn(self._refresh_commands_soon())
+
+    async def _refresh_commands_soon(self, delay: float = 2.0) -> None:
+        import asyncio
+        try:
+            await asyncio.sleep(delay)
+            self._cmd_refresh_pending = False
+            await self.refresh_commands()
+        except Exception:  # noqa: BLE001 - never break the change itself
+            self._cmd_refresh_pending = False
+
+    async def refresh_commands(self) -> None:
+        from .polling import setup_commands
+        if self.s.bot_token:
+            await setup_commands(self.tg, self.s.admin_ids, self.s.apk_access == "users", core=self.core)
+
+    def _seed_existing_on(self, db) -> None:
+        """Once: what already worked before its switch existed stays on after the update (an admin's later choice is kept)."""
+        reg = self.core.reg
+        old_done = bool(db.meta_get("seed:existing_on:2.12", ""))      # (2.12 seeded its 9 music ideas in one go)
+        todo = [k for k in sorted(features.EXISTING_ON) if not db.meta_get(f"seed:on:{k}", "")]
+        keys = [k for k in todo if reg.has(k) and reg.state(k) == "off"
+                and not (old_done and k in {"repeat_shuffle", "liked_songs", "recently_played", "artist_pages", "album_pages",
+                                            "gapless_prefetch", "lock_screen_controls", "synced_lyrics", "mini_player"})]
+        if keys:
+            try:
+                reg.set_many(keys, "on", 0, with_deps=True)
+            except Exception as e:  # noqa: BLE001 - a missing dependency must not stop the start
+                print("seed existing_on:", e)
+        for k in todo:
+            db.meta_set(f"seed:on:{k}", "1")
+
+    def _feature_auto_off(self, key: str, error: str) -> None:
+        name = self.core.reg.get(key)["name"] if self.core.reg.has(key) else key
+        self._spawn(self.notify_admins(f"⚠️ התכונה \"{name}\" ({key}) קרסה 3 פעמים ברצף וכובתה אוטומטית.\n"
+                                       f"השגיאה: {error[:300]}\nשאר הבוט ממשיך לעבוד. להפעלה מחדש: /feat {key} on"))
+
+    async def music_follow_loop(self, every: float = 600) -> None:
+        """follow_artist: every 10 minutes, new songs of followed artists are told to their followers."""
+        import asyncio
+        from . import features as _f
+        while True:
+            try:
+                await asyncio.sleep(every)
+                if not _f.on("follow_artist"):
+                    continue
+                for uid, text in self.music.x.new_for_followers()[:300]:
+                    await self.notifs.send(uid, "songs", text)      # (quiet when muted; kept in the center)
+            except asyncio.CancelledError:
+                raise
+            except Exception:  # noqa: BLE001
+                pass
 
     async def notify_admins(self, text: str, buttons=None) -> None:
-        """Automatic changes (a retired model was replaced, a newer one was picked) are reported to every admin."""
+        """Automatic changes (a retired model was replaced, a newer one was picked) are reported to every admin.
+        quiet_hours / notify_digest_mode: messages without buttons wait and go out together."""
+        adm = getattr(self, "admin", None)
+        if adm and not buttons and not adm.notify_allowed(text):       # admin_notify_prefs
+            return
+        cm = getattr(self, "community", None)
+        if cm and not buttons and cm.hold_admin(text):
+            return
         for a in sorted(self.s.admin_ids):
             try:
                 await self.tg.send_message(a, text, **({"reply_markup": {"inline_keyboard": buttons}} if buttons else {}))
@@ -88,9 +239,41 @@ class Hub:
 
     # ------------------------------------------------------------ access
     def is_admin(self, uid: int) -> bool:
+        if uid in self.s.admin_ids:
+            return True
+        adm = getattr(self, "admin", None)               # roles (wave 7): a sub-admin is an admin too
+        return bool(adm and adm.role(uid) == "sub_admin")
+
+    def _override(self, uid: int, key: str):
+        """per_feature_permission (an explicit permission for this user), then time_based_access (outside the hours: off)."""
+        p = self.admin.perm(uid, key)
+        if p is False:
+            return False
+        if self.more.window_closed(uid, key):
+            return False
+        if p is None:
+            am = getattr(self, "advm", None)
+            if am is not None:
+                p = am.override(uid, key)                # adv_state_per_user: user > tag > role
+        if p is None:
+            ac = getattr(self, "advc", None)
+            if ac is not None:
+                p = ac.override(uid, key)                # adv_exp_early_access_codes, adv_exp_beta_group
+        if p is None:
+            ad = getattr(self, "advd", None)
+            if ad is not None:
+                p = ad.rollout_override(uid, key)        # adv_state_rollout: 5% -> 25% -> 100%
+                if p is None:
+                    p = ad.exp_override(uid, key)        # adv_exp_ab_tests: B = on
+        return p
+
+    def is_owner(self, uid: int) -> bool:
         return uid in self.s.admin_ids
 
     def is_allowed(self, uid: int) -> bool:
+        adm = getattr(self, "admin", None)
+        if adm and uid not in self.s.admin_ids and adm.is_blocked(uid):       # user_block
+            return False
         return self.s.allow_public or uid in self.s.allowed_ids or self.is_admin(uid)
 
     def rate_limit(self, uid: int, per_minute: int | None = None) -> None:
@@ -107,7 +290,8 @@ class Hub:
 
     # ------------------------------------------------------------ chat
     def history(self, uid: int) -> list[dict]:
-        n = max(1, self.s.context_messages)
+        ax = getattr(self, "aix", None)
+        n = ax.context_len(uid) if ax else max(1, self.s.context_messages)          # ai_context_length (wave 8)
         rows = self.db.q(
             "SELECT role, content FROM (SELECT * FROM chat_history WHERE user_id=? ORDER BY id DESC LIMIT ?) "
             "ORDER BY id", (uid, n))
@@ -123,15 +307,29 @@ class Hub:
         self.db.x(
             "DELETE FROM chat_history WHERE user_id=? AND id NOT IN "
             "(SELECT id FROM chat_history WHERE user_id=? ORDER BY id DESC LIMIT ?)",
-            (uid, uid, self.s.context_messages * 2), mark_dirty=False)
+            (uid, uid, max(self.s.context_messages, 40) * 2), mark_dirty=False)
 
-    async def chat(self, uid: int, text: str) -> dict:
-        """Returns {reply, provider, model, files}. Raises AllProvidersFailed / RateLimited."""
+    async def chat(self, uid: int, text: str, on_delta=None) -> dict:
+        """Returns {reply, provider, model, files, movies}. Raises AllProvidersFailed / RateLimited / AILimit.
+        on_delta(text_so_far): the answer while it is written (ai_streaming_reply), when a provider can stream."""
         self.rate_limit(uid)
+        ax = self.aix
+        ax.check(uid)                                              # ai_rate_limit_user
         msgs = self.history(uid)
         # collapse to a valid alternating list ending with the new user message
         msgs.append({"role": "user", "content": text})
-        res = await self.router.chat(msgs, system=SYSTEM_PROMPT, prefer=self.model_pref(uid))
+        system = ax.system(uid, text, SYSTEM_PROMPT)               # persona, safe mode, translation, the catalog, the guides
+        prefer = self.model_pref(uid) or ax.role_model(uid)        # the user's pick, then the model for the role
+        res = None
+        if on_delta is not None and features.on("ai_streaming_reply"):
+            try:
+                res = await self.router.stream(msgs, system=system, prefer=prefer, on_delta=on_delta)
+            except Exception as e:  # noqa: BLE001 - no streaming here: the normal way
+                log.info("stream fallback: %s", e)
+                res = None
+        if res is None:
+            res = await self.router.chat(msgs, system=system, prefer=prefer)
+        ax.on_result(res)                                          # ai_fallback_notice
         m = SEARCH_CMD.match(res.text or "")
         if m:
             found = filelib.search(self.db, m.group(1), 10)
@@ -141,7 +339,8 @@ class Hub:
                      else f"🔎 לא מצאתי קבצים או סרטים עבור \"{m.group(1)}\".")
             out = {"reply": reply, "files": found, "movies": movies}
         else:
-            out = {"reply": (res.text or "").strip() or "…", "files": [], "movies": []}
+            reply, cards = ax.post(uid, (res.text or "").strip())     # catalog_aware_ai + ai_ground_check, safe mode
+            out = {"reply": reply, "files": [], "movies": cards}
         self._remember(uid, "user", text)
         self._remember(uid, "assistant", out["reply"])
         conversations.log(self.db, uid, "user", text)

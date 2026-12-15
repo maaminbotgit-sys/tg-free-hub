@@ -171,6 +171,7 @@ class PluginManager:
         self.errors: list[float] = []          # error timestamps since the last activation
         self.on_error = None                   # async (plugin, exc, where) -> None  (set by SelfDev)
         self._tasks: list[asyncio.Task] = []
+        self.extra_files: dict[str, str] = {}  # adv_dev_plugin_sdk: signed files from data/plugins/ (loaded with the rest)
 
     # ------------------------------------------------------------ loading
     @staticmethod
@@ -202,7 +203,7 @@ class PluginManager:
 
     async def activate(self, files: dict[str, str]) -> None:
         """Validate, then atomically swap. Raises PluginLoadError and leaves the running set untouched."""
-        reg = self.build(files)
+        reg = self.build({**self.extra_files, **files})
         for t in self._tasks:
             t.cancel()
         self._tasks.clear()

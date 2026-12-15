@@ -1,3 +1,4 @@
+import asyncio
 import os
 
 import httpx
@@ -5,6 +6,22 @@ import httpx
 
 SENT_METHODS = {"sendMessage", "sendDocument", "sendVideo", "sendAudio", "sendPhoto", "sendVoice", "sendAnimation",
                 "copyMessage", "forwardMessage"}
+
+
+def split_text(text: str, n: int = 4000) -> list[str]:
+    """Pieces of at most n characters, cut at a line end (or a space) when there is one in the last quarter."""
+    out, t = [], text or ""
+    while len(t) > n:
+        cut = t.rfind("\n", n * 3 // 4, n)
+        if cut < 0:
+            cut = t.rfind(" ", n * 3 // 4, n)
+        if cut < 0:
+            cut = n
+        out.append(t[:cut])
+        t = t[cut:].lstrip("\n")
+    if t or not out:
+        out.append(t)
+    return out
 
 
 class TGError(Exception):
@@ -23,16 +40,30 @@ class TG:
         self.base = f"https://api.telegram.org/bot{token}/"
         self.on_sent = None          # cards.Cards: remembers the bot's messages (for "🧹 ניקוי הצ'אט")
 
+    perf = None                    # wave 8: telegram_flood_guard, tg_send_queue
+
     async def call(self, method: str, http_timeout: float = 30, **params):
-        try:
-            r = await self.client.post(self.base + method, json=params, timeout=http_timeout)
-            data = r.json()
-        except (httpx.HTTPError, ValueError) as e:
-            raise TGError(method, f"network error: {type(e).__name__}") from None
-        if not data.get("ok"):
-            err = TGError(method, data.get("description", "unknown error"), data.get("error_code", 0))
-            err.retry_after = (data.get("parameters") or {}).get("retry_after", 0)
-            raise err
+        from .botstyle import apply as _style            # wave 6: bot_message_style, bot_button_icons
+        params = _style(method, params)
+        for attempt in range(2):
+            if self.perf is not None:
+                await self.perf.before_send(method)
+            try:
+                r = await self.client.post(self.base + method, json=params, timeout=http_timeout)
+                data = r.json()
+            except (httpx.HTTPError, ValueError) as e:
+                raise TGError(method, f"network error: {type(e).__name__}") from None
+            if not data.get("ok"):
+                err = TGError(method, data.get("description", "unknown error"), data.get("error_code", 0))
+                err.retry_after = (data.get("parameters") or {}).get("retry_after", 0)
+                wait = self.perf.flood_wait(err.retry_after) if self.perf is not None and err.code == 429 and attempt == 0 else None
+                if wait:
+                    await asyncio.sleep(wait)                 # telegram_flood_guard: wait as asked, then once more
+                    continue
+                if method == "answerCallbackQuery" and ("too old" in err.description or "query id is invalid" in err.description.lower()):
+                    return False                              # bug_callback_expired: an old button; nothing to answer, not an error
+                raise err
+            break
         if self.on_sent and method in SENT_METHODS:
             try:
                 self.on_sent(method, params, data["result"])
@@ -41,11 +72,12 @@ class TG:
         return data["result"]
 
     async def send_message(self, chat_id: int, text: str, **kw):
-        # Telegram caps messages at 4096 chars
-        chunks = [text[i:i + 4000] for i in range(0, len(text), 4000)] or [""]
+        # Telegram caps messages at 4096 chars (bug_big_message_split: cut at a line / space, keep the formatting on every part)
+        chunks = split_text(text, 4000) or [""]
         last = None
         for i, c in enumerate(chunks):
-            extra = kw if i == len(chunks) - 1 else {}
+            extra = kw if i == len(chunks) - 1 else {k: v for k, v in kw.items() if k in ("parse_mode", "disable_web_page_preview",
+                                                                                          "link_preview_options", "disable_notification")}
             last = await self.call("sendMessage", chat_id=chat_id, text=c, **extra)
         return last
 

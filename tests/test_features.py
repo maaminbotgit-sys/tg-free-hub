@@ -16,7 +16,7 @@ from tests import _httpx_stub  # noqa: E402
 _httpx_stub.install()
 from app import conversations, insights  # noqa: E402
 from app.ai import smart  # noqa: E402
-from app.ai.router import AIRouter, AllProvidersFailed  # noqa: E402
+from app.ai.router import AIRouter  # noqa: E402
 from app.bot import BTN_ADMIN, BTN_SEARCH, BTN_VIDEO, Bot  # noqa: E402
 from app.config import Settings  # noqa: E402
 from app.db import DB  # noqa: E402

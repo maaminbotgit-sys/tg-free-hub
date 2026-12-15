@@ -1,0 +1,263 @@
+<!doctype html>
+<html lang="he" dir="rtl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#0D0F14" media="(prefers-color-scheme: dark)">
+<meta name="theme-color" content="#F2F1EC" media="(prefers-color-scheme: light)">
+<title>ההתאמה שלי</title>
+<script src="https://telegram.org/js/telegram-web-app.js"></script>
+<script src="config.js"></script>
+<script src="pull.js"></script>
+<script src="core/features.js"></script>
+<script src="core/apk-x.js" defer></script>
+<script src="core/ux.js"></script>
+<script src="core/design.js"></script>
+<script src="core/profile.js"></script>
+<script src="core/sec-x.js"></script>
+<link rel="stylesheet" href="core/ui.css">
+<style>
+.search{margin-top:var(--s2)}
+.label-in{min-height:40px;padding:6px var(--s3);font-size:var(--t14);margin-top:6px}
+.moves{display:flex;gap:2px}
+.moves .icon-btn{min-width:40px;min-height:44px}
+.lv{font-size:11px;color:var(--faint);border:1px solid var(--line);border-radius:99px;padding:0 6px;margin-inline-start:6px}
+.foot{margin-top:var(--s5);display:flex;justify-content:center}
+</style>
+</head>
+<body>
+<div id="offline" class="offline hidden" role="status">אין חיבור. השינויים יישמרו כשהחיבור יחזור.</div>
+<div class="top">
+  <button class="icon-btn" id="back" aria-label="חזרה"><svg class="i flip" viewBox="0 0 24 24" aria-hidden="true"><path d="m9 18 6-6-6-6"/></svg></button>
+  <h1>ההתאמה שלי</h1>
+</div>
+<main class="wrap" id="view" aria-live="polite"></main>
+<section class="wrap" id="extra" aria-live="polite"></section>
+<div id="toast" role="status" aria-live="polite"><span id="toastText"></span><button id="toastAct" class="hidden"></button></div>
+
+<script>
+"use strict";
+/* "ההתאמה שלי" (core_user_personalization_ui). Built from /api/me/prefs: only what the admin opened (👁 hide,
+   🎛 hide + order + rename). Every change is saved on the server, which refuses anything locked; the screen updates
+   at once and goes back if the server says no. */
+const tg = window.Telegram && Telegram.WebApp;
+const $ = (s) => document.querySelector(s);
+const QS = new URLSearchParams(location.search);
+const BASE = ((window.APP_CONFIG && APP_CONFIG.API_BASE) || "").replace(/\/$/, "");
+const SURFACE = (tg && tg.initData) ? "mini" : "app";
+const theme = (tg && tg.colorScheme) || (matchMedia("(prefers-color-scheme: light)").matches ? "light" : "dark");
+document.documentElement.dataset.theme = theme;
+if (tg) { tg.ready(); tg.expand(); try { const bg = theme === "light" ? "#F2F1EC" : "#0D0F14"; tg.setHeaderColor(bg); tg.setBackgroundColor(bg); } catch {} }
+const state = { items: [], open: false, q: "", busy: new Set(), req: [], mine: [] };
+const QKEY = "my_offline_queue";       // adv_uc_sync_devices: changes made without a connection, sent with their time
+function queue() { try { return JSON.parse(localStorage.getItem(QKEY) || "[]"); } catch { return []; } }
+function queueSave(q) { try { localStorage.setItem(QKEY, JSON.stringify(q.slice(-100))); } catch {} }
+async function flush() {
+  const q = queue(); if (!q.length || !navigator.onLine) return;
+  const left = [];
+  for (const c of q) { try { await api("/api/me/prefs", { method: "PUT", body: c }); } catch (e) { if (e.offline) left.push(c); } }
+  queueSave(left); if (q.length !== left.length) load();
+}
+
+function h(tag, attrs, ...kids) {
+  const el = document.createElement(tag);
+  for (const [k, v] of Object.entries(attrs || {})) {
+    if (k === "class") el.className = v;
+    else if (k.startsWith("on")) el.addEventListener(k.slice(2), v);
+    else if (v === true) el.setAttribute(k, "");
+    else if (v !== false && v != null) el.setAttribute(k, v);
+  }
+  for (const c of kids.flat()) if (c != null && c !== false) el.append(c.nodeType ? c : document.createTextNode(c));
+  return el;
+}
+const ICON = { up: '<path d="m18 15-6-6-6 6"/>', down: '<path d="m6 9 6 6 6-6"/>', grip: '<circle cx="9" cy="6" r="1"/><circle cx="15" cy="6" r="1"/><circle cx="9" cy="12" r="1"/><circle cx="15" cy="12" r="1"/><circle cx="9" cy="18" r="1"/><circle cx="15" cy="18" r="1"/>' };
+function icon(n) { const s = document.createElementNS("http://www.w3.org/2000/svg", "svg"); s.setAttribute("viewBox", "0 0 24 24"); s.setAttribute("class", "i"); s.setAttribute("aria-hidden", "true"); s.innerHTML = ICON[n]; return s; }
+
+let toastT;
+function toast(msg, action) {
+  $("#toastText").textContent = msg;
+  const b = $("#toastAct");
+  b.classList.toggle("hidden", !action);
+  if (action) { b.textContent = action.label; b.onclick = () => { $("#toast").classList.remove("show"); action.run(); }; }
+  $("#toast").classList.add("show");
+  clearTimeout(toastT); toastT = setTimeout(() => $("#toast").classList.remove("show"), action ? 5000 : 2600);
+}
+function haptic(kind) { try { tg && tg.HapticFeedback && tg.HapticFeedback.selectionChanged(); } catch {} if (kind === "err") try { tg && tg.HapticFeedback && tg.HapticFeedback.notificationOccurred("error"); } catch {} }
+
+async function api(path, opts = {}) {
+  const headers = { "Content-Type": "application/json" };
+  if (tg && tg.initData) headers["X-Init-Data"] = tg.initData;
+  else { try { const t = localStorage.getItem("hub_token"); if (t) headers["Authorization"] = "Bearer " + t; } catch {} }
+  const ctl = new AbortController(); const t = setTimeout(() => ctl.abort(), 15000);
+  let res;
+  try { res = await fetch(BASE + path, { ...opts, headers, signal: ctl.signal, body: opts.body ? JSON.stringify(opts.body) : undefined }); }
+  catch { throw Object.assign(new Error("אין חיבור לשרת"), { offline: true }); }
+  finally { clearTimeout(t); }
+  let data = {}; try { data = await res.json(); } catch {}
+  if (res.status === 401) throw Object.assign(new Error("צריך להיכנס"), { auth: true });
+  if (!res.ok) throw Object.assign(new Error(data.detail || "שגיאה " + res.status), { status: res.status });
+  return data;
+}
+
+function skeleton() { return h("div", { "aria-busy": "true", "aria-label": "טוען" }, h("div", { class: "sk", style: "height:48px" }), ...Array.from({ length: 6 }, () => h("div", { class: "sk sk-row" }))); }
+function stateBox(title, text, btn) { return h("div", { class: "state" }, h("h3", {}, title), text ? h("p", {}, text) : null, btn || null); }
+
+async function load() {
+  const v = $("#view");
+  if (!state.items.length) v.replaceChildren(skeleton());
+  try {
+    const d = await api("/api/me/prefs?surface=" + SURFACE);
+    state.open = d.open; state.items = d.items;
+    try { const r = await api("/api/me/access-requests?surface=" + SURFACE); state.req = r.requestable || []; state.mine = r.mine || []; } catch { state.req = []; }
+    draw();
+  } catch (e) {
+    if (e.auth) return v.replaceChildren(stateBox("צריך להיכנס", "פתחו את המסך הזה מתוך הבוט או מהאפליקציה.", h("a", { class: "btn ghost", href: "index.html" + (SURFACE === "app" ? "?app=1" : "") }, "כניסה")));
+    v.replaceChildren(stateBox(e.offline ? "אין חיבור" : "משהו השתבש", e.message, h("button", { class: "btn", onclick: load }, "נסה שוב")));
+  }
+}
+
+function draw() {
+  const v = $("#view");
+  if (!state.open) return v.replaceChildren(stateBox("ההתאמה האישית כבויה", "המנהל עוד לא פתח אפשרות להתאים את המסכים. כשהוא יפתח, זה יופיע כאן."));
+  if (!state.items.length) return v.replaceChildren(...[stateBox("אין מה להתאים כרגע", "אין כרגע תכונות שהמנהל פתח להסתרה או לסידור."), requests()].filter(Boolean));
+  const q = state.q.trim();
+  const search = h("input", { class: "field search", type: "search", placeholder: "חיפוש תכונה", value: state.q, "aria-label": "חיפוש תכונה",
+    oninput: (e) => { state.q = e.target.value; const pos = e.target.selectionStart; draw(); const s = $(".search"); s.focus(); s.setSelectionRange(pos, pos); } });
+  const groups = new Map();
+  for (const it of state.items) {
+    if (q && !(it.name + " " + (it.label || "")).includes(q)) continue;
+    if (!groups.has(it.category)) groups.set(it.category, []);
+    groups.get(it.category).push(it);
+  }
+  const hidden = state.items.filter((i) => i.hidden).length;
+  v.replaceChildren(...[
+    h("p", { class: "hint", style: "margin:0" }, `${state.items.length} תכונות שאפשר להתאים לעצמך` + (hidden ? ` · ${hidden} מוסתרות` : "") + ". השינוי רק אצלך."),
+    search,
+    groups.size ? null : stateBox("לא נמצאו תכונות", "נסו מילה אחרת."),
+    ...[...groups.entries()].map(([cat, items]) => h("section", { class: "group" }, h("h2", {}, cat), h("div", { class: "list", "data-cat": cat }, items.map(row)))),
+    requests(),
+    h("div", { class: "foot" }, h("button", { class: "btn ghost small", onclick: reset }, "↩️ אפס להגדרות המנהל"))].filter(Boolean));
+}
+
+/* adv_uc_request_access: locked ideas the user may ask the admin to control */
+function requests() {
+  if (!state.req.length) return null;
+  const open = state.reqOpen;
+  return h("section", { class: "group" },
+    h("button", { class: "btn ghost small", "aria-expanded": String(!!open), onclick: () => { state.reqOpen = !open; draw(); } }, "🙋 בקשת שליטה בתכונה נעולה" + (open ? " ▴" : " ▾")),
+    open ? h("div", { class: "list", style: "margin-top:8px" }, state.req.map((r) => h("div", { class: "item" },
+      h("div", { class: "meta" }, h("div", { class: "name" }, r.name), h("div", { class: "sub" }, r.category)),
+      r.pending ? h("span", { class: "hint" }, "⏳ ממתין למנהל") : h("button", { class: "btn small", onclick: () => ask(r) }, "בקש")))) : null);
+}
+async function ask(r) {
+  try { await api("/api/me/access-requests", { method: "POST", body: { key: r.key } }); r.pending = true; toast("הבקשה נשלחה למנהל"); draw(); }
+  catch (e) { toast(e.message); }
+}
+
+function row(it) {
+  const arrange = it.level === "arrange";
+  const sw = h("button", { class: "switch", role: "switch", "aria-checked": String(!it.hidden), "aria-label": (it.hidden ? "הצג את " : "הסתר את ") + it.name,
+    disabled: state.busy.has(it.key), onclick: () => save(it, { hidden: !it.hidden }) });
+  const label = arrange ? h("input", { class: "field label-in", value: it.label || "", placeholder: "שם משלך (לא חובה)", maxlength: "24", "aria-label": "שם משלך עבור " + it.name,
+    onchange: (e) => save(it, { label: e.target.value }) }) : null;
+  const moves = arrange && !state.q ? h("div", { class: "moves" },
+    h("button", { class: "icon-btn", "aria-label": "הזז למעלה", onclick: () => move(it, -1) }, icon("up")),
+    h("button", { class: "icon-btn", "aria-label": "הזז למטה", onclick: () => move(it, 1) }, icon("down"))) : null;
+  return h("div", { class: "item" + (it.hidden ? " off" : ""), "data-key": it.key },
+    h("div", { class: "meta" }, h("div", { class: "name" }, it.label || it.name, h("span", { class: "lv" }, arrange ? "🎛 סידור" : "👁 הסתרה")),
+      it.label ? h("div", { class: "sub" }, it.name) : null, label),
+    moves, sw);
+}
+
+async function save(it, change) {
+  const before = { hidden: it.hidden, label: it.label, order: it.order };
+  Object.assign(it, change);                                   // optimistic: the screen changes at once
+  state.busy.add(it.key); draw(); haptic();
+  try {
+    const r = await api("/api/me/prefs", { method: "PUT", body: { key: it.key, surface: SURFACE, ...change, ts: Date.now() } });
+    Object.assign(it, { hidden: r.hidden, label: r.label || "", order: r.order ?? it.order });
+    if ("hidden" in change) toast(r.hidden ? "הוסתר אצלך" : "חזר", { label: "ביטול", run: () => save(it, { hidden: before.hidden }) });
+    try { window.opener && window.opener.Features && window.opener.Features.check(); } catch {}
+  } catch (e) {
+    if (e.offline) {                                           // kept on the phone and sent when the connection is back
+      const q = queue(); q.push({ key: it.key, surface: SURFACE, ...change, ts: Date.now() }); queueSave(q);
+      toast("נשמר בטלפון. יישלח כשהחיבור יחזור");
+      return;
+    }
+    Object.assign(it, before);                                 // the server said no: back as it was
+    haptic("err");
+    toast(e.message);
+    if (e.status === 403) load();
+  } finally { state.busy.delete(it.key); draw(); }
+}
+
+async function move(it, dir) {
+  const same = state.items.filter((i) => i.category === it.category);
+  const idx = same.indexOf(it), j = idx + dir;
+  if (j < 0 || j >= same.length) return;
+  const other = same[j];
+  [same[idx], same[j]] = [same[j], same[idx]];
+  const all = state.items.filter((i) => i.category !== it.category);
+  state.items = [...all, ...same].sort((a, b) => a.category.localeCompare(b.category));
+  const jobs = [];
+  same.forEach((x, n) => { if (x.level === "arrange" && x.order !== n) { x.order = n; jobs.push(x); } });
+  draw();
+  for (const x of jobs) {
+    try { await api("/api/me/prefs", { method: "PUT", body: { key: x.key, surface: SURFACE, order: x.order } }); }
+    catch (e) { toast(e.message); return load(); }
+  }
+  void other;
+}
+
+async function reset() {
+  if (!confirm("לחזור להגדרות המנהל? ההסתרות והסידור שלך יימחקו.")) return;
+  try {
+    const r = await api("/api/me/prefs/reset", { method: "POST" });
+    toast(`חזרת להגדרות המנהל (${r.removed} שינויים)`, r.undo_until ? { label: "ביטול", run: async () => {
+      try { await api("/api/me/prefs/restore", { method: "POST" }); toast("ההתאמות שלך חזרו"); load(); } catch (e) { toast(e.message); }
+    } } : null);
+    load();
+  } catch (e) { toast(e.message); }
+}
+
+$("#back").addEventListener("click", () => { if (history.length > 1) history.back(); else location.href = "index.html" + (SURFACE === "app" ? "?app=1" : ""); });
+if (tg && tg.BackButton) { tg.BackButton.show(); tg.BackButton.onClick(() => history.length > 1 ? history.back() : tg.close()); }
+const net = () => $("#offline").classList.toggle("hidden", navigator.onLine);
+addEventListener("online", () => { net(); flush().then(load); }); addEventListener("offline", net); net();
+load().then(flush);
+/* wave 9: my own home (adv_user_own_layout) and early access codes (adv_exp_early_access_codes) */
+async function extras() {
+  const box = $("#extra"); if (!box || !window.Features) return;
+  await Features.ready;
+  const parts = [];
+  if (Features.on("adv_user_own_layout")) {
+    try {
+      const d = await api("/api/me/layout?surface=" + SURFACE);
+      if (d.slots && d.slots.length) {
+        const save = async (slot) => {
+          const body = { surface: SURFACE, slots: { [slot.id]: { order: slot.items.map((i) => [i.key, i.entry]), hidden: slot.items.filter((i) => i.hidden).map((i) => [i.key, i.entry]) } } };
+          try { await api("/api/me/layout", { method: "PUT", body }); toast("נשמר. המסך יתעדכן תוך רגע"); Features.check(); } catch (e) { toast(e.message); }
+        };
+        parts.push(h("section", { class: "group" }, h("h2", {}, "🏠 סידור הבית שלי"), h("p", { class: "hint", style: "margin:0 0 8px" }, "האזורים שהמנהל פתח לסידור. החצים מזיזים, העין מסתירה."),
+          ...d.slots.map((slot) => h("div", {}, h("b", { style: "font-size:14px;color:var(--muted)" }, slot.title), h("div", { class: "list", style: "margin-top:6px" }, slot.items.map((it, i) => h("div", { class: "item" },
+            h("div", { class: "meta" }, h("div", { class: "name", style: it.hidden ? "opacity:.5" : "" }, it.name)),
+            h("div", { class: "moves" },
+              h("button", { class: "icon-btn", "aria-label": "למעלה: " + it.name, disabled: i === 0, onclick: () => { slot.items.splice(i - 1, 0, slot.items.splice(i, 1)[0]); save(slot).then(extras); } }, "▲"),
+              h("button", { class: "icon-btn", "aria-label": "למטה: " + it.name, disabled: i === slot.items.length - 1, onclick: () => { slot.items.splice(i + 1, 0, slot.items.splice(i, 1)[0]); save(slot).then(extras); } }, "▼"),
+              h("button", { class: "icon-btn", "aria-label": (it.hidden ? "הצג: " : "הסתר: ") + it.name, onclick: () => { it.hidden = !it.hidden; save(slot).then(extras); } }, it.hidden ? "🙈" : "👁"))))))),
+          h("div", { class: "foot" }, h("button", { class: "btn ghost small", onclick: async () => { await api("/api/me/layout?surface=" + SURFACE, { method: "DELETE" }); toast("חזרת לסידור של המנהל"); Features.check(); extras(); } }, "↩️ לסידור של המנהל"))));
+      }
+    } catch {}
+  }
+  if (Features.on("adv_exp_early_access_codes")) {
+    const inp = h("input", { class: "field", placeholder: "קוד גישה מוקדמת", "aria-label": "קוד גישה מוקדמת", dir: "ltr", autocomplete: "off", style: "flex:1;min-width:160px;text-transform:uppercase" });
+    parts.push(h("section", { class: "group" }, h("h2", {}, "🎟 קוד גישה מוקדמת"), h("div", { class: "row" }, inp,
+      h("button", { class: "btn small", onclick: async () => { if (!inp.value.trim()) return; try { const r = await api("/api/me/code", { method: "POST", body: { code: inp.value.trim() } }); toast(`🎟 נפתח לך: ${r.name}`); inp.value = ""; Features.check(); } catch (e) { toast(e.message); } } }, "הפעל"))));
+  }
+  box.replaceChildren(...parts);
+}
+extras();
+if (window.Features) Features.ready.then(() => { if (Features.on("pull_to_refresh_all") && window.PullRefresh) PullRefresh({ onRefresh: load }); });
+</script>
+</body>
+</html>

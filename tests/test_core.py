@@ -205,7 +205,7 @@ class RouterTests(unittest.TestCase):
 
     def test_priority_order(self):
         r = self.make([("groq", [ok_openai("groq")]), ("openrouter", [ok_openai("or")])])
-        a = r.add_from_preset("groq", "gsk_key_aaaa1")
+        r.add_from_preset("groq", "gsk_key_aaaa1")
         b = r.add_from_preset("openrouter", "sk-or-key-bbb1")
         r.update_provider(b, priority=1)
         self.assertEqual(run(r.chat([{"role": "user", "content": "x"}])).provider, "openrouter")

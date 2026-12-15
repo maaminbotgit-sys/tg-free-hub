@@ -230,7 +230,7 @@ class Screens(unittest.TestCase):
         async def go():
             screen = await self.c.send(1, "תפריט", kind="screen")
             note = await self.c.send(1, "נשמר")
-            ai = await self.c.send(1, "תשובה", kind="ai", keep=True)
+            await self.c.send(1, "תשובה", kind="ai", keep=True)
             self.c._on_sent("sendDocument", {"chat_id": 1}, {"message_id": 900})     # a file the bot sent
             running = await self.c.send(1, "⏳", [], kind="card")
             self.c.loops[(1, running)] = asyncio.get_running_loop().create_future()

@@ -11,13 +11,13 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from tests import _httpx_stub  # noqa: E402
 
 _httpx_stub.install()
-from app.ai.router import AIRouter, AllProvidersFailed  # noqa: E402
+from app.ai.router import AllProvidersFailed  # noqa: E402
 from app.bot import BTN_PHONE, BTN_STOP, Bot  # noqa: E402
 from app.phone import agent as A  # noqa: E402
 from app.phone import device as D  # noqa: E402
 from app.phone.agent import PhoneController, PhoneError  # noqa: E402
-from tests.test_core import FakeClient, R  # noqa: E402
-from tests.test_features import FakeTG4, make_hub, ok  # noqa: E402
+from tests.test_core import R  # noqa: E402
+from tests.test_features import make_hub, ok  # noqa: E402
 
 
 def run(c):
@@ -477,7 +477,7 @@ class VisionRouterTests(unittest.TestCase):
 
     def test_image_payload_for_each_protocol(self):
         self.r.add_from_preset("gemini", "AIza_key_aaaa1")
-        res = run(self.r.chat([{"role": "user", "content": "מה רואים?"}], images=self.img))
+        run(self.r.chat([{"role": "user", "content": "מה רואים?"}], images=self.img))
         part = self.r.client.calls[-1]["json"]["contents"][-1]["parts"][1]["inline_data"]
         self.assertEqual(part["mime_type"], "image/jpeg")
         self.hub.db.x("DELETE FROM providers")

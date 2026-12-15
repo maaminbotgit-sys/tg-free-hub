@@ -152,9 +152,18 @@ class HomeUI:
         if keyboard:
             hello = f"👋 שלום {first_name}!" if first_name else "👋 שלום!"
             await self.give_keyboard(uid, chat, hello)
+        from . import wave3
         lines = ["🏠 מסך הבית", "סרטים, מוזיקה, הורדות ועוזר AI, הכול כאן."] + [""] + self._numbers()
+        if features.on("shabbat_mode") and wave3.is_shabbat():
+            lines.append("🕯️ שבת שלום. הבוט פועל, אבל ייתכן שתשובות של המנהל יתעכבו עד מוצאי שבת.")
+        if features.on("status_chip") and self.hub.jobs.active("catalog"):
+            lines.append("🔄 קטלוג הסרטים מתעדכן עכשיו.")
         lines.append("כתבו כל שאלה בצ'אט, או בחרו:")
-        await self.cards.screen(chat, "\n".join(x for x in lines if x is not None), self.home_rows(uid))
+        rows = self.home_rows(uid)
+        last = wave3.last(self.hub.db, uid)
+        if last:
+            rows = [[_b(("↩️ להמשיך: " + last)[:60], "hm:last")]] + rows
+        await self.cards.screen(chat, "\n".join(x for x in lines if x is not None), rows)
 
     async def more(self, uid: int, chat: int) -> None:
         s = self.hub.s
@@ -170,6 +179,13 @@ class HomeUI:
             rows.append(extra)
         rows += self.hub.plugins.menu_rows(self.hub.is_admin(uid))          # buttons of installed plugins
         rows.append([_b("❓ עזרה", "hp:home"), _b("🧹 ניקוי הצ'אט", "cj:clean")])
+        small = []
+        if features.on("hide_keyboard"):
+            small.append(_b("⌨️ הסתרת המקלדת", "hm:hidekb"))
+        if features.on("surprise_me"):
+            small.append(_b("🎲 תפתיעו אותי", "hm:surprise"))
+        if small:
+            rows.append(small)
         rows.append([_b("🏠 מסך הבית", "hm:home")])
         await self.cards.screen(chat, f"⋯ עוד\nכל מה שלא נכנס למקלדת. (גרסה {APP_VERSION})", rows)
 

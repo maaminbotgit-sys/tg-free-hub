@@ -12,6 +12,13 @@
 <script src="config.js"></script>
 <script src="applogin.js"></script>
 <script src="pull.js"></script>
+<script src="core/features.js"></script>
+<script src="core/apk-x.js" defer></script>
+<script src="core/ux.js"></script>
+<script src="core/design.js"></script>
+<script src="core/profile.js"></script>
+<script src="core/sec-x.js"></script>
+<script src="core/ai-x.js"></script>
 <style>
 /* ===== רדיו לילה: design tokens ======================================================================
    sister of the movies page (same ink and the same local font), its own accent: a warm coral, like a
@@ -217,7 +224,7 @@ main{outline:none}
 .mini .line i{position:absolute;left:0;top:0;bottom:0;width:0;background:var(--primary)}
 
 /* ===== sheets (full player, actions, settings) ===== */
-.sheet{position:fixed;inset:0;z-index:50;visibility:hidden}
+.sheet{position:fixed;inset:0;z-index:65;visibility:hidden}
 .sheet.open{visibility:visible}
 .scrim{position:absolute;inset:0;background:var(--scrim);opacity:0;transition:opacity .24s var(--ease)}
 .sheet.open .scrim{opacity:1}
@@ -320,6 +327,19 @@ main{outline:none}
   *,*::before,*::after{animation-duration:.01ms!important;animation-iteration-count:1!important;transition-duration:.01ms!important}
   .player .big{transform:none!important}
 }
+body.car .controls .c,body.car .controls .play{transform:scale(1.35)}body.car .p-acts button{min-height:72px;font-size:18px}
+body.car .tr{min-height:72px}body.car .tr b{font-size:20px}
+.chips{display:flex;gap:8px;overflow-x:auto;padding:2px 0;scrollbar-width:none}.chips::-webkit-scrollbar{display:none}
+.chip{flex:none;min-height:38px;padding:0 14px;border-radius:999px;background:var(--surface);border:1px solid var(--line-2);font-size:var(--t14);font-weight:600;white-space:nowrap}
+.chip[aria-pressed=true]{background:color-mix(in srgb,var(--primary) 18%,var(--surface));border-color:var(--primary)}
+.chip:active{transform:scale(.97)}
+.field{min-height:48px;padding:0 var(--s4);border-radius:var(--r-md);background:var(--surface);border:1px solid var(--line-2);font-size:var(--t16);color:var(--text);outline:0;min-width:0;box-sizing:border-box}
+.field:focus{border-color:var(--primary)}.field::placeholder{color:var(--faint)}
+.tr .end .mv{width:34px;height:40px;display:grid;place-items:center;color:var(--muted);font-size:13px;border-radius:8px}
+.tr .end .mv:disabled{opacity:.25}.tr .end .mv:active{background:var(--surface)}
+.chips.wrap{flex-wrap:wrap;overflow:visible}
+.pad{padding-inline:var(--s4)}
+.seek.wave{position:relative}.seek.wave .wavec{display:block;width:100%;height:56px;margin-bottom:-14px}
 </style>
 </head>
 <body>
@@ -373,6 +393,8 @@ if (tg) {
 
 /* Lucide icons (inline, one stroke width) */
 const ICONS = {
+  clock: '<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/>',
+  plus: '<path d="M12 5v14M5 12h14"/>',
   home: '<path d="M15 21v-8a1 1 0 0 0-1-1h-4a1 1 0 0 0-1 1v8"/><path d="M3 10a2 2 0 0 1 .709-1.528l7-5.999a2 2 0 0 1 2.582 0l7 5.999A2 2 0 0 1 21 10v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/>',
   search: '<circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/>',
   lib: '<path d="m16 6 4 14"/><path d="M12 6v14"/><path d="M8 8v12"/><path d="M4 4v16"/>',
@@ -514,6 +536,7 @@ function trackRow(t, list, i, opts = {}) {
     h("span", { class: "end" }, st, h("button", { class: "more-btn", "aria-label": "אפשרויות: " + t.title,
       onclick: () => { tap(); actions(t); } }, icon("dots"))));
   row._t = t; row._st = st;
+  swipeAdd(row);
   ROWS.add(row);
   paintRow(row);
   return row;
@@ -585,6 +608,13 @@ const P = {
     au.pause();
     renderMini(); renderPlayer(); repaintRows(); media();
     try {
+      const local = window.ApkX && ApkX.offline.enabled && t.id ? await ApkX.offline.url(t.id) : null;    // apk_offline_songs
+      if (local) {
+        if (my !== this.token) return;
+        au.src = local; await au.play().catch(() => {});
+        this.loading = false; renderMini(); renderPlayer(); repaintRows(); media(); this.prefetch();
+        return;
+      }
       let r = await api("/api/music/play", { method: "POST", body: ref(t) });
       if (my !== this.token) return;
       mergeT(t, r.track);
@@ -622,9 +652,22 @@ const P = {
     }
   },
   prefetch() {          // the next song gets ready while this one plays
+    if (!keep("gapless_prefetch") || window.DATA_SAVER) return;          // apk_data_saver: no loading ahead on cellular
     const n = this.peekNext();
+    if (n && n.ready && n.id) {                                      // a second audio element warms up the start of the next file
+      api("/api/music/play", { method: "POST", body: { ...ref(n), prefetch: true } }).then((r) => { if (r.url) { const pre = MX.pre || (MX.pre = new Audio()); pre.preload = "auto"; pre.muted = true; pre.src = r.url; } }).catch(() => {});
+    }
     if (n && !n.ready && n.status !== "failed" && S.access && (S.access.youtube || n.ready)) {
       api("/api/music/play", { method: "POST", body: { ...ref(n), prefetch: true } }).then((r) => { mergeT(n, r.track); updateTrack(n); }).catch(() => {});
+    }
+    // smart_prefetch (wave 8): the server gets the two songs after this one ready in the background (not on a data saver)
+    const save = navigator.connection && (navigator.connection.saveData || /2g/.test(navigator.connection.effectiveType || ""));
+    if (fon("smart_prefetch") && !save && !this.shuffle) {
+      for (const k of [this.i + 2, this.i + 3]) {
+        const t = this.queue[k];
+        if (t && !t.ready && t.status !== "failed" && S.access && S.access.youtube)
+          setTimeout(() => api("/api/music/play", { method: "POST", body: { ...ref(t), prefetch: true } }).then((r) => { mergeT(t, r.track); updateTrack(t); }).catch(() => {}), 4000 * (k - this.i));
+      }
     }
   },
   nextIndex() {
@@ -638,6 +681,13 @@ const P = {
   peekNext() { const k = this.nextIndex(); return k >= 0 ? this.queue[k] : null; },
   next() {
     const k = this.nextIndex();
+    if (k < 0 && fon("autoplay_similar") && this.cur() && !this._auto) {          // the queue ended: similar songs go on
+      this._auto = true;
+      api("/api/music/radio?" + new URLSearchParams(this.cur().artist_id ? { artist_id: this.cur().artist_id } : { tid: this.cur().id || 0 }))
+        .then((r) => { const add = r.tracks.map(norm).filter((x) => !this.queue.some((q) => same(q, x))).slice(0, 15); this._auto = false;
+          if (!add.length) return au.pause(); this.queue.push(...add); toast("ממשיכים בשירים דומים"); this.next(); }).catch(() => { this._auto = false; au.pause(); });
+      return;
+    }
     if (k < 0) { au.pause(); return; }
     if (this.shuffle) this.order.shift();
     this.i = k; this.load();
@@ -655,12 +705,28 @@ const P = {
 const SILENT = "data:audio/wav;base64,UklGRiQAAABXQVZFZm10IBAAAAABAAEAQB8AAEAfAAABAAgAZGF0YQAAAAA=";
 au.addEventListener("play", () => { P.playing = true; renderMini(); paintControls(); repaintRows(); });
 au.addEventListener("pause", () => { P.playing = false; renderMini(); paintControls(); repaintRows(); });
+/* player_keyboard: space play/pause, arrows seek (±10s) and volume, N/P next/previous */
+document.addEventListener("keydown", (e) => {
+  if (!(window.Features && Features.on("player_keyboard")) || e.ctrlKey || e.metaKey || e.altKey) return;
+  if (/INPUT|TEXTAREA|SELECT/.test((e.target && e.target.tagName) || "") || !P.cur()) return;
+  const k = e.key;
+  if (k === " " || k === "k") { e.preventDefault(); P.toggle(); }
+  else if (k === "ArrowRight") { e.preventDefault(); au.currentTime = Math.min((au.duration || 0) - 0.5, au.currentTime + 10); }
+  else if (k === "ArrowLeft") { e.preventDefault(); au.currentTime = Math.max(0, au.currentTime - 10); }
+  else if (k === "ArrowUp") { e.preventDefault(); au.volume = Math.min(1, au.volume + 0.1); }
+  else if (k === "ArrowDown") { e.preventDefault(); au.volume = Math.max(0, au.volume - 0.1); }
+  else if (k === "n" || k === "N") P.next();
+  else if (k === "p" || k === "P") P.prev();
+});
 au.addEventListener("ended", () => { if (P.repeat === "one") { au.currentTime = 0; au.play().catch(() => {}); } else P.next(); });
 au.addEventListener("timeupdate", tick);
+au.addEventListener("play", () => { if (window.ApkX) ApkX.nowPlaying(P.cur(), true); });
+au.addEventListener("pause", () => { if (window.ApkX) ApkX.nowPlaying(P.cur(), false); });
 au.addEventListener("error", () => { if (au.src && au.src !== SILENT && P.cur() && !P.loading) { P.err = "ההשמעה נקטעה. לחצו על נגן לנסות שוב."; renderPlayer(); } });
 
 function media() {
-  if (!("mediaSession" in navigator)) return;
+  if (window.ApkX) ApkX.nowPlaying(P.cur(), !au.paused);                   // wave 10: lock screen info, the background audio service
+  if (!("mediaSession" in navigator) || !keep("lock_screen_controls")) return;
   const t = P.cur(); if (!t) return;
   try {
     navigator.mediaSession.metadata = new MediaMetadata({ title: t.title, artist: t.artist, album: t.album || "",
@@ -676,7 +742,7 @@ function media() {
 /* mini player */
 function renderMini() {
   const t = P.cur(), m = $("#mini");
-  if (!t) { m.classList.add("off"); $("#app").classList.remove("has-mini"); return; }
+  if (!t || !keep("mini_player")) { m.classList.add("off"); $("#app").classList.remove("has-mini"); return; }
   m.classList.remove("off"); $("#app").classList.add("has-mini");
   const play = h("button", { class: "ctl", "aria-label": P.playing ? "השהיה" : "נגן", onclick: () => { tap(); P.toggle(); } },
     P.loading ? h("span", { class: "spin" }) : icon(P.playing ? "pause" : "play"));
@@ -745,21 +811,26 @@ function renderPlayer() {
       h("div", { class: "meta" },
         h("div", { style: "min-width:0" }, h("h2", {}, t.title),
           h("button", { class: "artist", onclick: () => t.artist_id ? (closeAll(), openArtist(t.artist_id, t.artist)) : null }, t.artist || "")),
-        likeB),
+        keep("liked_songs") ? likeB : null),
       P.err ? h("p", { class: "err", role: "alert" }, P.err) : null,
-      h("div", { class: "seek" }, seek, h("div", { class: "times num" }, h("span", { id: "tCur" }, "0:00"), h("span", { id: "tDur" }, mmss(t.duration)))),
+      h("div", { class: "seek" + (fon("waveform_seek") ? " wave" : "") }, fon("waveform_seek") && t.id ? waveCanvas(t) : null, seek, h("div", { class: "times num" }, h("span", { id: "tCur" }, "0:00"), h("span", { id: "tDur" }, mmss(t.duration)))),
       h("div", { class: "controls" },
-        h("button", { class: "c" + (P.shuffle ? " on" : " dim"), "aria-label": "ערבוב", "aria-pressed": String(P.shuffle), onclick: () => { tap(); P.shuffle = !P.shuffle; P.order = []; renderPlayer(); } }, icon("shuffle")),
+        !keep("repeat_shuffle") ? h("span", { class: "c" }) : h("button", { class: "c" + (P.shuffle ? " on" : " dim"), "aria-label": "ערבוב", "aria-pressed": String(P.shuffle), onclick: () => { tap(); P.shuffle = !P.shuffle; P.order = []; renderPlayer(); } }, icon("shuffle")),
         h("button", { class: "c", "aria-label": "השיר הקודם", onclick: () => { tap(); P.prev(); } }, icon("prev", "s28")),
         h("button", { class: "play", onclick: () => { tap(); P.toggle(); } }),
         h("button", { class: "c", "aria-label": "השיר הבא", onclick: () => { tap(); P.next(); } }, icon("next", "s28")),
-        h("button", { class: "c" + (P.repeat !== "off" ? " on" : " dim"), "aria-label": P.repeat === "one" ? "חזרה על השיר" : P.repeat === "all" ? "חזרה על הרשימה" : "בלי חזרה",
+        !keep("repeat_shuffle") ? h("span", { class: "c" }) : h("button", { class: "c" + (P.repeat !== "off" ? " on" : " dim"), "aria-label": P.repeat === "one" ? "חזרה על השיר" : P.repeat === "all" ? "חזרה על הרשימה" : "בלי חזרה",
           onclick: () => { tap(); P.repeat = P.repeat === "off" ? "all" : P.repeat === "all" ? "one" : "off"; renderPlayer(); } }, icon(P.repeat === "one" ? "repeat1" : "repeat"))),
       h("div", { class: "p-acts" },
         h("button", { class: dl ? "ok" : "", onclick: () => download(t), disabled: !t.ready }, icon(dl ? "check" : "down", "s24"), dl ? "כבר בטלפון" : "הורדה"),
         h("button", { onclick: () => sendChat(t), disabled: !t.ready }, icon("send", "s24"), "לצ'אט"),
         h("button", { "aria-pressed": String(P.lyricsOn), onclick: () => { tap(); P.lyricsOn = !P.lyricsOn; renderPlayer(); } }, icon("mic", "s24"), "מילים"),
-        h("button", { onclick: showQueue }, icon("list", "s24"), "התור"))));
+        h("button", { onclick: showQueue }, icon("list", "s24"), "התור")),
+      window.ApkX && ApkX.offline.enabled ? offlineActs(t) : null,
+      (fon("sleep_timer") || fon("karaoke_view") || (fon("radio_mode") && t.artist_id)) ? h("div", { class: "p-acts" },
+        fon("sleep_timer") ? h("button", { onclick: sleepMenu, "aria-label": "טיימר שינה" }, icon("clock", "s24"), MX.sleepAt ? `${Math.ceil((MX.sleepAt - Date.now()) / 60000)} דק׳` : "טיימר") : null,
+        fon("karaoke_view") ? h("button", { onclick: karaoke }, icon("mic", "s24"), "קריוקי") : null,
+        fon("radio_mode") && t.artist_id ? h("button", { onclick: () => playRadio({ artist_id: t.artist_id }, "רדיו: " + t.artist) }, icon("play", "s24"), "רדיו") : null) : null));
   paintControls(); tick();
 }
 /* lyrics (from the open LRCLIB database: synced lines when it has them, otherwise plain text) */
@@ -772,7 +843,7 @@ function lyricsPanel(t) {
     api("/api/music/lyrics/" + t.id).then((d) => { P.lyr[t.id] = d; if (P.cur() && P.cur().id === t.id && P.lyricsOn) renderPlayer(); })
       .catch((e) => { P.lyr[t.id] = { error: e.message }; if (P.cur() && P.cur().id === t.id && P.lyricsOn) renderPlayer(); });
   }
-  const d = P.lyr[t.id];
+  let d = P.lyr[t.id];
   if (d.loading) return h("div", { class: "lmsg", role: "status" }, h("span", { class: "spin" }), "טוען מילים…");
   if (d.error) return h("div", { class: "lmsg" }, h("b", {}, "המילים לא נטענו"), h("span", {}, d.error),
     h("button", { class: "btn ghost", onclick: () => { delete P.lyr[t.id]; renderPlayer(); } }, icon("refresh"), "ניסיון נוסף"));
@@ -780,7 +851,8 @@ function lyricsPanel(t) {
   if (d.status === "none") return h("div", { class: "lmsg" }, h("b", {}, "אין מילים לשיר הזה"), h("span", {}, "מאגר המילים עוד לא מכיר אותו. אנסה שוב בעוד שבוע."));
   const box = h("div", { class: "lyrics", id: "lyrBox", onscroll: () => { if (Date.now() - lyrTouch < 1500) lyrTouch = Date.now(); },
     ontouchstart: () => { lyrTouch = Date.now(); }, onwheel: () => { lyrTouch = Date.now(); } });
-  if (d.status === "plain") {
+  if (d.status === "plain" || (d.lines && !keep("synced_lyrics"))) {
+    if (d.status !== "plain") d = { status: "plain", plain: d.lines.map((l) => l.text).join("\n") };
     box.append(h("p", { class: "lnote" }, "המילים בלי סנכרון לשיר"), h("p", { class: "plain", dir: "auto" }, d.plain));
     box.style.paddingTop = "8%";
     return box;
@@ -835,6 +907,33 @@ async function download(t, fmtOverride) {
     }
   } catch (e) { toast(e.message); }
 }
+/* apk_offline_songs: songs saved inside the app, playable with no connection */
+function offlineActs(t) {
+  const box = h("div", { class: "p-acts" });
+  const paint = async () => {
+    const have = t.id ? await ApkX.offline.has(t.id) : false;
+    box.replaceChildren(
+      h("button", { class: have ? "ok" : "", disabled: !t.ready, onclick: async () => {
+        if (have) { await ApkX.offline.remove(t.id); toast("הוסר מהמכשיר"); return paint(); }
+        try { toast("שומר במכשיר…"); const r = await api("/api/music/play", { method: "POST", body: ref(t) }); if (r.url && await ApkX.offline.save(t, BASE + r.url)) { haptic("success"); toast("✅ נשמר: אפשר לשמוע גם בלי אינטרנט"); } paint(); }
+        catch (e) { toast(e.message); }
+      } }, icon(have ? "check" : "down", "s24"), have ? "שמור במכשיר" : "שמירה במכשיר"),
+      h("button", { onclick: saveQueue }, icon("list", "s24"), "לשמור את התור"));
+  };
+  paint();
+  return box;
+}
+async function saveQueue() {
+  const list = P.queue.filter((x) => x.ready && x.id);
+  if (!list.length) return toast("אין שירים מוכנים בתור");
+  if (!confirm(`לשמור ${list.length} שירים במכשיר?`)) return;
+  let ok = 0;
+  for (const t of list) {
+    try { if (await ApkX.offline.has(t.id)) { ok++; continue; } const r = await api("/api/music/play", { method: "POST", body: ref(t) }); if (r.url && await ApkX.offline.save(t, BASE + r.url)) ok++; }
+    catch (e) { toast(e.message); break; }
+  }
+  toast(`✅ ${ok} שירים במכשיר`); renderPlayer();
+}
 async function sendChat(t) {
   try { await api("/api/music/send", { method: "POST", body: { track_id: t.id } }); haptic("success"); toast("נשלח לצ'אט עם הבוט"); }
   catch (e) { toast(e.message); }
@@ -845,7 +944,7 @@ function actions(t, fromPlayer) {
     h("div", { class: "sheet-track" }, h("span", { class: "pic" }, pic(t.small || t.cover, t.title, true)), h("div", { style: "min-width:0" }, h("b", {}, t.title), h("small", {}, t.artist))),
     h("button", { class: "act", onclick: () => { closeSheet(true); P.playList([t], 0); } }, icon("play"), "נגן עכשיו"),
     !fromPlayer && P.cur() ? h("button", { class: "act", onclick: () => { P.queue.splice(P.i + 1, 0, t); P.order = []; closeSheet(true); toast("יתנגן אחרי השיר הנוכחי"); } }, icon("list"), "לנגן הבא") : null,
-    h("button", { class: "act", onclick: () => { closeSheet(true); like(t); } }, icon("heart"), t.liked ? "הסרה מאהבתי" : "הוספה לאהבתי"),
+    !keep("liked_songs") ? null : h("button", { class: "act", onclick: () => { closeSheet(true); like(t); } }, icon("heart"), t.liked ? "הסרה מאהבתי" : "הוספה לאהבתי"),
     t.ready ? h("button", { class: "act", onclick: () => { closeSheet(true); download(t); } }, icon("down"), "הורדה לטלפון",
       h("small", {}, prefs ? (prefs.audio === "mp3" ? `MP3 ${prefs.bitrate}` : prefs.audio.toUpperCase()) : "")) : null,
     t.ready && prefs ? h("button", { class: "act", onclick: () => { closeSheet(true); pickFormat(t); } }, icon("sliders"), "הורדה בפורמט אחר") : null,
@@ -853,6 +952,7 @@ function actions(t, fromPlayer) {
     t.artist_id ? h("button", { class: "act", onclick: () => { closeSheet(true); closeAll(); openArtist(t.artist_id, t.artist); } }, icon("user"), "לעמוד האמן") : null,
     t.album_id ? h("button", { class: "act", onclick: () => { closeSheet(true); closeAll(); openAlbum(t.album_id, t.album); } }, icon("disc"), "לאלבום") : null,
     !t.ready ? h("p", { class: "help" }, "השיר עוד לא בספרייה. בהשמעה הראשונה הוא נכנס (5 עד 15 שניות), ואז אפשר גם להוריד אותו.") : null,
+    ...moreActions(t),
   ];
   openSheet(items);
 }
@@ -864,9 +964,223 @@ function pickFormat(t) {
       : [h("button", { class: "act", onclick: () => { closeSheet(true); download(t, { fmt: f.id }); } }, icon("down"), f.label, h("small", {}, f.note))])]);
 }
 function showQueue() {
+  if (fon("queue_manage")) return manageQueue();
   const list = P.queue;
   openSheet([h("h3", {}, `התור (${fmt(list.length)})`),
     h("div", { class: "tracks queue-list" }, list.map((t, i) => trackRow(t, list, i)))]);
+}
+
+
+/* ============================================================ wave 5: music extras (each one a switch) */
+const fon = (k) => !!(window.Features && Features.on(k));
+/* ideas that were already in the player: they stay until the manager turns them off (before the manifest loads: shown) */
+const keep = (k) => !window.Features || !Features.manifest || Features.on(k);
+const MX = { me: null, actx: null, nodes: null, sleepAt: 0, sleepT: null, silentFor: 0 };
+async function loadMusicMe() { try { MX.me = await api("/api/music/me"); } catch { MX.me = null; } return MX.me; }
+function meRows() {
+  const d = MX.me; if (!d) return [];
+  const out = [];
+  if (d.quota && d.quota.left != null) out.push(h("p", { class: "help pad" }, `🎟 נשארו לך היום ${fmt(d.quota.left)} מתוך ${fmt(d.quota.quota)} שירים חדשים (שיר שכבר בספרייה לא נספר).`));
+  if (d.moods && Object.keys(d.moods).length) out.push(section("לפי מצב רוח", h("div", { class: "chips pad" }, Object.entries(d.moods).map(([k, l]) => h("button", { class: "chip", onclick: () => openMood(k, l) }, l)))));
+  for (const r of d.rows || []) { const l = r.tracks.map(norm); out.push(section(r.title, r.rank ? trackList(l.slice(0, 10), { rank: true }) : h("div", { class: "rail" }, l.map((t, i) => trackCard(t, l, i))))); }
+  return out;
+}
+function openMood(k, title) { pushView(() => detail(title, () => api("/api/music/mood/" + k), (d) => [section("פלייליסטים", h("div", { class: "grid" }, d.playlists.map((p) => sCard(p.title, p.tracks ? `${fmt(p.tracks)} שירים` : "", p.cover, () => openDzPlaylist(p.id, p.title)))))])); }
+async function playRadio(params, label) {
+  try { const r = await api("/api/music/radio?" + new URLSearchParams(params)); const l = r.tracks.map(norm); if (!l.length) return toast("לא מצאתי שירים לרדיו"); P.playList(l, 0); P.radio = params; toast("📻 " + (label || "רדיו")); }
+  catch (e) { toast(e.message); }
+}
+/* playlists of my own */
+async function pickPlaylist(t) {
+  const me = MX.me || await loadMusicMe() || { playlists: [] };
+  const add = async (pid, name) => { try { await api(`/api/music/my/${pid}/add`, { method: "POST", body: { track_id: t.id } }); closeSheet(true); toast("נוסף ל-" + name); if (MX.me) MX.me.last_playlist = pid; } catch (e) { toast(e.message); } };
+  openSheet([h("h3", {}, "הוספה לפלייליסט"), ...me.playlists.map((p) => h("button", { class: "act", onclick: () => add(p.id, p.name) }, icon("list"), p.name, h("small", {}, `${fmt(p.n)} שירים`))),
+    h("button", { class: "act", onclick: async () => { const n = prompt("שם לפלייליסט החדש:"); if (!n) return; try { const r = await api("/api/music/playlists", { method: "POST", body: { name: n } }); await loadMusicMe(); add(r.id, n); } catch (e) { toast(e.message); } } }, icon("plus"), "פלייליסט חדש")]);
+}
+async function ensureId(t) { if (t.id) return t.id; const r = await api("/api/music/play", { method: "POST", body: { ...ref(t), prefetch: true } }); mergeT(t, r.track); return t.id; }
+function moreActions(t) {
+  const box = h("div", { "aria-live": "polite" });
+  const extra = [];
+  if (fon("user_playlists")) extra.push(h("button", { class: "act", onclick: async () => { try { await ensureId(t); pickPlaylist(t); } catch (e) { toast(e.message); } } }, icon("list"), "הוספה לפלייליסט"));
+  if (fon("radio_mode") && (t.artist_id || t.id)) extra.push(h("button", { class: "act", onclick: () => { closeSheet(true); playRadio(t.artist_id ? { artist_id: t.artist_id } : { tid: t.id }, "רדיו: " + t.artist); } }, icon("play"), "רדיו לפי האמן"));
+  if (fon("follow_artist") && t.artist) extra.push(h("button", { class: "act", onclick: async () => { try { const f = await api("/api/music/follow?artist=" + encodeURIComponent(t.artist)); const r = await api("/api/music/follow", { method: "POST", body: { artist: t.artist, on: !f.on } }); closeSheet(true); toast(r.on ? `🔔 תקבלו הודעה על שירים חדשים של ${t.artist}` : "המעקב בוטל"); } catch (e) { toast(e.message); } } }, icon("user"), "מעקב אחרי האמן"));
+  if (fon("download_album") && t.album_id) extra.push(h("button", { class: "act", onclick: async () => { closeSheet(true); try { const r = await api("/api/music/album-download", { method: "POST", body: { album_id: t.album_id } }); toast(`📥 ${r.count} שירים מהאלבום יגיעו לצ'אט, אחד אחרי השני`); } catch (e) { toast(e.message); } } }, icon("disc"), "כל האלבום לצ'אט"));
+  if (fon("song_share_link") && t.id) extra.push(h("button", { class: "act", onclick: async () => {
+    const at = fon("song_link_time") && same(P.cur(), t) && au.currentTime > 5 ? Math.floor(au.currentTime) : 0;
+    const bot = await api("/api/app/info").then((d) => d.bot).catch(() => "");
+    const url = bot ? `https://t.me/${bot}?start=sg_${t.id}${at ? "_t" + at : ""}` : location.origin + location.pathname + `#t=${t.id}${at ? "&at=" + at : ""}`;
+    try { await navigator.clipboard.writeText(`${t.title} · ${t.artist}\n${url}`); toast("הקישור הועתק" + (at ? ` (מתחיל ב-${mmss(at)})` : "")); } catch { prompt("הקישור:", url); }
+  } }, icon("link"), "העתקת קישור לשיר"));
+  if (t.id && (fon("song_in_playlists") || fon("song_tags") || fon("song_bookmarks") || fon("song_info_card"))) {
+    api(`/api/music/track/${t.id}/more`).then((d) => {
+      const parts = [];
+      if (d.info) { const i = d.info; parts.push(h("p", { class: "help" }, [i.album, i.release ? i.release.slice(0, 4) : "", i.bpm ? `${i.bpm} BPM` : "", i.duration ? mmss(i.duration) : "", i.plays ? `${fmt(i.plays)} השמעות` : ""].filter(Boolean).join(" · "))); }
+      if (d.in && d.in.length) parts.push(h("p", { class: "help" }, "נמצא ב: ", d.in.map((p) => p.name).join(", ")));
+      if (d.tags) { const inp = h("input", { class: "field", placeholder: "תגית (לריצה, לנסיעה…)", maxlength: "20", "aria-label": "תגית חדשה", style: "flex:1;min-height:40px" });
+        parts.push(h("div", { class: "chips wrap" }, d.tags.map((g) => h("button", { class: "chip", "aria-pressed": "true", onclick: async () => { await api("/api/music/tags", { method: "POST", body: { track_id: t.id, tag: g, on: false } }).catch(() => {}); closeSheet(true); toast("התגית הוסרה"); } }, "# " + g))),
+          h("div", { style: "display:flex;gap:6px" }, inp, h("button", { class: "btn ghost", onclick: async () => { try { await api("/api/music/tags", { method: "POST", body: { track_id: t.id, tag: inp.value } }); toast("נוסף #" + inp.value); inp.value = ""; } catch (e) { toast(e.message); } } }, "הוסף"))); }
+      if (d.bookmarks) parts.push(h("div", { class: "chips wrap" }, d.bookmarks.map((b) => h("button", { class: "chip", onclick: () => { closeSheet(true); if (same(P.cur(), t)) au.currentTime = b.sec; else { P.playList([t], 0); P.seekTo = b.sec; } } }, "🔖 " + mmss(b.sec) + (b.label ? " " + b.label : ""))),
+        same(P.cur(), t) ? h("button", { class: "chip", onclick: async () => { const label = prompt("שם לסימנייה (לא חובה):", "") ?? ""; try { await api("/api/music/bookmarks", { method: "POST", body: { track_id: t.id, sec: Math.floor(au.currentTime), label } }); toast("🔖 נשמרה סימנייה ב-" + mmss(au.currentTime)); } catch (e) { toast(e.message); } } }, "➕ סימנייה כאן") : null));
+      box.replaceChildren(...parts);
+    }).catch(() => {});
+  }
+  return [...extra, box];
+}
+/* the player: sleep timer, karaoke, car mode, sound (EQ, normalize, soft transitions, skip silence) */
+function sleepMenu() {
+  const set = (min) => { clearTimeout(MX.sleepT); MX.sleepAt = min ? Date.now() + min * 60000 : 0; if (min) MX.sleepT = setTimeout(() => { fadeTo(0, 3).then(() => { au.pause(); setGain(1); }); MX.sleepAt = 0; toast("😴 הנגן נעצר (טיימר שינה)"); if (window.ApkX) ApkX.notify("😴 טיימר השינה הסתיים", "המוזיקה נעצרה. לילה טוב"); }, min * 60000); closeSheet(true); toast(min ? `😴 הנגן ייעצר בעוד ${min} דקות` : "הטיימר בוטל"); };
+  openSheet([h("h3", {}, "טיימר שינה" + (MX.sleepAt ? ` · עוד ${Math.ceil((MX.sleepAt - Date.now()) / 60000)} דק׳` : "")), ...[10, 20, 30, 45, 60, 90].map((m) => h("button", { class: "act", onclick: () => set(m) }, icon("clock"), `${m} דקות`)), MX.sleepAt ? h("button", { class: "act", onclick: () => set(0) }, icon("x"), "ביטול הטיימר") : null]);
+}
+function karaoke() {
+  const t = P.cur(); if (!t) return;
+  const ov = h("div", { class: "karaoke", role: "dialog", "aria-label": "קריוקי", style: "position:fixed;inset:0;z-index:90;background:var(--bg);display:flex;flex-direction:column;padding:calc(16px + var(--safe-t)) 16px calc(16px + var(--safe-b))" });
+  const lines = h("div", { style: "flex:1;overflow:auto;display:grid;align-content:start;gap:18px;padding:30vh 0;text-align:center" });
+  const tr = fon("lyrics_translate") ? h("button", { class: "btn ghost", onclick: async (e) => { e.currentTarget.disabled = true; const ls = (P.lyr[t.id] && P.lyr[t.id].lines) || []; try { const r = await api("/api/music/lyrics-translate", { method: "POST", body: { track_id: t.id, lines: ls.map((x) => x.text || "") } }); [...lines.children].forEach((el, i) => { if (r.lines[i] && r.lines[i] !== ls[i].text) el.append(h("small", { style: "display:block;font-size:.55em;color:var(--muted)" }, r.lines[i])); }); } catch (er) { toast(er.message); e.currentTarget.disabled = false; } } }, "🌐 תרגום לעברית") : null;
+  ov.append(h("div", { style: "display:flex;gap:8px;justify-content:space-between;align-items:center" }, h("b", {}, t.title), tr, h("button", { class: "icon-btn", "aria-label": "סגירה", onclick: () => { clearInterval(iv); ov.remove(); } }, icon("x", "s24"))), lines);
+  document.body.append(ov);
+  const draw = () => { const L = P.lyr[t.id]; const ls = (L && L.lines) || []; lines.replaceChildren(...(ls.length ? ls.map((x) => h("p", { style: "margin:0;font-size:28px;font-weight:800;line-height:1.3;opacity:.35;transition:opacity .2s,transform .2s", "data-t": String(x.t ?? "") }, x.text || "♪")) : [h("p", {}, L && L.plain ? L.plain : (L && L.loading ? "טוען מילים…" : "אין מילים לשיר הזה"))])); };
+  draw();
+  if (!P.lyr[t.id] && t.id) { P.lyr[t.id] = { loading: true }; api("/api/music/lyrics/" + t.id).then((d) => { P.lyr[t.id] = d; draw(); }).catch(() => { delete P.lyr[t.id]; draw(); }); }
+  const iv = setInterval(() => { if (!ov.isConnected) return clearInterval(iv); let cur = null; for (const el of lines.children) { if (el.dataset.t !== "" && Number(el.dataset.t) <= au.currentTime) cur = el; el.style.opacity = ".35"; el.style.transform = ""; } if (cur) { cur.style.opacity = "1"; cur.style.transform = "scale(1.06)"; cur.scrollIntoView({ block: "center", behavior: "smooth" }); } }, 300);
+}
+function audioGraph() {
+  if (MX.nodes || !(fon("equalizer") || fon("volume_normalize") || fon("crossfade") || fon("skip_silence") || fon("sleep_timer"))) return MX.nodes;
+  try {
+    const C = window.AudioContext || window.webkitAudioContext; if (!C) return null;
+    const ctx = MX.actx = new C(); const src = ctx.createMediaElementSource(au);
+    const lo = ctx.createBiquadFilter(); lo.type = "lowshelf"; lo.frequency.value = 200;
+    const mid = ctx.createBiquadFilter(); mid.type = "peaking"; mid.frequency.value = 1500; mid.Q.value = 0.9;
+    const hi = ctx.createBiquadFilter(); hi.type = "highshelf"; hi.frequency.value = 5000;
+    const comp = ctx.createDynamicsCompressor(); const gain = ctx.createGain(); const an = ctx.createAnalyser(); an.fftSize = 512;
+    src.connect(lo); lo.connect(mid); mid.connect(hi);
+    if (fon("volume_normalize") && (S.audio || {}).normalize) { comp.threshold.value = -24; comp.ratio.value = 4; hi.connect(comp); comp.connect(gain); } else hi.connect(gain);
+    gain.connect(an); an.connect(ctx.destination);
+    MX.nodes = { lo, mid, hi, comp, gain, an };
+    applyEq();
+  } catch { MX.nodes = null; }
+  return MX.nodes;
+}
+const EQ = { flat: [0, 0, 0], bass: [6, 0, -1], vocal: [-2, 4, 1], treble: [-1, 0, 5], night: [3, 1, -3] };
+function applyEq() { const n = MX.nodes; if (!n) return; const p = EQ[(S.audio || {}).eq || "flat"] || EQ.flat; n.lo.gain.value = p[0]; n.mid.gain.value = p[1]; n.hi.gain.value = p[2]; }
+function setGain(v) { if (MX.nodes) MX.nodes.gain.gain.value = v; else au.volume = v; }
+function fadeTo(v, sec) {
+  return new Promise((ok) => { const n = MX.nodes; if (n && MX.actx) { const g = n.gain.gain; g.cancelScheduledValues(MX.actx.currentTime); g.setValueAtTime(g.value, MX.actx.currentTime); g.linearRampToValueAtTime(v, MX.actx.currentTime + sec); }
+    else { const from = au.volume, t0 = performance.now(); const step = () => { const k = Math.min(1, (performance.now() - t0) / (sec * 1000)); au.volume = from + (v - from) * k; k < 1 ? requestAnimationFrame(step) : null; }; step(); }
+    setTimeout(ok, sec * 1000); });
+}
+S.audio = (() => { try { return JSON.parse(localStorage.getItem("mx_audio") || "{}"); } catch { return {}; } })();
+function saveAudio(k, v) { S.audio[k] = v; try { localStorage.setItem("mx_audio", JSON.stringify(S.audio)); } catch {} applyEq(); }
+function audioSettings() {
+  const parts = [];
+  const seg2 = (opts, cur, fn, label) => h("div", { class: "seg", role: "group", "aria-label": label }, opts.map(([v, t]) => h("button", { "aria-pressed": String(cur === v), onclick: (e) => { tap(); [...e.currentTarget.parentNode.children].forEach((b) => b.setAttribute("aria-pressed", "false")); e.currentTarget.setAttribute("aria-pressed", "true"); fn(v); } }, t)));
+  if (fon("equalizer")) parts.push(h("p", { class: "opt-h" }, "אקולייזר"), seg2([["flat", "רגיל"], ["bass", "בס"], ["vocal", "שירה"], ["treble", "גבוהים"], ["night", "לילה"]], S.audio.eq || "flat", (v) => { saveAudio("eq", v); audioGraph(); applyEq(); }, "אקולייזר"));
+  if (fon("volume_normalize")) parts.push(h("p", { class: "opt-h" }, "עוצמה אחידה לכל השירים"), seg2([[false, "כבוי"], [true, "פעיל"]], !!S.audio.normalize, (v) => { saveAudio("normalize", v); toast("ייכנס לתוקף בפתיחה הבאה של הנגן"); }, "עוצמה אחידה"));
+  if (fon("crossfade")) parts.push(h("p", { class: "opt-h" }, "מעבר רך בין שירים"), seg2([[0, "כבוי"], [3, "3 שנ׳"], [6, "6 שנ׳"]], Number(S.audio.xfade || 0), (v) => saveAudio("xfade", v), "מעבר רך"));
+  if (fon("skip_silence")) parts.push(h("p", { class: "opt-h" }, "דילוג על שקט ארוך"), seg2([[false, "כבוי"], [true, "פעיל"]], !!S.audio.skip, (v) => saveAudio("skip", v), "דילוג על שקט"));
+  if (fon("car_mode")) parts.push(h("p", { class: "opt-h" }, "מצב נהיגה (כפתורים גדולים)"), seg2([[false, "כבוי"], [true, "פעיל"]], !!S.audio.car, (v) => { saveAudio("car", v); document.body.classList.toggle("car", !!v); }, "מצב נהיגה"));
+  if (MX.me && MX.me.stats) { const st = MX.me.stats; parts.push(h("p", { class: "opt-h" }, "החודש שלי"), h("p", { class: "help" }, `${fmt(st.plays)} השמעות · ~${fmt(st.minutes)} דקות` + (st.top_artist ? ` · הכי הרבה: ${st.top_artist}` : ""))); }
+  return parts;
+}
+/* every second while playing: resume points, soft transitions, skipping silence */
+setInterval(() => {
+  const t = P.cur(); if (!t || au.paused) return;
+  if (fon("song_resume_pos") && t.id && (t.duration || au.duration) > 600) { try { localStorage.setItem("mx_pos_" + t.id, String(Math.floor(au.currentTime))); } catch {} }
+  const xf = fon("crossfade") ? Number(S.audio.xfade || 0) : 0;
+  if (xf && au.duration && au.duration - au.currentTime <= xf && !MX.fading) { MX.fading = true; fadeTo(0.05, Math.max(1, au.duration - au.currentTime)); }
+  if (fon("skip_silence") && S.audio.skip && MX.nodes && au.currentTime > 5 && au.duration - au.currentTime > 6) {
+    const a = new Uint8Array(MX.nodes.an.fftSize); MX.nodes.an.getByteTimeDomainData(a);
+    let rms = 0; for (const v of a) rms += (v - 128) * (v - 128); rms = Math.sqrt(rms / a.length);
+    MX.silentFor = rms < 1.5 ? MX.silentFor + 1 : 0;
+    if (MX.silentFor >= 2) { au.currentTime = Math.min(au.duration - 1, au.currentTime + 3); MX.silentFor = 0; }
+  }
+}, 1000);
+au.addEventListener("playing", () => {
+  if (MX.actx && MX.actx.state === "suspended") MX.actx.resume();
+  if (MX.fading || (fon("crossfade") && Number(S.audio.xfade || 0))) { MX.fading = false; setGain(0.05); fadeTo(1, Math.min(3, Number(S.audio.xfade || 2))); }
+  const t = P.cur();
+  if (P.seekTo) { au.currentTime = P.seekTo; P.seekTo = 0; }
+  else if (fon("song_resume_pos") && t && t.id && (t.duration || au.duration) > 600) { const pos = Number(localStorage.getItem("mx_pos_" + t.id) || 0); if (pos > 20 && pos < (au.duration || 1e9) - 20 && au.currentTime < 3) { au.currentTime = pos; toast("ממשיכים מ-" + mmss(pos)); } }
+  if (fon("cover_theme") && t && t.cover) coverTheme(t.cover);
+});
+au.addEventListener("play", () => { audioGraph(); }, { once: true });
+function coverTheme(url) {
+  const img = new Image(); img.crossOrigin = "anonymous";
+  img.onload = () => { try { const c = document.createElement("canvas"); c.width = c.height = 16; const x = c.getContext("2d"); x.drawImage(img, 0, 0, 16, 16); const d = x.getImageData(0, 0, 16, 16).data; let r = 0, g = 0, b = 0; for (let i = 0; i < d.length; i += 4) { r += d[i]; g += d[i + 1]; b += d[i + 2]; } const n = d.length / 4; $("#player").style.setProperty("--cover", `rgb(${Math.round(r / n)},${Math.round(g / n)},${Math.round(b / n)})`); $("#player").style.background = `linear-gradient(180deg, rgb(${Math.round(r / n * .6)},${Math.round(g / n * .6)},${Math.round(b / n * .6)}) 0%, var(--bg) 70%)`; } catch {} };
+  img.src = url;
+}
+/* the queue: remove and move */
+function manageQueue() {
+  const list = P.queue;
+  const draw = () => openSheet([h("h3", {}, `התור (${fmt(list.length)})`), h("div", { class: "tracks queue-list" }, list.map((t, i) => h("div", { class: "tr", role: "listitem" },
+    h("button", { class: "tr-main", onclick: () => { P.playList(list, i); closeSheet(true); } }, h("span", { class: "pic" }, pic(t.small || t.cover, t.title, true)), h("span", { class: "tx" }, h("b", {}, (i === P.i ? "▶ " : "") + t.title), h("small", {}, t.artist || ""))),
+    h("span", { class: "end" },
+      h("button", { class: "mv", "aria-label": "למעלה בתור", disabled: i === 0, onclick: () => { [list[i - 1], list[i]] = [list[i], list[i - 1]]; if (P.i === i) P.i--; else if (P.i === i - 1) P.i++; P.order = []; draw(); } }, "▲"),
+      h("button", { class: "mv", "aria-label": "למטה בתור", disabled: i === list.length - 1, onclick: () => { [list[i + 1], list[i]] = [list[i], list[i + 1]]; if (P.i === i) P.i++; else if (P.i === i + 1) P.i--; P.order = []; draw(); } }, "▼"),
+      i !== P.i ? h("button", { class: "mv", "aria-label": "הסרה מהתור", onclick: () => { list.splice(i, 1); if (i < P.i) P.i--; P.order = []; draw(); } }, "✕") : null)))),
+    h("button", { class: "act", onclick: () => { list.splice(P.i + 1); P.order = []; draw(); } }, icon("x"), "ניקוי מה שאחרי השיר הנוכחי")]);
+  draw();
+}
+/* quick add: swipe a song row toward the end -> into the last playlist (with undo) */
+function swipeAdd(row) {
+  let x0 = 0, y0 = 0, dx = 0, on_ = false;
+  row.addEventListener("pointerdown", (e) => { if (!fon("quick_add_playlist") || e.pointerType === "mouse") return; x0 = e.clientX; y0 = e.clientY; dx = 0; on_ = true; });
+  row.addEventListener("pointermove", (e) => { if (!on_) return; dx = e.clientX - x0; if (Math.abs(e.clientY - y0) > 20) { on_ = false; row.style.transform = ""; return; } if (Math.abs(dx) > 12) row.style.transform = `translateX(${dx}px)`; });
+  row.addEventListener("pointerup", async () => {
+    if (!on_) return; on_ = false; row.style.transform = "";
+    if (Math.abs(dx) < 90) return;
+    const pid = MX.me && MX.me.last_playlist; const t = row._t;
+    if (!pid) return toast("אין עדיין פלייליסט אחרון. הוסיפו שיר מהתפריט פעם אחת.");
+    try { await ensureId(t); await api(`/api/music/my/${pid}/add`, { method: "POST", body: { track_id: t.id } }); haptic("success");
+      const name = (MX.me.playlists.find((p) => p.id === pid) || {}).name || "הפלייליסט";
+      if (window.UX) UX.toast("נוסף ל-" + name, { action: { label: "ביטול", run: () => api(`/api/music/my/${pid}/remove`, { method: "POST", body: { track_id: t.id } }).catch(() => {}) } }); else toast("נוסף ל-" + name); }
+    catch (e) { toast(e.message); }
+  });
+}
+function openOwnPlaylist(id, title) {
+  let sort = "", q = "";
+  pushView(() => detail(title, () => api(`/api/music/my/${id}${sort ? "?sort=" + sort : ""}`), (d) => {
+    let l = d.tracks.map(norm);
+    const list = h("div", { class: "tracks", role: "list" });
+    const draw = () => { const nq = q.trim(); const vis = nq ? l.filter((t) => (t.title + " " + t.artist).includes(nq)) : l; list.replaceChildren(...vis.map((t, i) => { const r = trackRow(t, vis, i);
+      const end = r.querySelector(".end");
+      if (fon("playlist_drag_order") && !nq && !sort) end.prepend(h("button", { class: "mv", "aria-label": "למעלה", disabled: i === 0, onclick: () => move(i, -1) }, "▲"), h("button", { class: "mv", "aria-label": "למטה", disabled: i === vis.length - 1, onclick: () => move(i, 1) }, "▼"));
+      if (d.owner || d.members) end.append(h("button", { class: "mv", "aria-label": "הסרה מהפלייליסט", onclick: async () => { await api(`/api/music/my/${id}/remove`, { method: "POST", body: { track_id: t.id } }).catch((e) => toast(e.message)); l = l.filter((x) => x !== t); draw(); } }, "✕"));
+      return r; })); };
+    const move = async (i, dir) => { [l[i], l[i + dir]] = [l[i + dir], l[i]]; draw(); try { await api(`/api/music/my/${id}/order`, { method: "POST", body: { order: l.map((t) => t.id) } }); } catch (e) { toast(e.message); } };
+    const head = [];
+    if (d.stats) head.push(h("p", { class: "lead" }, `${fmt(d.stats.count)} שירים · ${fmt(d.stats.minutes)} דקות` + (d.members ? ` · ${d.members} עורכים` : "")));
+    head.push(h("div", { class: "bar", style: "display:flex;gap:6px;flex-wrap:wrap" }, h("button", { class: "btn primary", onclick: () => P.playList(l, 0) }, icon("play"), "נגן"),
+      d.owner ? h("button", { class: "btn ghost", onclick: async () => { const n = prompt("שם חדש:", d.name); if (n) { await api(`/api/music/my/${id}/rename`, { method: "POST", body: { name: n } }).catch((e) => toast(e.message)); toast("השם עודכן"); } } }, "✏️ שם") : null,
+      (fon("playlist_share") || fon("collab_playlist")) && d.owner ? h("button", { class: "btn ghost", onclick: async () => { try { const r = await api(`/api/music/my/${id}/share`, { method: "POST" }); const link = r.link || location.origin + location.pathname + "#pl=" + r.token; try { await navigator.clipboard.writeText(link); toast("קישור השיתוף הועתק"); } catch { prompt("קישור:", link); } } catch (e) { toast(e.message); } } }, "🔗 שיתוף") : null));
+    if (fon("playlist_sort")) head.push(h("div", { class: "seg", role: "group", "aria-label": "מיון" }, [["", "הסדר שלי"], ["name", "שם"], ["artist", "אמן"], ["added", "חדשים"], ["duration", "משך"]].map(([v, t]) => h("button", { "aria-pressed": String(sort === v), onclick: () => { sort = v; userBack(); setTimeout(() => openOwnPlaylist(id, title), 50); } }, t))));
+    if (fon("playlist_search") && l.length > 8) head.push(h("input", { type: "search", class: "field", style: "width:100%;margin-top:8px", placeholder: "חיפוש בתוך הרשימה", "aria-label": "חיפוש בתוך הרשימה", oninput: (e) => { q = e.target.value; draw(); } }));
+    draw();
+    return [...head, list];
+  }));
+}
+async function myLibraryExtras() {
+  const me = MX.me || await loadMusicMe(); if (!me) return null;
+  const parts = [];
+  if (fon("user_playlists")) parts.push(section("הפלייליסטים שלי", h("div", { class: "pad" }, me.playlists.map((p) => h("button", { class: "act", onclick: () => openOwnPlaylist(p.id, p.name) }, fon("ai_playlist_cover") && window.AIX && p.n ? AIX.plCover(p.id, 36) : icon("list"), p.name, h("small", {}, `${fmt(p.n)} שירים` + (p.own ? "" : " · משותף")))),
+    h("button", { class: "act", onclick: async () => { const n = prompt("שם לפלייליסט החדש:"); if (!n) return; try { const r = await api("/api/music/playlists", { method: "POST", body: { name: n } }); await loadMusicMe(); openOwnPlaylist(r.id, n); } catch (e) { toast(e.message); } } }, icon("plus"), "פלייליסט חדש"))));
+  if (fon("ai_playlist")) { const inp = h("input", { class: "field", placeholder: "למשל: שירים שקטים בעברית לערב גשום", "aria-label": "תיאור לפלייליסט", style: "flex:1" });
+    parts.push(section("✨ פלייליסט מתיאור", h("div", { class: "pad", style: "display:flex;gap:6px" }, inp, h("button", { class: "btn primary", onclick: async (e) => { const b = e.currentTarget; b.disabled = true; toast("ה-AI בוחר שירים…"); try { const r = await api("/api/music/ai-playlist", { method: "POST", body: { text: inp.value } }); await loadMusicMe(); toast(`נוצר פלייליסט עם ${r.count} שירים`); openOwnPlaylist(r.id, "✨ " + inp.value); } catch (er) { toast(er.message); } finally { b.disabled = false; } } }, "צור")))); }
+  if (fon("song_tags") && me.tags.length) parts.push(section("התגיות שלי", h("div", { class: "chips wrap pad" }, me.tags.map((g) => h("button", { class: "chip", onclick: () => pushView(() => detail("#" + g, () => api("/api/music/tags/" + encodeURIComponent(g)), (d) => [trackList(d.tracks.map(norm))])) }, "# " + g)))));
+  return parts.length ? h("div", {}, parts) : null;
+}
+/* links: #t=<song>&at=<sec> plays a song (from a time), #pl=<token> opens a shared playlist */
+async function openLinks() {
+  const hs = new URLSearchParams(location.hash.slice(1));
+  if (hs.get("t") && fon("song_share_link")) {
+    try { const r = await api("/api/music/tracks?ids=" + Number(hs.get("t"))); const t = r.tracks[0] && norm(r.tracks[0]); if (t) { if (hs.get("at") && fon("song_link_time")) P.seekTo = Number(hs.get("at")); P.playList([t], 0); openPlayer(); } } catch {}
+  }
+  if (hs.get("pl") && fon("playlist_share")) {
+    const tok = hs.get("pl");
+    pushView(() => detail("פלייליסט ששיתפו איתך", () => api("/api/music/shared/" + encodeURIComponent(tok)), (d) => [h("h2", {}, d.name),
+      h("div", { class: "bar", style: "display:flex;gap:6px" }, h("button", { class: "btn primary", onclick: async () => { try { const r = await api(`/api/music/shared/${encodeURIComponent(tok)}/save`, { method: "POST" }); toast("נשמר אצלך"); await loadMusicMe(); openOwnPlaylist(r.id, d.name); } catch (e) { toast(e.message); } } }, "💾 שמור אצלי"),
+        d.collab ? h("button", { class: "btn ghost", onclick: async () => { try { const r = await api(`/api/music/shared/${encodeURIComponent(tok)}/join`, { method: "POST" }); toast("הצטרפת לעריכה"); await loadMusicMe(); openOwnPlaylist(r.id, d.name); } catch (e) { toast(e.message); } } }, "🤝 הצטרפות לעריכה") : null),
+      trackList(d.tracks.map(norm))]));
+  }
 }
 
 /* ============================================================ sheets */
@@ -906,7 +1220,8 @@ async function viewHome() {
     const d = S.home || (S.home = await api("/api/music/home"));
     S.access = d.access; S.admin = d.access.admin;
     $("#count").textContent = d.stats.songs ? `${fmt(d.stats.songs)} שירים` : "";
-    const parts = [setupCard(d.access)];
+    if (!MX.me) await loadMusicMe();
+    const parts = [setupCard(d.access), ...meRows()];
     if (d.recent.length) { const l = d.recent.map(norm); parts.push(section("המשך להאזין", h("div", { class: "rail" }, l.map((t, i) => trackCard(t, l, i))))); }
     if (d.chart.length) {
       const top = d.chart.slice(0, 10);
@@ -948,11 +1263,11 @@ function openChart(gid, name) { pushView(() => detail(name, () => api("/api/musi
   trackList(d.tracks, { rank: true }),
   d.artists.length ? section("אמנים", h("div", { class: "rail" }, d.artists.map((a) => sCard(a.name, "", a.picture, () => openArtist(a.id, a.name), true)))) : null,
   d.albums.length ? section("אלבומים", h("div", { class: "rail" }, d.albums.map((a) => sCard(a.title, a.artist, a.cover, () => openAlbum(a.id, a.title))))) : null])); }
-function openArtist(id, name) { pushView(() => detail(name || "אמן", () => api("/api/music/artist/" + id), (d) => [
+function openArtist(id, name) { if (!keep("artist_pages")) return name ? searchFor(name) : null; pushView(() => detail(name || "אמן", () => api("/api/music/artist/" + id), (d) => [
   heroBlock(d.picture, d.name, d.fans ? `${fmt(d.fans)} מעריצים` : "", d.tracks, true),
   section("הלהיטים", trackList(d.tracks)),
   d.albums.length ? section("אלבומים", h("div", { class: "rail" }, d.albums.map((a) => sCard(a.title, a.year, a.cover, () => openAlbum(a.id, a.title))))) : null])); }
-function openAlbum(id, title) { pushView(() => detail(title || "אלבום", () => api("/api/music/album/" + id), (d) => [
+function openAlbum(id, title) { if (!keep("album_pages")) return title ? searchFor(title) : null; pushView(() => detail(title || "אלבום", () => api("/api/music/album/" + id), (d) => [
   heroBlock(d.cover, d.title, [d.artist, d.year].filter(Boolean).join(" · "), d.tracks), trackList(d.tracks)])); }
 function openDzPlaylist(id, title) { pushView(() => detail(title || "פלייליסט", () => api("/api/music/dzplaylist/" + id), (d) => [
   heroBlock(d.cover, d.title, `${fmt(d.tracks.length)} שירים`, d.tracks),
@@ -976,7 +1291,21 @@ function viewSearch(focus) {
   const input = h("input", { type: "search", dir: "auto", placeholder: "שיר, אמן, או קישור לפלייליסט", "aria-label": "חיפוש", enterkeyhint: "search", autocomplete: "off" });
   const clear = h("button", { class: "clear hidden", "aria-label": "ניקוי", onclick: () => { input.value = ""; run(); input.focus(); } }, icon("x", "s16"));
   const body = h("div");
+  function humBtn() {          // hum_search: the words you remember, or a description -> lyrics, then the AI's guesses
+    return fon("hum_search") ? h("button", { class: "btn ghost", style: "margin:8px var(--s4) 0", onclick: async () => {
+      const t = input.value.trim().length >= 4 ? input.value.trim() : prompt("מה אתם זוכרים מהשיר? מילים, או תיאור (\"שיר שמח של עומר אדם על קיץ\")");
+      if (!t) return;
+      body.replaceChildren(skeleton());
+      try { const r = await api("/api/music/hum", { method: "POST", body: { text: t } }); body.replaceChildren(r.tracks.length ? h("div", {}, h("p", { class: "help pad" }, "אולי אחד מאלה:"), trackList(r.tracks.map(norm))) : stateBox("לא מצאתי", "נסו לנסח אחרת או להוסיף עוד מילים."), humBtn()); }
+      catch (e) { toast(e.message); idle(); }
+    } }, "🎤 לא זוכרים את השם? תארו את השיר") : null;
+  }
   function idle() {
+    if (fon("hum_search") && !fon("lyrics_search")) { body.replaceChildren(h("div", { class: "card-box import" }, h("span", { class: "ic" }, icon("link", "s24")),
+      h("div", {}, h("h3", { style: "margin:0" }, "יש לכם פלייליסט?"), h("p", { style: "margin:0" }, "הדביקו כאן קישור מספוטיפיי או מדיזר, והוא ייכנס לספרייה שלכם."))), humBtn()); return; }
+    if (fon("lyrics_search")) { body.replaceChildren(h("div", {}, h("div", { class: "card-box import" }, h("span", { class: "ic" }, icon("mic", "s24")),
+      h("div", {}, h("h3", { style: "margin:0" }, "זוכרים רק שורה מהשיר?"), h("p", { style: "margin:0" }, "כתבו אותה ולחצו \"חיפוש לפי מילים\"."))),
+      h("button", { class: "btn ghost", style: "margin-top:8px", onclick: async () => { const q = input.value.trim(); if (q.length < 4) return toast("כתבו לפחות כמה מילים מהשיר"); body.replaceChildren(skeleton()); try { const r = await api("/api/music/lyrics-search?q=" + encodeURIComponent(q)); body.replaceChildren(r.tracks.length ? trackList(r.tracks.map(norm)) : stateBox("לא מצאתי", "נסו שורה אחרת.")); } catch (e) { toast(e.message); idle(); } } }, "🔎 חיפוש לפי מילים"), humBtn())); return; }
     body.replaceChildren(h("div", { class: "card-box import" }, h("span", { class: "ic" }, icon("link", "s24")),
       h("div", {}, h("h3", { style: "margin:0" }, "יש לכם פלייליסט?"), h("p", { style: "margin:0" }, "הדביקו כאן קישור מספוטיפיי או מדיזר, והוא ייכנס לספרייה שלכם."))));
   }
@@ -1047,6 +1376,8 @@ async function viewLibrary() {
   try {
     const d = await api("/api/music/library");
     const body = h("div");
+    if (libSeg === "likes" && !keep("liked_songs")) libSeg = "lists";
+    if (libSeg === "recent" && !keep("recently_played")) libSeg = "lists";
     const draw = () => {
       if (libSeg === "likes") body.replaceChildren(d.likes.length ? h("div", {},
           h("div", { class: "bar" }, h("button", { class: "btn primary block", onclick: () => { tap(); P.playList(d.likes.map(norm), 0); } }, icon("play"), "נגן את מה שאהבתי")),
@@ -1056,16 +1387,56 @@ async function viewLibrary() {
         : stateBox("עוד אין פלייליסטים", "הדביקו בחיפוש קישור לפלייליסט מספוטיפיי או מדיזר.", h("button", { class: "btn ghost", onclick: () => setTab("search", true) }, icon("link"), "הדבקת קישור")));
       else body.replaceChildren(d.recent.length ? trackList(d.recent) : stateBox("עוד לא שמעתם כלום", "השירים שתשמעו יופיעו כאן."));
     };
-    const seg = h("div", { class: "seg", role: "group", "aria-label": "הספרייה" }, [["likes", "אהבתי"], ["lists", "פלייליסטים"], ["recent", "היסטוריה"]].map(([k, t]) =>
+    const seg = h("div", { class: "seg", role: "group", "aria-label": "הספרייה" }, [["likes", "אהבתי"], ["lists", "פלייליסטים"], ["recent", "היסטוריה"]].filter(([k]) => keep(k === "likes" ? "liked_songs" : k === "recent" ? "recently_played" : "user_playlists") || k === "lists").map(([k, t]) =>
       h("button", { "aria-pressed": String(libSeg === k), onclick: (e) => { tap(); libSeg = k; [...e.currentTarget.parentNode.children].forEach((b) => b.setAttribute("aria-pressed", "false")); e.currentTarget.setAttribute("aria-pressed", "true"); draw(); } }, t)));
     v.replaceChildren(h("div", { class: "fade-in" }, h("div", { class: "page-head" }, h("h2", { style: "padding-inline-start:8px" }, "הספרייה שלי")),
       h("p", { class: "lead" }, `${fmt(d.stats.songs)} שירים בספרייה של הבוט (${d.stats.size}, שמורים בטלגרם)`),
-      h("div", { class: "bar" }, seg), body));
+      h("div", { class: "bar" }, seg), body, await myLibraryExtras()));
     draw();
   } catch (e) { fail(v, e, viewLibrary); }
 }
 
 /* settings */
+
+
+/* waveform_seek: the seek bar as a sound wave (peaks computed once on the server) */
+const WAVES = {};
+function waveCanvas(t) {
+  const c = h("canvas", { class: "wavec", "aria-hidden": "true", width: "600", height: "56" });
+  const draw = (pk) => { const x = c.getContext("2d"); const w = c.width, hh = c.height, n = pk.length, bw = w / n;
+    const d = au.duration || t.duration || 1, pos = (au.currentTime || 0) / d;
+    x.clearRect(0, 0, w, hh);
+    const cs = getComputedStyle(document.body);
+    pk.forEach((v, i) => { const bh = Math.max(2, v / 100 * hh); x.fillStyle = i / n <= pos ? (cs.getPropertyValue("--primary") || "#1db954") : "rgba(127,127,127,.45)"; x.fillRect(i * bw + 1, (hh - bh) / 2, Math.max(1, bw - 2), bh); }); };
+  c._draw = draw;
+  const have = WAVES[t.id];
+  if (have && have.length) requestAnimationFrame(() => draw(have));
+  else if (!have) { WAVES[t.id] = []; api("/api/music/peaks/" + t.id).then((r) => { WAVES[t.id] = r.peaks; if (c.isConnected) draw(r.peaks); }).catch(() => { WAVES[t.id] = null; c.remove(); }); }
+  return c;
+}
+au.addEventListener("timeupdate", () => { const c = document.querySelector(".wavec"); const t = P.cur(); if (c && c._draw && t && WAVES[t.id] && WAVES[t.id].length) c._draw(WAVES[t.id]); });
+/* mini_player: swipe the small player up to open the full one */
+(() => { const m = $("#mini"); let y0 = null;
+  m.addEventListener("touchstart", (e) => { y0 = e.touches[0].clientY; }, { passive: true });
+  m.addEventListener("touchend", (e) => { if (y0 != null && y0 - e.changedTouches[0].clientY > 40 && P.cur()) { tap(); openPlayer(); } y0 = null; }, { passive: true }); })();
+function searchFor(q) { S.q = q; setTab("search", true); }
+async function musicTools() {
+  let d; try { d = await api("/api/admin/music/tools"); } catch (e) { return toast(e.message); }
+  const parts = [h("h3", {}, "כלי ניהול לספריית השירים")];
+  if (fon("song_of_week")) { const t = d.song_of_week; const cur = P.cur();
+    parts.push(h("p", { class: "opt-h" }, "שיר השבוע"), h("p", { class: "help" }, t ? `${t.title} · ${t.artist}` : "עוד לא נבחר"),
+      cur && cur.id ? h("button", { class: "btn ghost", onclick: async () => { await api("/api/admin/music/song-of-week", { method: "POST", body: { track_id: cur.id } }).catch((e) => toast(e.message)); toast("נקבע: " + cur.title); closeSheet(true); } }, "⭐ השיר שמתנגן עכשיו יהיה שיר השבוע") : null); }
+  if (fon("duplicate_songs")) { parts.push(h("p", { class: "opt-h" }, `שירים כפולים (${fmt(d.duplicates.length)})`));
+    if (!d.duplicates.length) parts.push(h("p", { class: "help" }, "אין כפולים."));
+    for (const g of d.duplicates.slice(0, 30)) parts.push(h("div", { class: "card-box", style: "margin-bottom:6px" }, h("b", {}, `${g.tracks[0].title} · ${g.tracks[0].artist}`), h("small", { style: "display:block" }, `${g.tracks.length} עותקים · יישמר העותק המוכן והמושמע ביותר; לייקים ורשימות עוברים אליו`),
+      h("button", { class: "btn small", onclick: async (e) => { e.currentTarget.disabled = true; try { const r = await api("/api/admin/music/merge", { method: "POST", body: { text: g.key } }); toast(`אוחד, נמחקו ${r.removed}`); e.currentTarget.closest(".card-box").remove(); } catch (er) { toast(er.message); } } }, "איחוד"))); }
+  if (fon("failed_songs_log")) { parts.push(h("p", { class: "opt-h" }, `שירים שנכשלו (${fmt(d.failed.length)})`));
+    if (!d.failed.length) parts.push(h("p", { class: "help" }, "אין כשלונות."));
+    for (const f of d.failed.slice(0, 50)) parts.push(h("div", { class: "card-box", style: "margin-bottom:6px" }, h("b", {}, `${f.title} · ${f.artist}`), h("small", { style: "display:block" }, f.error || "שגיאה לא ידועה"),
+      h("button", { class: "btn small", onclick: async (e) => { try { await api("/api/admin/music/retry", { method: "POST", body: { track_id: f.id } }); toast("ינסה שוב בהשמעה הבאה"); e.currentTarget.closest(".card-box").remove(); } catch (er) { toast(er.message); } } }, "↻ לנסות שוב"))); }
+  parts.push(h("p", { class: "help" }, "החלפת קובץ של שיר: שלחו לבוט קובץ אודיו עם הכיתוב ‎/replace <מספר השיר>‎"));
+  openSheet(parts);
+}
 async function openSettings() {
   tap();
   try {
@@ -1104,6 +1475,9 @@ async function openSettings() {
         h("p", { class: "opt-h" }, "איכות וידאו מקסימלית למשתמשים"),
         segOf([["360", "360"], ["480", "480"], ["720", "720"], ["1080", "1080"], ["best", "מקס'"]], admin.max_quality, (v) => saveAdmin({ max_quality: v }), "איכות מקסימלית"));
     }
+    parts.push(...audioSettings());
+    if (window.UX) { const ux = h("div", { class: "card-box", style: "padding:4px 12px" }); if (UX.settings(ux)) parts.push(h("p", { class: "opt-h" }, "תצוגה ועיצוב"), ux); }
+    if (S.admin && (fon("duplicate_songs") || fon("failed_songs_log") || fon("song_of_week"))) parts.push(h("button", { class: "btn ghost block", style: "margin-top:var(--s3)", onclick: musicTools }, "🛠 כלי ניהול לספריית השירים"));
     if (APP && window.AppLogin) parts.push(h("button", { class: "btn quiet", style: "margin-top:var(--s4)", onclick: () => { AppLogin.signOut(); location.reload(); } }, "יציאה מהחשבון"));
     openSheet(parts);
   } catch (e) { toast(e.message); }
@@ -1136,6 +1510,8 @@ function showLogin() {
   AppLogin.show({ root: $("#screen"), title: "המוזיקה", icon: "icons/music-192.png", base: BASE, onDone: () => location.reload() });
 }
 /* pull down from the top (or come back after a while): fresh library and charts */
+if (S.audio && S.audio.car && window.Features) Features.ready.then(() => document.body.classList.toggle("car", Features.on("car_mode")));
+if (window.Features) Features.ready.then(openLinks);
 window.PullRefresh && PullRefresh({
   blocked: () => anyOpen() || !!document.querySelector(".al-wrap, .login"),
   onRefresh: async () => {
@@ -1158,9 +1534,25 @@ document.querySelectorAll(".switch a[data-go]").forEach(a => {
     try { tg && tg.HapticFeedback && tg.HapticFeedback.selectionChanged(); } catch (_) {}
   });
 });
+/* global_search_bar: a search button in the header of every screen, and "/" on a keyboard */
+function globalSearch() {
+  const want = fon("global_search_bar"), top = document.getElementById("top");
+  let b = document.getElementById("gsBtn");
+  if (!want) { if (b) b.remove(); return; }
+  if (b || !top) return;
+  b = h("button", { class: "icon-btn", id: "gsBtn", "aria-label": "חיפוש (מקש /)", onclick: () => { tap(); setTab("search", true); } }, icon("search"));
+  const ref = top.querySelector(".icon-btn"); ref ? ref.before(b) : top.append(b);
+}
+document.addEventListener("keydown", (e) => {
+  if (e.key !== "/" || !fon("global_search_bar") || /INPUT|TEXTAREA|SELECT/.test((document.activeElement || {}).tagName || "")) return;
+  e.preventDefault(); setTab("search", true);
+});
+if (window.Features) Features.subscribe(() => globalSearch());
+window.onHubShare = (text, link) => { S.q = (link || text).slice(0, 300); setTab("search"); };      // share_target: a song or a playlist link
 if (APP && window.AppLogin && AppLogin.needed()) showLogin();
 else {
-  setTab("home");
+  const q0 = new URLSearchParams(location.search).get("q");          // grouped_results: an artist from the movies search
+  if (q0) { S.q = q0; setTab("search"); } else setTab("home");
   api("/api/prefs/download").then((p) => { S.prefs = p; }).catch(() => {});
 }
 </script>

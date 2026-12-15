@@ -4,6 +4,7 @@ import logging
 import re
 import time
 
+from . import features as _f
 from .telegram import TGError
 from .updater import UpdateError
 
@@ -81,7 +82,11 @@ class UpdateUI:
             return
         text += ("\n\nמה יקרה: אבדוק שהקוד החדש נטען" + (", אריץ את הבדיקות שלו" if info["tests"] else "") +
                  " ואעבור אליו. אם הגרסה לא תעלה, אחזור לבד לגרסה הנוכחית ואכתוב לך למה.")
-        await self.say(chat, text, [[_b("✅ בדוק והתקן", "up:go"), _b("❌ ביטול", "up:no")]])
+        from . import features
+        rows = [[_b("✅ בדוק והתקן", "up:go"), _b("❌ ביטול", "up:no")]]
+        if features.on("dry_run_updates"):                          # wave 8: check without installing
+            rows.insert(0, [_b("🧪 בדיקה בלבד (בלי להתקין)", "up:dry")])
+        await self.say(chat, text, rows)
 
     async def on_callback(self, uid: int, chat: int, data: str) -> str:
         action = data.split(":", 1)[1]
@@ -97,6 +102,24 @@ class UpdateUI:
                 return "לא בוצע"
             await self.say(chat, f"↩️ חוזר לגרסה {v}. אחזור תוך כחצי דקה.")
             return "חוזר"
+        if action == "dry":
+            p = self.up.pending.get(uid)
+            if not p or time.time() - p["at"] > 3600:
+                return "אין עדכון שמחכה. שלח את קובץ ה-zip שוב."
+
+            async def go():
+                try:
+                    r = await self.up.dry_run(p["info"], progress=lambda t: self.say(chat, t))
+                except UpdateError as e:
+                    return await self.say(chat, f"❌ {e}")
+                lines = [f"🧪 בדיקה של {p['info']['version']} הסתיימה (לא הותקן כלום):", ("✅ הקוד נטען" if r["loads"] else "❌ הקוד לא נטען: " + r["load_output"])]
+                if r["tests"] is not None:
+                    lines.append(("✅ " if r["tests"] else "❌ ") + (r["summary"] or ("הבדיקות עברו" if r["tests"] else "בדיקות נכשלו")))
+                    if r.get("output"):
+                        lines.append(r["output"][-600:])
+                await self.say(chat, "\n".join(lines), [[_b("✅ להתקין עכשיו", "up:go"), _b("❌ ביטול", "up:no")]] if r["loads"] else None)
+            self._spawn(chat, go())
+            return "בודק"
         if action in ("go", "force"):
             p = self.up.pending.get(uid)
             if not p or time.time() - p["at"] > 3600:
@@ -141,6 +164,7 @@ class UpdateUI:
         if res.get("tests_failed"):
             await self.say(chat, "⚠️ חלק מהבדיקות של הגרסה החדשה נכשלו, אז עוד לא עברתי אליה. הבוט ממשיך כרגיל.\n"
                                  + (res.get("summary") or "") + "\n\n" + res["output"][-900:],
-                           [[_b("⚠️ התקן בכל זאת", "up:force"), _b("❌ ביטול", "up:no")]])
+                           [[_b("⚠️ התקן בכל זאת", "up:force"), _b("❌ ביטול", "up:no")]] if not _f.on("auto_tests_on_update") else
+                           [[_b("❌ ביטול", "up:no")]])
             return
         self.up.pending.pop(uid, None)

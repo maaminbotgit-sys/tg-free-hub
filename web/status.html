@@ -1,0 +1,53 @@
+<!doctype html>
+<html lang="he" dir="rtl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#0D0F14">
+<title>מצב השירות</title>
+<script src="config.js"></script>
+<link rel="stylesheet" href="core/ui.css">
+<style>
+.big{display:flex;align-items:center;gap:14px;padding:18px;border-radius:var(--r-lg);background:var(--surface);border:1px solid var(--line)}
+.dot{width:18px;height:18px;border-radius:50%;flex:none;box-shadow:0 0 0 6px color-mix(in srgb,currentColor 18%,transparent)}
+.big h2{margin:0;font-size:var(--t20)}
+.grid{display:grid;grid-template-columns:repeat(2,1fr);gap:8px;margin-top:12px}
+.cell{background:var(--surface);border:1px solid var(--line);border-radius:var(--r-md);padding:12px}
+.cell b{display:block;font-size:var(--t20);font-variant-numeric:tabular-nums}
+.cell small{color:var(--muted)}
+</style>
+</head>
+<body>
+<div class="top"><h1>מצב השירות</h1></div>
+<main class="wrap" id="view" aria-live="polite"><div class="sk" style="height:84px"></div></main>
+<script>
+"use strict";
+/* public_status_page: is the bot up? (no sign-in; refreshed every 30 seconds) */
+const BASE = ((window.APP_CONFIG && APP_CONFIG.API_BASE) || "").replace(/\/$/, "");
+document.documentElement.dataset.theme = matchMedia("(prefers-color-scheme: light)").matches ? "light" : "dark";
+const fmt = (n) => Number(n || 0).toLocaleString("he-IL");
+function el(tag, cls, text) { const e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; }
+function up(s) { const d = Math.floor(s / 86400), h = Math.floor(s % 86400 / 3600), m = Math.floor(s % 3600 / 60); return d ? `${d} ימים ו-${h} שעות` : h ? `${h} שעות ו-${m} דקות` : `${m} דקות`; }
+async function check() {
+  const v = document.getElementById("view");
+  let d = null, err = "";
+  try { const r = await fetch(BASE + "/api/public/status", { cache: "no-store" }); if (r.status === 404) err = "הדף כבוי כרגע"; else if (r.ok) d = await r.json(); else err = "השרת החזיר שגיאה " + r.status; }
+  catch { err = "השרת לא עונה"; }
+  const ok = d && d.ok && d.bot && !d.maintenance;
+  const color = !d ? "var(--bad)" : ok ? "var(--ok)" : "var(--warn)";
+  const big = el("div", "big"); const dot = el("span", "dot"); dot.style.background = color; dot.style.color = color;
+  const t = el("div"); t.append(el("h2", "", !d ? "השירות לא זמין" : d.maintenance ? "בתחזוקה קצרה" : ok ? "הכול פועל" : "הבוט לא מגיב לטלגרם"),
+    el("div", "hint", d ? `עודכן ${new Date(d.ts * 1000).toLocaleTimeString("he-IL", { hour: "2-digit", minute: "2-digit" })}` : err));
+  big.append(dot, t);
+  const parts = [big];
+  if (d) {
+    const g = el("div", "grid");
+    for (const [k, l] of [[up(d.uptime), "פועל ברציפות"], [d.version, "גרסה"], [fmt(d.titles), "סרטים וסדרות"], [fmt(d.songs), "שירים"]]) { const c = el("div", "cell"); c.append(el("b", "", k), el("small", "", l)); g.append(c); }
+    parts.push(g);
+  }
+  v.replaceChildren(...parts);
+}
+check(); setInterval(check, 30000);
+</script>
+</body>
+</html>

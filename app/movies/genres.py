@@ -8,13 +8,17 @@ NAMES: dict[int, str] = {
     878: "מדע בדיוני", 10770: "סרט טלוויזיה", 53: "מתח", 10752: "מלחמה", 37: "מערבון",
     10762: "ילדים", 10764: "ריאליטי", 10766: "אופרת סבון", 10767: "אירוח", 10763: "חדשות",
     90001: "ישראלי", 90002: "מדובב לעברית",
+    90003: "קוריאני", 90004: "טורקי", 90005: "הודי", 90006: "אנימה",
 }
+# genre_extra_langs: the original language of the title adds a genre of its own
+LANG_GENRES = {"ko": 90003, "tr": 90004, "hi": 90005, "ta": 90005, "te": 90005, "ml": 90005}
 
 # TV genre ids that have no movie twin -> movie ids
 TV_MAP = {10759: (28, 12), 10765: (878, 14), 10768: (10752,)}
 
 # rows on the home screen, in this order (the ones with enough titles are shown)
-ORDER = [28, 35, 53, 18, 27, 878, 16, 10751, 90002, 80, 12, 14, 10749, 9648, 90001, 99, 10752, 36, 10762, 10402, 37, 10764]
+ORDER = [28, 35, 53, 18, 27, 878, 16, 10751, 90002, 80, 12, 14, 10749, 9648, 90001, 99, 10752, 36, 10762, 10402, 37, 10764,
+         90003, 90004, 90005, 90006]
 
 _WORDS = [
     (28, r"אקשן|פעולה|\baction\b"),
@@ -68,6 +72,16 @@ def from_tmdb(ids: list[int], lang: str = "", countries: list[str] | None = None
                 out.append(g)
     if lang == "he" or "IL" in (countries or []):
         out.append(90001)
+    try:
+        from .. import features
+        extra = features.on("genre_extra_langs")
+    except Exception:  # noqa: BLE001
+        extra = False
+    if extra:
+        if lang in LANG_GENRES and LANG_GENRES[lang] not in out:
+            out.append(LANG_GENRES[lang])
+        if lang == "ja" and 16 in out and 90006 not in out:
+            out.append(90006)
     return out
 
 

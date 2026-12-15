@@ -15,11 +15,10 @@ from app.config import Settings  # noqa: E402
 from app.db import DB  # noqa: E402
 from app.hub import Hub  # noqa: E402
 from app.jobs import Jobs  # noqa: E402
-from app.plugins.manager import PluginLoadError, PluginManager  # noqa: E402
+from app.plugins.manager import PluginLoadError  # noqa: E402
 from app.selfdev import checker  # noqa: E402
 from app.selfdev.versions import label, parse_label  # noqa: E402
-from tests.test_core import FakeClient, FakeTG  # noqa: E402
-from app.ai.router import AIRouter  # noqa: E402
+from tests.test_core import FakeTG  # noqa: E402
 
 GOOD = '''
 async def hello(ctx):

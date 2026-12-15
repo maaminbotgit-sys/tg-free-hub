@@ -1,5 +1,6 @@
 """Background jobs (downloads, clips, AI videos). One heavy job at a time: free hosts have ~512MB RAM."""
 import asyncio
+import contextlib
 import logging
 import os
 import shutil
@@ -162,10 +163,19 @@ class Jobs:
         limit = int(features.cfg("daily_dl_limit", "limit", 5) or 0)
         if limit <= 0:
             return
+        cm = getattr(self.hub, "community", None)
+        limit += cm.quota_bonus(uid) if cm else 0          # trial_period / referral_rewards
+        adm = getattr(self.hub, "admin", None)
+        own = adm.quota_override(uid, "downloads") if adm else None
+        if own is not None:                                 # personal_quota: this user's own number (0 = no limit)
+            if own == 0:
+                return
+            limit = own
         key = f"dlcount:{uid}:{features.today()}"
         n = int(self.hub.db.meta_get(key, "0") or 0)
         if n >= limit:
-            raise JobError(f"הגעת למגבלה היומית: {limit} הורדות ביום. מחר תוכלו שוב.")
+            adm = getattr(self.hub, "admin", None)
+            raise JobError(adm.text("download_limit", limit=limit) if adm else f"הגעת למגבלה היומית: {limit} הורדות ביום. מחר תוכלו שוב.")
         self.hub.db.meta_set(key, str(n + 1))
 
     def start_download(self, uid: int, url: str, audio: bool = False, quality: str | None = None,
@@ -176,6 +186,12 @@ class Jobs:
         if self.s.download_admin_only and not self.hub.is_admin(uid):
             raise JobError("הורדה מקישורים זמינה למנהלים בלבד.")
         net.check_url(url)  # fail fast, before queueing
+        sec = getattr(self.hub, "sec", None)
+        if sec is not None:                                   # wave 8: safe_downloads, audit_download_urls
+            try:
+                sec.check_download(uid, url, "audio" if audio else "video")
+            except ValueError as e:
+                raise JobError(str(e)) from None
         self._daily_limit(uid)
         p = dlprefs.get(self.hub, uid)
         opt = {"quality": dlprefs.cap_quality(self.hub, uid, quality), "fmt": fmt if fmt in dlprefs.AUDIO_FORMATS else p["audio"],
@@ -247,6 +263,12 @@ class Jobs:
     def _start(self, kind, uid, label, fn, heavy: bool = True, lane: str | None = None, card: int | None = None,
                chat: int | None = None) -> Job:
         """card: an existing message to turn into the job's live card (else a new one is sent to the user)."""
+        perf = getattr(self.hub, "perf", None)
+        if perf is not None:                          # wave 8: memory_guard, disk_guard, lite_mode_server
+            try:
+                perf.admit(kind, heavy)
+            except ValueError as e:
+                raise JobError(str(e)) from None
         if lane is None:
             active = [j for j in self.items.values() if j.user_id == uid and j.status in ("queued", "running")
                       and j.kind not in ("sync", "catalog")]
@@ -390,21 +412,27 @@ class Jobs:
             await self._open_card(job)
         except Exception as e:  # noqa: BLE001 - the job runs even when its card could not be shown
             log.warning("job card failed: %s", e)
+        perf = getattr(self.hub, "perf", None)
+        ksem = perf.kind_sem(job.kind) if perf is not None else None       # concurrency_limit (wave 8)
+        retry = perf.run_with_retry if perf is not None else (lambda j, call: call())   # job_retry (wave 8)
         try:
-            if lane:
+            if ksem is not None and ksem.locked():
                 job.detail = "ממתין בתור…"
-                async with self.lanes.setdefault(lane, asyncio.Semaphore(1)):
+            async with (ksem if ksem is not None else contextlib.nullcontext()):
+                if lane:
+                    job.detail = "ממתין בתור…"
+                    async with self.lanes.setdefault(lane, asyncio.Semaphore(1)):
+                        job.status, job.started = "running", time.time()
+                        job.detail = ""
+                        await retry(job, lambda: fn(job, None))
+                elif heavy:
+                    async with self.sem:
+                        job.status, job.started = "running", time.time()
+                        workdir = tmpclean.make_workdir(self.s, "job")
+                        await retry(job, lambda: fn(job, workdir))
+                else:                                   # light I/O jobs (group history) never wait behind downloads
                     job.status, job.started = "running", time.time()
-                    job.detail = ""
-                    await fn(job, None)
-            elif heavy:
-                async with self.sem:
-                    job.status, job.started = "running", time.time()
-                    workdir = tmpclean.make_workdir(self.s, "job")
-                    await fn(job, workdir)
-            else:                                   # light I/O jobs (group history) never wait behind downloads
-                job.status, job.started = "running", time.time()
-                await fn(job, None)
+                    await retry(job, lambda: fn(job, None))
             job.status = "done"
             note = f"✅ {job.name()} · משימה #{job.id} הסתיימה\n{job.result}".strip() if job.result else ""
         except asyncio.CancelledError:
@@ -433,6 +461,9 @@ class Jobs:
                 job.detail = job.result
         if not await self._close_card(job) and note:
             await self._notify(job.user_id, note)
+        elif job.kind not in ("catalog", "sync") and job.status in ("done", "failed") and getattr(self.hub, "community", None):
+            await self.hub.community.job_done(job.user_id, f"{job.name()} #{job.id}", job.ended - (job.started or job.ended),
+                                              job.status == "done")
 
     # ------------------------------------------------------------ upload
     async def _send_one(self, uid, path, caption, as_video, mt) -> dict:
@@ -480,14 +511,29 @@ class Jobs:
             job.detail = f"⏳ טלגרם ביקשה להמתין {int(seconds)} שניות, ממשיך אוטומטית"
             await asyncio.sleep(seconds)
 
-        stats, g = await self.hub.tguser.sync_group(ref, progress=progress, sleep=nap)
+        gx = getattr(self.hub, "groups", None)
+        rid = gx.run_start("sync", 0, str(ref)) if gx and (features.on("scan_report") or features.on("scan_history")) else 0
+        try:
+            stats, g = await self.hub.tguser.sync_group(ref, progress=progress, sleep=nap)
+        except BaseException as e:
+            if rid:                                   # scan_history: a failed or stopped scan is in the list too
+                gx.run_end(rid, error=("נעצרה" if isinstance(e, asyncio.CancelledError) else str(e)) or type(e).__name__)
+            raise
         job.title = g.get("title") or job.title
         job.detail = f"{g['total']:,} הודעות במאגר"
         job.result = summary_he(stats, g)
+        built = {}
         try:                                          # new files in the group go straight into the movie catalog
-            await self.hub.movies.build_async()
+            built = await self.hub.movies.build_async() or {}
         except Exception as e:  # noqa: BLE001
             log.warning("catalog update after sync failed: %s", e)
+        if rid:                                       # scan_report: what came in, what was refused and why
+            rej = max(built.get("processed", 0) - built.get("files", 0), 0)
+            reasons = {"לא זוהה כסרט או סדרה": max(rej - built.get("blocked", 0), 0), "ברשימה השחורה": built.get("blocked", 0)}
+            gx.db.x("UPDATE scan_runs SET chat_id=?, title=? WHERE id=?", (g.get("chat_id") or 0, g.get("title") or "", rid), mark_dirty=False)
+            gx.run_end(rid, found=stats.fetched, added=built.get("new_titles", 0), rejected=rej, reasons={k: v for k, v in reasons.items() if v})
+            if features.on("scan_report"):
+                job.result += "\n📋 " + gx.report_text(gx.runs(1)[0])
         cid = g.get("chat_id")
         if cid in self.hub.music.music_groups() and self.hub.music.store():   # a music group: its new songs too
             try:
@@ -514,6 +560,9 @@ class Jobs:
             job.detail = text
 
         report = await mv.run_all(full=full, scan=scan, progress=say)
+        cm = getattr(self.hub, "community", None)
+        if cm:
+            await cm.on_scan_done(report)
         job.detail = report["short"]
         job.result = "\n".join(report["text"].splitlines()[1:]) or report["text"]   # the card already says "done"
         if self.s.public_url:

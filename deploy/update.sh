@@ -7,6 +7,7 @@
 set -euo pipefail
 
 ZIP="${1:-}"
+[ -z "$ZIP" ] && ZIP="$(ls -1t /root/tg-free-hub*full*.zip 2>/dev/null | head -1 || true)"
 [ -z "$ZIP" ] && ZIP="$(ls -1t /root/tg-free-hub*.zip 2>/dev/null | head -1 || true)"
 [ -n "$ZIP" ] && [ -f "$ZIP" ] || { echo "❌ לא נמצא קובץ zip של tg-free-hub ב-/root"; exit 1; }
 
@@ -65,10 +66,19 @@ ls -1dt /root/tg-free-hub-backups/* 2>/dev/null | tail -n +6 | xargs -r rm -rf  
 
 # ---- replace the code (keeps .env, data/, and a customized web/config.js)
 KEEP_CFG=""; [ -f "$DIR/web/config.js" ] && KEEP_CFG="$(cat "$DIR/web/config.js")"
-for d in app web scripts deploy tests mobile .github; do
-  [ -d "$SRC/$d" ] || continue
-  rm -rf "$DIR/$d"; cp -a "$SRC/$d" "$DIR/$d"
-done
+if [ -f "$SRC/app/main.py" ] && [ -f "$SRC/app/hub.py" ] && [ -f "$SRC/web/index.html" ]; then
+  for d in app web scripts deploy tests mobile .github; do
+    [ -d "$SRC/$d" ] || continue
+    rm -rf "$DIR/$d"; cp -a "$SRC/$d" "$DIR/$d"
+  done
+else
+  # an update zip (only the files that changed): copied over the installed code, nothing is deleted
+  echo "🧩 זיפ עדכון חלקי: מחליף רק את הקבצים שבתוכו"
+  for d in app web scripts deploy tests mobile .github; do
+    [ -d "$SRC/$d" ] || continue
+    mkdir -p "$DIR/$d"; cp -a "$SRC/$d/." "$DIR/$d/"
+  done
+fi
 for f in requirements.txt Dockerfile railway.json render.yaml .env.example .gitignore README.md *_HE.md; do
   for g in $SRC/$f; do [ -f "$g" ] && cp -a "$g" "$DIR/"; done
 done

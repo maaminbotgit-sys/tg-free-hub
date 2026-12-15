@@ -428,31 +428,66 @@ class DB:
             self.conn.execute("ALTER TABLE apk_apps ADD COLUMN icon TEXT NOT NULL DEFAULT ''")
         self.conn.commit()
 
+    on_query = None            # fn(sql, seconds) - slow_query_log (wave 8)
+
+    read_split = False         # bug_thread_lock (wave 8): reads on their own connection per thread (WAL), not behind the write lock
+
+    def _reader(self):
+        local = self.__dict__.setdefault("_local", threading.local())
+        c = getattr(local, "conn", None)
+        if c is None:
+            c = sqlite3.connect(self.path, check_same_thread=False, timeout=10)
+            c.row_factory = sqlite3.Row
+            c.execute("PRAGMA query_only=ON")
+            local.conn = c
+        return c
+
     def q(self, sql: str, args: tuple = ()) -> list[sqlite3.Row]:
+        t0 = time.perf_counter()
+        if self.read_split and self.path != ":memory:" and not self._lock._is_owned() and sql.lstrip()[:6].upper() == "SELECT":
+            try:
+                rows = self._reader().execute(sql, args).fetchall()
+                if self.on_query is not None:
+                    self.on_query(sql, time.perf_counter() - t0)
+                return rows
+            except sqlite3.OperationalError:
+                pass                                       # (a table made a moment ago on the main connection) -> the old way
         with self._lock:
-            return self.conn.execute(sql, args).fetchall()
+            rows = self.conn.execute(sql, args).fetchall()
+        if self.on_query is not None:
+            self.on_query(sql, time.perf_counter() - t0)
+        return rows
 
     def one(self, sql: str, args: tuple = ()):
         rows = self.q(sql, args)
         return rows[0] if rows else None
 
     def x(self, sql: str, args: tuple = (), mark_dirty: bool = True) -> int:
+        t0 = time.perf_counter()
         with self._lock:
             cur = self.conn.execute(sql, args)
             self.conn.commit()
             if mark_dirty:
                 self.dirty = True
-            return cur.lastrowid
+            rid = cur.lastrowid
+        if self.on_query is not None:
+            self.on_query(sql, time.perf_counter() - t0)
+        return rid
 
     def meta_get(self, k: str, default: str = "") -> str:
         r = self.one("SELECT v FROM meta WHERE k=?", (k,))
         return r["v"] if r else default
 
+    VOLATILE = ("seed", "perf:", "dlcount:", "last_backup", "backup:", "aix:", "groups:new_check", "purge:", "links:state", "snooze:",
+                "movies_rowid", "movies_file", "demo:", "sec:dup_warned", "store_health", "translit", "catalog_updating")
+
     def meta_set(self, k: str, v: str):
+        # bug_dirty_meta: a changed setting (switches, branding, keys…) marks the database for the next backup;
+        # counters and cursors that change all the time do not
         self.x(
             "INSERT INTO meta(k,v) VALUES(?,?) ON CONFLICT(k) DO UPDATE SET v=excluded.v",
             (k, v),
-            mark_dirty=False,
+            mark_dirty=not k.startswith(self.VOLATILE),
         )
 
     def maintain(self, today: str) -> str:
@@ -477,8 +512,24 @@ class DB:
         self.conn.execute(f"INSERT INTO main.{table}({cols}) SELECT {cols} FROM bk.{table}")
 
     def restore_from(self, backup_path: str) -> dict:
-        """Merge providers/keys/files from a backup file into the live DB (replaces them)."""
+        """Merge providers/keys/files from a backup file into the live DB (replaces them). A .gz backup works too."""
         import sqlite3 as _s
+        with open(backup_path, "rb") as f:
+            head = f.read(2)
+        if head == b"\x1f\x8b":                         # backup_compress (wave 8)
+            import gzip
+            import shutil as _sh
+            plain = backup_path + ".plain"
+            with gzip.open(backup_path, "rb") as src, open(plain, "wb") as dst:
+                _sh.copyfileobj(src, dst)
+            try:
+                return self.restore_from(plain)
+            finally:
+                try:
+                    import os as _os
+                    _os.remove(plain)
+                except OSError:
+                    pass
         probe = _s.connect(backup_path)
         try:
             names = {r[0] for r in probe.execute("SELECT name FROM sqlite_master WHERE type='table'")}

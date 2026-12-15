@@ -25,6 +25,13 @@ from . import parse as P
 from .tmdb import TMDB, TMDBError, img
 
 log = logging.getLogger("movies")
+
+
+def _feat_on(key: str) -> bool:
+    from .. import features
+    return features.on(key)
+
+
 TAG = re.compile(r"⟦gm:(-?\d+):(\d+)⟧")
 TMDB_META = "tmdb_key_enc"
 STORE_META = "movies_store"
@@ -53,6 +60,12 @@ class Movies:
         self._build_lock = None
         self._store_build: asyncio.Task | None = None
         self._copying: set[int] = set()
+        from .personal import Personal
+        self.personal = Personal(self)          # wave 4: lists, marks, votes, requests, TMDB extras
+        from .search_x import SearchX
+        self.searchx = SearchX(self)            # wave 6 C: fuzzy, partial, transliteration, people, plot, suggestions
+        from .admin_tools import CatalogAdmin
+        self.admin = CatalogAdmin(self)         # wave 4 B: rules, genre review, edits with undo, flags
 
     # ================================================================== the storage channel
     # A private channel where the bot keeps its own copy of every movie the first time someone gets it. From then on
@@ -168,23 +181,40 @@ class Movies:
 
     # ================================================================== building
     def build(self, full: bool = False) -> dict:
+        """bug_catalog_loop_overlap: one build at a time, also between the background loop, a scan and a manual rebuild
+        (build_async only guarded the async callers)."""
+        import threading
+        lock = self.__dict__.setdefault("_tlock", threading.Lock())
+        with lock:
+            return self._build(full)
+
+    def _build(self, full: bool = False) -> dict:
         """Add every new video (from the groups and from the library) to the catalog. Synchronous and fast; call it
         through asyncio.to_thread from async code when the tables are big."""
         db = self.db
+        self._processed = self._blocked = 0                   # scan_report: what was looked at, and what was refused
         last = 0 if full else int(db.meta_get("movies_rowid", "0") or 0)
         seen = added = 0
         touched: set[int] = set()
         before = db.one("SELECT COUNT(*) c FROM movies")["c"]
+        more = getattr(self.hub, "more", None)
+        ids0 = more.visible_ids() if more and _feat_on("catalog_diff") else None          # wave 7: catalog_diff
         while True:
-            rows = db.q("SELECT rowid AS rid, chat_id, msg_id, ts, text, kind, file_name, size, mime, duration "
+            rows = db.q("SELECT rowid AS rid, chat_id, msg_id, ts, text, kind, file_name, size, mime, duration, sender_id "
                         "FROM tg_messages WHERE rowid>? AND kind IN ('video','file','other') ORDER BY rowid LIMIT 3000",
                         (last,))
             if not rows:
                 break
+            gx = getattr(self.hub, "groups", None)
+            bl_chats, bl_senders = gx.blocked_sets() if gx else (set(), set())
             with db._lock:
                 cur = db.conn.cursor()
                 for r in rows:
                     last = r["rid"]
+                    self._processed = getattr(self, "_processed", 0) + 1
+                    if r["chat_id"] in bl_chats or (r["sender_id"] and r["sender_id"] in bl_senders):     # group_blacklist
+                        self._blocked = getattr(self, "_blocked", 0) + 1
+                        continue
                     mid = self._from_group_row(cur, r)
                     if mid:
                         touched.add(mid)
@@ -205,10 +235,24 @@ class Movies:
                 db.conn.commit()
             db.meta_set("movies_file", str(lastf))
         self._refresh(touched)
+        try:
+            self.admin.backfill_flags()
+            if touched:
+                self.admin.refresh_movie_flags(touched)
+            if self.admin.hide_rules():
+                self.admin.apply_hide_rules()
+        except Exception:  # noqa: BLE001 - extras never break the build
+            log.exception("catalog extras")
         added = db.one("SELECT COUNT(*) c FROM movies")["c"] - before
+        if ids0 is not None:
+            try:
+                more.record_diff(ids0, more.visible_ids())
+            except Exception:  # noqa: BLE001
+                log.exception("catalog diff")
         if touched:
             db.dirty = True
-        return {"files": seen, "new_titles": added, "titles": before + added}
+        return {"files": seen, "new_titles": added, "titles": before + added,
+                "processed": getattr(self, "_processed", 0), "blocked": getattr(self, "_blocked", 0)}
 
     def _from_group_row(self, cur, r) -> int | None:
         fname, mime, kind, cap = r["file_name"] or "", r["mime"] or "", r["kind"], r["text"] or ""
@@ -219,25 +263,32 @@ class Movies:
             return None
         if (r["duration"] and r["duration"] < MIN_DURATION) or (r["size"] and r["size"] < MIN_SIZE):
             return None
-        p = P.parse(fname, cap)
+        if self.admin.skip(fname, cap, r["size"] or 0, mime):          # min size, samples, podcasts (switches)
+            return None
+        from .admin_tools import flags_of
+        p = P.parse(self.admin.renamed(fname), self.admin.renamed(cap))
         if not p:
             return None
         return self._upsert(cur, p, G.from_text(cap), {
             "ref": f"g:{r['chat_id']}:{r['msg_id']}", "src": "grp", "chat_id": r["chat_id"], "msg_id": r["msg_id"],
             "file_row": 0, "name": fname or p["title"], "size": r["size"] or 0, "duration": r["duration"] or 0,
-            "ts": r["ts"] or 0})
+            "ts": r["ts"] or 0, "flags": flags_of(fname, cap)})
 
     def _from_file_row(self, cur, f) -> int | None:
         if not P.is_video(f["kind"], f["mime"], f["name"]):
             return None
         if cur.execute("SELECT 1 FROM movie_sources WHERE file_row=? AND src='grp'", (f["id"],)).fetchone():
             return None                                       # a group file the bot already keeps (bridge copy)
-        p = P.parse(f["name"], f["caption"])
+        if self.admin.skip(f["name"], f["caption"], f["size"] or 0, f["mime"]):
+            return None
+        from .admin_tools import flags_of
+        p = P.parse(self.admin.renamed(f["name"]), self.admin.renamed(f["caption"]))
         if not p:
             return None
         return self._upsert(cur, p, G.from_text(f["caption"]), {
             "ref": f"f:{f['id']}", "src": "lib", "chat_id": f["chat_id"], "msg_id": f["message_id"],
-            "file_row": f["id"], "name": f["name"], "size": f["size"], "duration": 0, "ts": f["added"]})
+            "file_row": f["id"], "name": f["name"], "size": f["size"], "duration": 0, "ts": f["added"],
+            "flags": flags_of(f["name"], f["caption"])})
 
     @staticmethod
     def _keys(p: dict) -> list[str]:
@@ -277,13 +328,17 @@ class Movies:
             cur.execute("INSERT OR IGNORE INTO movie_keys(key, movie_id) VALUES(?,?)", (k, mid))
         cur.execute(
             "INSERT INTO movie_sources(movie_id,ref,src,chat_id,msg_id,file_row,name,size,duration,quality,season,episode,"
-            "part,ts) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(ref) DO UPDATE SET movie_id=excluded.movie_id, "
+            "part,ts,flags) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(ref) DO UPDATE SET movie_id=excluded.movie_id, "
             "name=excluded.name, size=excluded.size, duration=excluded.duration, quality=excluded.quality, "
-            "season=excluded.season, episode=excluded.episode, part=excluded.part",
+            "season=excluded.season, episode=excluded.episode, part=excluded.part, flags=excluded.flags",
             (mid, src["ref"], src["src"], src["chat_id"], src["msg_id"], src["file_row"], src["name"][:300],
-             src["size"], src["duration"], p["quality"], p["season"], p["episode"], p["part"], src["ts"]))
-        for g in genre_ids:
-            cur.execute("INSERT OR IGNORE INTO movie_genres(movie_id, genre) VALUES(?,?)", (mid, g))
+             src["size"], src["duration"], p["quality"], p["season"], p["episode"], p["part"], src["ts"], src.get("flags", "")))
+        locked = cur.execute("SELECT locked FROM genre_meta WHERE movie_id=?", (mid,)).fetchone()
+        if not (locked and locked[0]):
+            for g in genre_ids:
+                cur.execute("INSERT OR IGNORE INTO movie_genres(movie_id, genre) VALUES(?,?)", (mid, g))
+            if genre_ids:
+                cur.execute("INSERT OR IGNORE INTO genre_meta(movie_id,src) VALUES(?,'caption')", (mid,))
         return mid
 
     def _refresh(self, ids) -> None:
@@ -346,12 +401,20 @@ class Movies:
 
     def _apply_tmdb(self, mid: int, res: dict) -> None:
         self.db.x("UPDATE movies SET title=?, title_en=CASE WHEN ?!='' THEN ? ELSE title_en END, "
-                  "year=CASE WHEN ?>0 THEN ? ELSE year END, overview=?, poster=?, backdrop=?, rating=?, votes=?, "
-                  "tmdb_id=?, enriched=1 WHERE id=?",
+                  "year=CASE WHEN ?>0 THEN ? ELSE year END, overview=?, poster=CASE WHEN poster_locked=1 THEN poster ELSE ? END, "
+                  "backdrop=?, rating=?, votes=?, tmdb_id=?, enriched=1, enriched_at=? WHERE id=?",
                   (res["title"] or "", res["title_en"], res["title_en"], res["year"], res["year"], res["overview"],
-                   res["poster"], res["backdrop"], res["rating"], res["votes"], res["tmdb_id"], mid), mark_dirty=False)
-        for g in G.from_tmdb(res["genre_ids"], res.get("lang", ""), res.get("countries")):
+                   res["poster"], res["backdrop"], res["rating"], res["votes"], res["tmdb_id"], time.time(), mid), mark_dirty=False)
+        if self.admin.locked(mid):                    # a manual genre choice is kept
+            return
+        from .. import features as _f
+        gids = G.from_tmdb(res["genre_ids"], res.get("lang", ""), res.get("countries"))
+        if gids and _f.on("genre_tmdb_only"):         # TMDB decides; a guess from the caption is dropped
+            self.db.x("DELETE FROM movie_genres WHERE movie_id=?", (mid,), mark_dirty=False)
+        for g in gids:
             self.db.x("INSERT OR IGNORE INTO movie_genres(movie_id, genre) VALUES(?,?)", (mid, g), mark_dirty=False)
+        if gids:
+            self.admin.genre_src(mid, "tmdb")
 
     def merge_duplicates(self) -> int:
         """Two titles that TMDB says are the same movie (a Hebrew caption in one group, an English file name in
@@ -403,10 +466,13 @@ class Movies:
             except ValueError:
                 data = {}
             for j, r in enumerate(chunk):
+                if self.admin.locked(r["id"]):
+                    continue
                 for g in (data.get(str(j + 1)) or [])[:3]:
                     if isinstance(g, int) and g in allowed:
                         self.db.x("INSERT OR IGNORE INTO movie_genres(movie_id, genre) VALUES(?,?)", (r["id"], g),
                                   mark_dirty=False)
+                        self.admin.genre_src(r["id"], "ai")
                         done += 1
             if progress:
                 progress(f"מיון לז'אנרים עם AI: {min(i + 40, len(rows))}/{len(rows)}")
@@ -449,13 +515,50 @@ class Movies:
         st = self.stats()
         short = f"{st['movies']:,} סרטים · {st['series']:,} סדרות"
         lines.append(f"📊 {short} · {st['with_poster']:,} עם פוסטר")
+        await self.notify_after_build()
+        self.db.meta_set("catalog_last_run", str(time.time()))
         return {"text": "\n".join(lines), "short": short}
+
+    async def notify_after_build(self) -> int:
+        """movie_requests / new_episode_alert: tell the users (quietly skipped for users in /dnd)."""
+        from .. import wave3
+        n = 0
+        try:
+            msgs = self.personal.after_build() + self.searchx.alerts_after_build()
+        except Exception:  # noqa: BLE001
+            return 0
+        import re as _re
+        nt = getattr(self.hub, "notifs", None)
+        for uid, text in msgs[:500]:
+            m = _re.search(r"mv_(\d+)", text)
+            if nt:                                   # wave 6: the center, the user's types, quick buttons
+                n += await nt.send(uid, "episodes" if text.startswith("📺") else "requests", text, link=f"mv_{m.group(1)}" if m else "")
+                continue
+            if wave3.muted(self.db, uid):
+                continue
+            try:
+                await self.hub.tg.send_message(uid, text)
+                n += 1
+            except Exception:  # noqa: BLE001 - a user who blocked the bot
+                pass
+        return n
 
     # ================================================================== reading
     def stats(self) -> dict:
+        """bug_stale_stats: kept for 20 seconds (it is asked on every page open)."""
+        c = self.__dict__.get("_stats_c")
+        if c and time.time() - c[0] < 20:
+            return dict(c[1])
+        out = self._stats()
+        self._stats_c = (time.time(), out)
+        return dict(out)
+
+    def _stats(self) -> dict:
         r = self.db.one("SELECT SUM(type='movie') mv, SUM(type='series') se, SUM(poster!='') po, SUM(enriched=0) pend, "
                         "COUNT(*) n FROM movies WHERE hidden=0")
-        return {"movies": r["mv"] or 0, "series": r["se"] or 0, "with_poster": r["po"] or 0, "pending": r["pend"] or 0,
+        net = self.db.one("SELECT COUNT(DISTINCT CASE WHEN tmdb_id>0 THEN type||tmdb_id ELSE 'k'||id END) c FROM movies WHERE hidden=0")
+        return {"net": net["c"] if net else 0,
+                "movies": r["mv"] or 0, "series": r["se"] or 0, "with_poster": r["po"] or 0, "pending": r["pend"] or 0,
                 "titles": r["n"] or 0, "sources": self.db.one("SELECT COUNT(*) c FROM movie_sources")["c"],
                 "tmdb": bool(self.tmdb_key()), "groups": len(self.groups())}
 
@@ -472,18 +575,25 @@ class Movies:
         return out
 
     def cards(self, rows) -> list[dict]:
+        from .. import features as _f
         gm = self._genre_map([r["id"] for r in rows])
         has_tg = self.hub.tguser.configured()
+        perf = getattr(self.hub, "perf", None) if _f.on("thumb_cache_disk") else None      # wave 8: our own cached pictures
         out = []
         for r in rows:
             gl = sorted(gm.get(r["id"], []), key=lambda g: G.ORDER.index(g) if g in G.ORDER else 99)
             thumb = ""
-            if not r["poster"] and has_tg:
+            logo = _f.on("logo_poster_detect") and "poster_is_logo" in r.keys() and r["poster_is_logo"]
+            if not r["poster"] and has_tg and not logo:
                 thumb = f"/api/movies/thumb/{r['id']}?t={self.thumb_sig(r['id'])}"
             out.append({"id": r["id"], "type": r["type"], "title": r["title"], "title_en": r["title_en"],
                         "year": r["year"], "rating": r["rating"], "genres": [G.name(g) for g in gl[:3] if G.name(g)],
                         "poster": img(r["poster"], "w342"), "backdrop": img(r["backdrop"], "w780"), "thumb": thumb,
-                        "quality": r["quality"], "count": r["n_sources"], "added": int(r["added"] or 0)})
+                        "quality": r["quality"], "count": r["n_sources"], "added": int(r["added"] or 0),
+                        "flags": [x for x in (r["flags"] if "flags" in r.keys() else "").split(",") if x]
+                        if _f.on("audio_lang_badges") else []})
+            if perf is not None:
+                out[-1].update(perf.card_images(out[-1], r["poster"], r["backdrop"]))
         return out
 
     def groups(self) -> list[dict]:
@@ -505,9 +615,12 @@ class Movies:
         return [{"id": g, "name": G.name(g), "count": cnt[g]} for g in order if G.name(g)]
 
     def browse(self, q: str = "", genre: int | None = None, group: str = "", type_: str = "", sort: str = "new",
-               offset: int = 0, limit: int = 30) -> dict:
+               offset: int = 0, limit: int = 30, total: bool = False, extra: tuple[list, list] | None = None) -> dict:
         limit = min(max(int(limit), 1), 60)
         where, args, join = ["m.hidden=0"], [], ""
+        if extra:                                # wave 4: year / rating / kids
+            where += extra[0]
+            args += list(extra[1])
         if q.strip():
             toks = re.findall(r"\w+", q, re.UNICODE)[:6]
             if not toks:
@@ -527,13 +640,43 @@ class Movies:
         if type_ in ("movie", "series"):
             where.append("m.type=?")
             args.append(type_)
-        order = {"rating": "m.rating DESC, m.votes DESC", "year": "m.year DESC, m.added DESC",
-                 "az": "m.title COLLATE NOCASE", "new": "m.added DESC"}.get(sort, "m.added DESC")
+        from .. import features as _f
+        orders = {"rating": "m.rating DESC, m.votes DESC", "year": "m.year DESC, m.added DESC",
+                  "az": "m.title COLLATE NOCASE", "new": "m.added DESC"}
+        if _f.on("sort_options"):
+            orders.update(old="m.year ASC, m.added ASC", size="(SELECT MAX(s.size) FROM movie_sources s WHERE s.movie_id=m.id) DESC")
+        if _f.on("most_sent_sort"):
+            orders["sent"] = "m.send_count DESC, m.added DESC"
+        order = orders.get(sort, "m.added DESC")
+        order_args: list = []
         if q.strip() and sort == "new":
             order = "bm25(movies_fts), m.added DESC"
+            if _f.on("search_ranking"):          # exact names first, then BM25 with a little weight for popular / rated
+                order = ("CASE WHEN lower(m.title)=lower(?) OR lower(m.title_en)=lower(?) THEN 0 ELSE 1 END, "
+                         "bm25(movies_fts) - MIN(m.send_count, 200) * 0.01 - m.rating * 0.05, m.added DESC")
+                order_args = [q.strip(), q.strip()]
         rows = self.db.q(f"SELECT m.* FROM movies m {join} WHERE {' AND '.join(where)} ORDER BY {order} LIMIT ? OFFSET ?",
-                         (*args, limit + 1, int(offset)))
-        return {"items": self.cards(rows[:limit]), "more": len(rows) > limit}
+                         (*args, *order_args, limit + 1, int(offset)))
+        out = {"items": self.cards(rows[:limit]), "more": len(rows) > limit}
+        extra_n = 0
+        base_where, base_args = list(where), list(args)          # the same filters without the full-text part
+        if "movies_fts MATCH ?" in base_where:
+            i = base_where.index("movies_fts MATCH ?")
+            off = sum(w.count("?") for w in base_where[:i])
+            base_where.pop(i)
+            base_args.pop(off)
+        if q.strip() and not offset and len(rows) <= limit:     # wave 6: fuzzy / partial / transliteration / people / plot
+            ids = self.searchx.match(q, limit - len(rows), {r["id"] for r in rows}) if any(_f.on(k) for k in (
+                "he_fuzzy_search", "partial_word_search", "translit_search", "search_by_actor", "search_by_plot")) else []
+            if ids:
+                got = {r["id"]: r for r in self.db.q(f"SELECT m.* FROM movies m WHERE {' AND '.join(base_where)} AND m.id IN "
+                                                     f"({','.join('?' * len(ids))})", (*base_args, *ids))}
+                more = [got[i] for i in ids if i in got]
+                out["items"] += self.cards(more)
+                extra_n = len(more)
+        if total:                                # results_count: "נמצאו 128 תוצאות"
+            out["total"] = self.db.one(f"SELECT COUNT(*) c FROM movies m {join} WHERE {' AND '.join(where)}", tuple(args))["c"] + extra_n
+        return out
 
     def search(self, q: str, limit: int = 8) -> list[dict]:
         return self.browse(q=q, limit=limit)["items"] if q.strip() else []
@@ -545,24 +688,50 @@ class Movies:
             return self._home()
         ttl = int(features.cfg("home_cache", "ttl", 60) or 0)
         hit = getattr(self, "_home_hit", None)
-        if hit and ttl and time.time() - hit[0] < ttl and hit[2] == self.stats()["titles"]:
+        if hit and ttl and hit[2] == self.stats()["titles"]:
+            if time.time() - hit[0] >= ttl:
+                self._home_refresh_bg()      # old copy now (instant), a fresh one is built for the next open
             return hit[1]
+        return self._home_store()
+
+    def _home_store(self) -> dict:
         out = self._home()
         self._home_hit = (time.time(), out, out["stats"]["titles"] if "stats" in out else 0)
         return out
+
+    def _home_refresh_bg(self) -> None:
+        import threading
+        if getattr(self, "_home_busy", False):
+            return
+        self._home_busy = True
+
+        def run():
+            try:
+                self._home_store()
+            except Exception:  # noqa: BLE001 - the old copy stays; the next open tries again
+                pass
+            finally:
+                self._home_busy = False
+        threading.Thread(target=run, daemon=True).start()
 
     def _home(self) -> dict:
         db = self.db
         st = self.stats()
         if not st["titles"]:
             return {"stats": st, "hero": [], "rows": [], "genres": [], "groups": [], "suggest": []}
-        day = int(time.time() // 86400)
-        rnd = random.Random(day)
+        from .. import features as _ff
+        rnd = random.Random(_ff.today())                     # bug_timezone: the daily picks change at midnight in Israel
         recent = db.q("SELECT * FROM movies WHERE hidden=0 ORDER BY added DESC LIMIT 24")
         top = db.q("SELECT * FROM movies WHERE hidden=0 AND rating>=6.8 AND votes>=80 "
                    "ORDER BY rating * (1 - 1.0/(1+votes/400.0)) DESC LIMIT 24")
         series = db.q("SELECT * FROM movies WHERE hidden=0 AND type='series' ORDER BY added DESC LIMIT 24")
         rows = [{"id": "recent", "title": "נוספו לאחרונה", "kind": "recent", "items": self.cards(recent)}]
+        try:
+            gr = self.personal.global_rows()
+            feat = [r for r in gr if r["id"] == "featured"]
+            rows = feat + rows + [r for r in gr if r["id"] != "featured"]                     # featured first
+        except Exception:  # noqa: BLE001 - extra rows never break the home screen
+            pass
         if len(top) >= 4:
             rows.append({"id": "top", "title": "הכי מדורגים", "kind": "top", "items": self.cards(top)})
         if len(series) >= 3:
@@ -626,21 +795,99 @@ class Movies:
                 label = (f"עונה {s['season']} · פרק {s['episode']}" if s["episode"] else f"עונה {s['season']}")
             else:
                 label = f"חלק {s['part']}" if s["part"] else "הסרט המלא"
-            out_src.append({"id": s["id"], "label": label, "season": s["season"], "episode": s["episode"],
+            out_src.append({"id": s["id"], "chat_id": s["chat_id"], "label": label, "season": s["season"], "episode": s["episode"],
                             "part": s["part"], "quality": s["quality"], "size": _hsize(s["size"]),
                             "minutes": round(s["duration"] / 60) if s["duration"] else 0, "where": where,
                             "ready": bool(s["file_row"]), "name": s["name"]})
+            if "dead" in s.keys() and s["dead"]:
+                out_src[-1]["dead"] = True
+        from .. import features as _f
         if r["type"] != "series":
-            out_src.sort(key=lambda s: (s["part"], -Q_RANK.get(s["quality"], 0)))
+            gx = getattr(self.hub, "groups", None)        # group_priority: good groups win among duplicates
+            pr = (lambda c: gx.priority(c)) if gx and _f.on("group_priority") else (lambda c: 0)
+            out_src.sort(key=lambda s: (s["part"], -pr(s["chat_id"]), -Q_RANK.get(s["quality"], 0)))
+        if _f.on("dead_file_check") or _f.on("sampled_file_check") or _f.on("auto_source_fallback"):
+            # wave 8: a copy that was found deleted goes last (a series keeps its episode order; only within the same episode)
+            out_src.sort(key=lambda s: (s["season"], s["episode"], s["part"], bool(s.get("dead"))) if r["type"] == "series" else (s["part"], bool(s.get("dead"))))
+            for x in out_src:
+                if x.get("dead"):
+                    x["where"] += " · ⚠️ ייתכן שנמחק"
+        if _f.on("file_tags"):
+            fl = {x["id"]: x["flags"] for x in self.db.q("SELECT id, flags FROM movie_sources WHERE movie_id=?", (mid,))}
+            for x in out_src:
+                x["tags"] = [{"dub": "מדובב", "sub": "מתורגם", "hard": "כתוביות צרובות"}[t] for t in (fl.get(x["id"]) or "").split(",") if t]
+        if _f.on("genre_confirm"):
+            card["genre_info"] = self.admin.genre_info(mid)
+            card["genre_ids"] = gl
+        if _f.on("last_update_info"):
+            card["updated"] = {"tmdb_at": r["enriched_at"], "genre_src": self.admin.genre_info(mid)["src"]}
+        card["note"] = r["note"]                       # (removed by the API for non-admins)
         card.update(overview=r["overview"], genres=[G.name(g) for g in gl if G.name(g)], sources=out_src,
                     tmdb=bool(r["tmdb_id"]), votes=r["votes"], seasons=sorted({s["season"] for s in out_src if s["season"]}))
         return card
+
+    @staticmethod
+    def _source_gone(e: Exception) -> bool:
+        """auto_source_fallback: errors that mean "this copy is gone" (not "the user blocked the bot" or "slow down")."""
+        d = str(getattr(e, "description", "") or e).lower()
+        if any(x in d for x in ("blocked by the user", "user is deactivated", "chat not found", "too many requests", "retry after")):
+            return False
+        return True
 
     def hide(self, mid: int, hidden: bool = True) -> None:
         self.db.x("UPDATE movies SET hidden=? WHERE id=?", (1 if hidden else 0, mid))
 
     # ================================================================== sending
     async def send(self, source_id: int, uid: int) -> str:
+        sending = self.__dict__.setdefault("_in_flight", {})          # bug_double_send: a double tap while sending sends once
+        now = time.time()
+        for k in [k for k, t in sending.items() if now - t > 120]:
+            sending.pop(k, None)
+        if (uid, source_id) in sending:
+            raise MovieError("הקובץ כבר בדרך אליך 🙂")
+        sending[(uid, source_id)] = now
+        try:
+            return await self._send_tracked(source_id, uid)
+        finally:
+            sending.pop((uid, source_id), None)
+
+    async def _send_tracked(self, source_id: int, uid: int) -> str:
+        more = getattr(self.hub, "more", None)
+        perf = getattr(self.hub, "perf", None)
+        try:
+            name = await self._send(source_id, uid)
+        except Exception as e:
+            if more:
+                more.send_stat(False, e)                  # wave 7: send_success_rate
+            if not (perf and _feat_on("auto_source_fallback")) or not self._source_gone(e):
+                raise
+            orig, name = source_id, None
+            for alt in perf.alternatives(source_id)[:4]:  # wave 8: auto_source_fallback - another copy of the same file
+                try:
+                    name = await self._send(alt, uid)
+                    source_id = alt
+                    break
+                except Exception:  # noqa: BLE001
+                    continue
+            if name is None:
+                raise e
+            try:                                          # the copy that failed is marked, so it goes last next time
+                perf.ensure_dead_col()
+                self.db.x("UPDATE movie_sources SET dead=1 WHERE id=?", (orig,), mark_dirty=False)
+            except Exception:  # noqa: BLE001
+                pass
+        if more:
+            more.send_stat(True)
+        try:                                     # surprise_me / continue_watching / history: what this user received
+            from .. import wave3
+            r = self.personal.record_send(uid, source_id)
+            if r:
+                wave3.record_seen(self.db, uid, r["movie_id"])
+        except Exception:  # noqa: BLE001
+            pass
+        return name
+
+    async def _send(self, source_id: int, uid: int) -> str:
         s = self.db.one("SELECT * FROM movie_sources WHERE id=?", (source_id,))
         if not s:
             raise MovieError("הקובץ לא נמצא בקטלוג.")

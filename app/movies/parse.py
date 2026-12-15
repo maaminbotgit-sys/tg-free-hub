@@ -42,6 +42,14 @@ _GENERIC = {"סרט", "סרטים", "סדרה", "סדרות", "סרט חדש", "
 _EMOJI = re.compile("[\U0001F000-\U0001FAFF☀-➿⬀-⯿️‍←-⇿⌀-⏿■-◿]")
 
 
+_DIGITS = {**{0x0660 + i: str(i) for i in range(10)}, **{0x06F0 + i: str(i) for i in range(10)}}
+
+
+def digits(s: str) -> str:
+    """bug_he_digits: Arabic-Indic and Persian digits (٢٠١٩ / ۲۰۱۹) count as ordinary digits."""
+    return (s or "").translate(_DIGITS)
+
+
 def _strip_marks(s: str) -> str:
     s = _EMOJI.sub(" ", s)
     s = re.sub(r"[#*_~`|•►▶︎✔️✅❤️➖➡️⬅️]+", " ", s)
@@ -83,7 +91,7 @@ def _extra_clean(t: str) -> str:
     if not t or not features.on("title_clean_extra"):
         return t
     if not re.search(r"\s", t):                    # "BreakingBad" -> "Breaking Bad" (only names with no spaces at all)
-        t = re.sub(r"(?<=[a-z]{3})(?=[A-Z][a-z])", " ", t)
+        t = re.sub(r"(?<=[a-z]{2})(?=[A-Z][a-z])|(?<=[a-z])(?=[A-Z][a-z]{2})", " ", t)      # bug_series_nospace: GameOfThrones
     t = _EXTRA_NOISE.sub(" ", t)
     t = _LEAD_WORD.sub("", _tidy(t))
     return _tidy(t)
@@ -127,7 +135,7 @@ def from_caption(caption: str) -> str:
 
 
 def norm(title: str) -> str:
-    t = unicodedata.normalize("NFKC", title or "").lower()
+    t = unicodedata.normalize("NFKC", digits(title)).lower()
     t = re.sub(r"[֑-ׇ]", "", t)            # niqqud
     t = re.sub(r"['\"`׳״’]", "", t)
     t = re.sub(r"&", " and ", t)
@@ -152,13 +160,14 @@ def quality(*texts: str) -> str:
 
 def parse(file_name: str = "", caption: str = "") -> dict | None:
     """-> {title, title_he, title_en, year, type, season, episode, part, quality} or None if nothing usable."""
-    file_name = file_name or ""
-    caption = caption or ""
+    file_name = digits(file_name or "")
+    caption = digits(caption or "")
     both = f"{file_name}\n{caption}"
     fn_title = from_filename(file_name) if file_name else ""
     cap_title = from_caption(caption)
     # a file name like "video_2024-01-01.mp4" or "IMG_1234" is not a title
-    numeric_name = bool(re.fullmatch(r"\d{3,4}", fn_title)) and len(_YEAR.findall(file_name)) > 1   # "1917 (2019)"
+    # "1917 (2019)", "300.2006" (bug_year_title): a number that is the name, with a real year next to it
+    numeric_name = bool(re.fullmatch(r"\d{2,4}", fn_title)) and any(y != fn_title for y in _YEAR.findall(file_name))
     if fn_title and not numeric_name and (
             re.fullmatch(r"(video|vid|img|movie|file|document|clip|telegram|tg)[\s\d-]*", fn_title, re.I)
             or not (_HEB.search(fn_title) or _LAT.search(fn_title)) or fn_title.lower() in _GENERIC):

@@ -10,6 +10,13 @@
 <script src="config.js"></script>
 <script src="applogin.js"></script>
 <script src="pull.js"></script>
+<script src="core/features.js"></script>
+<script src="core/apk-x.js" defer></script>
+<script src="core/ux.js"></script>
+<script src="core/design.js"></script>
+<script src="core/profile.js"></script>
+<script src="core/sec-x.js"></script>
+<script src="core/ai-x.js"></script>
 <link rel="icon" href="icons/movies-192.png">
 <link rel="apple-touch-icon" href="icons/movies-192.png">
 <style>
@@ -165,6 +172,16 @@ main{outline:none}
 .art b{color:#F6F1E7;font-weight:800;font-stretch:75%;font-size:var(--t20);line-height:1.08;overflow-wrap:anywhere;
   display:-webkit-box;-webkit-line-clamp:4;-webkit-box-orient:vertical;overflow:hidden}
 .art small{color:rgba(246,241,231,.72);font-size:var(--t12);margin-top:4px}
+.field{width:100%;min-height:48px;padding:0 var(--s4);border-radius:var(--r-md);border:1px solid var(--line-2);background:var(--surface);color:var(--text);font:inherit;font-size:var(--t16)}
+.field:focus{outline:none;border-color:var(--primary)}select.field{appearance:auto}
+.sug{position:absolute;inset-inline:var(--s4);top:calc(100% - 4px);z-index:20;display:grid;background:var(--surface);border:1px solid var(--line-2);
+  border-radius:var(--r-md);box-shadow:0 12px 28px rgba(0,0,0,.35);overflow:hidden;max-height:50vh;overflow-y:auto}
+.sopt{display:flex;gap:6px;align-items:center;min-height:46px;padding:0 var(--s4);text-align:start;font-weight:600;border-bottom:1px solid var(--line)}
+.sopt:last-child{border-bottom:0}.sopt:active,.sopt:hover{background:var(--raised)}
+.art.letter{justify-content:space-between}.art.letter .big{font-size:clamp(44px,40cqw,92px);font-weight:800;line-height:1;color:rgba(246,241,231,.92);text-shadow:0 4px 18px rgba(0,0,0,.35)}
+.art.letter b{font-size:var(--t14);-webkit-line-clamp:2}
+.d-blur{position:absolute;inset:0;z-index:0;pointer-events:none;background-size:cover;background-position:center;filter:blur(36px) saturate(1.2);opacity:.35;transform:scale(1.2)}
+.panel.has-blur>*:not(.d-blur){position:relative;z-index:1}
 
 
 /* ===== grids ===== */
@@ -221,7 +238,7 @@ main{outline:none}
 .state{display:grid;justify-items:center;text-align:center;gap:var(--s3);padding:var(--s6) var(--s5);color:var(--muted)}
 .state h3{margin:0;color:var(--text);font-size:var(--t20);font-weight:800;font-stretch:85%}
 .state p{margin:0;max-width:36ch;line-height:1.6}
-.sk{background:linear-gradient(90deg,var(--surface) 0%,var(--raised) 50%,var(--surface) 100%);background-size:200% 100%;animation:sk 1.3s linear infinite}
+.sk{background:linear-gradient(90deg,var(--surface) 0%,var(--line-2,var(--raised)) 50%,var(--surface) 100%);background-size:200% 100%;animation:sk 1.3s linear infinite}
 @keyframes sk{to{background-position:-200% 0}}
 .sk-hero{aspect-ratio:1/1;min-height:380px;max-height:560px;margin-bottom:var(--s5)}
 .sk-line{height:14px;border-radius:6px;margin:var(--s2) 0}
@@ -301,6 +318,7 @@ main{outline:none}
       </nav>
       <span class="count" id="count"></span>
     </div>
+    <button class="icon-btn hidden" id="meBtn" aria-label="האזור שלי"></button>
     <a class="icon-btn hidden" id="adminLink" href="index.html" aria-label="מסך הניהול"></a>
   </header>
   <main id="screen" tabindex="-1"></main>
@@ -401,20 +419,300 @@ async function api(path, opts = {}) {
   return data;
 }
 
+/* ============================================================ wave 3: small things (each one a switch) */
+const fon = (k) => !!(window.Features && Features.on(k));
+async function botName() { if (state.bot === undefined) { try { state.bot = (await api("/api/app/info")).bot || ""; } catch { state.bot = ""; } } return state.bot; }
+async function titleLink(id) { const b = await botName(); return b ? `https://t.me/${b}?start=mv_${id}` : location.origin + location.pathname + "#m=" + id; }
+async function copyLink(it) {
+  const url = await titleLink(it.id);
+  try { await navigator.clipboard.writeText(`${it.title}${it.year ? " (" + it.year + ")" : ""}\n${url}`); toast("הקישור הועתק"); }
+  catch { prompt("העתיקו את הקישור:", url); }
+}
+async function shareTitle(it) {
+  const url = await titleLink(it.id), text = `${it.title}${it.year ? " (" + it.year + ")" : ""}`;
+  if (navigator.share) { try { await navigator.share({ title: text, text, url }); return; } catch (e) { if (e && e.name === "AbortError") return; } }
+  const share = "https://t.me/share/url?url=" + encodeURIComponent(url) + "&text=" + encodeURIComponent(text);
+  try { tg && tg.openTelegramLink ? tg.openTelegramLink(share) : window.open(share, "_blank"); } catch { location.href = share; }
+}
+/* friends_recs: a personal line + the title link, sent through Telegram's share screen */
+async function recommend(it) {
+  const note = prompt("מה לכתוב לחבר? (לא חובה)", "חייב לראות את זה!");
+  if (note === null) return;
+  const url = await titleLink(it.id), text = `💌 ${note ? note + "\n" : ""}${it.title}${it.year ? " (" + it.year + ")" : ""}`;
+  const share = "https://t.me/share/url?url=" + encodeURIComponent(url) + "&text=" + encodeURIComponent(text);
+  try { tg && tg.openTelegramLink ? tg.openTelegramLink(share) : window.open(share, "_blank"); } catch { location.href = share; }
+}
+/* watch_together: an invite link; when the friend opens it, the bot tells you, and "start now" nudges you both */
+async function watchTogether(it) {
+  try {
+    const r = await api("/api/community/watch", { method: "POST", body: { movie_id: it.id } });
+    if (!r.link) return toast("הבוט עוד לא מוכן לקישורים");
+    const share = "https://t.me/share/url?url=" + encodeURIComponent(r.link) + "&text=" + encodeURIComponent(`🍿 בוא נראה ביחד: ${it.title}`);
+    try { tg && tg.openTelegramLink ? tg.openTelegramLink(share) : window.open(share, "_blank"); } catch { location.href = share; }
+    toast("כשהחבר יצטרף, תקבלו הודעה בבוט");
+  } catch (e) { toast(e.message); }
+}
+function speak(text, btn) {
+  if (!("speechSynthesis" in window)) return toast("המכשיר לא תומך בהקראה");
+  if (speechSynthesis.speaking) { speechSynthesis.cancel(); btn && btn.setAttribute("aria-pressed", "false"); return; }
+  const u = new SpeechSynthesisUtterance(text); u.lang = "he-IL"; u.rate = 1;
+  const v = speechSynthesis.getVoices().find((x) => /^he|iw/i.test(x.lang)); if (v) u.voice = v;
+  u.onend = () => btn && btn.setAttribute("aria-pressed", "false");
+  btn && btn.setAttribute("aria-pressed", "true"); speechSynthesis.speak(u);
+}
+function itemActions(it) {
+  const b = [];
+  if (fon("copy_link_btn")) b.push(h("button", { class: "chip", onclick: () => copyLink(it), "aria-label": "העתקת קישור לכותר" }, "🔗 העתק קישור"));
+  if (fon("quick_forward")) b.push(h("button", { class: "chip", onclick: () => shareTitle(it), "aria-label": "שיתוף הכותר" }, "↗️ שיתוף"));
+  if (fon("friends_recs")) b.push(h("button", { class: "chip", onclick: () => recommend(it), "aria-label": "המלצה לחבר" }, "💌 להמליץ לחבר"));
+  if (fon("watch_together")) b.push(h("button", { class: "chip", onclick: () => watchTogether(it), "aria-label": "צפייה עם חבר" }, "🍿 צפייה עם חבר"));
+  if (fon("tts_read") && it.overview) b.push(h("button", { class: "chip", "aria-pressed": "false", onclick: (e) => speak(`${it.title}. ${it.overview}`, e.currentTarget), "aria-label": "הקראת התקציר" }, "🔊 הקראה"));
+  return b.length ? h("div", { class: "chips", style: "flex-wrap:wrap;padding:0 var(--s2) var(--s3)" }, b) : null;
+}
+/* long press on a card: a quick menu (card_long_press). The same actions are inside the title (no_gesture_alt) */
+function longPress(el, c) {
+  let t = null, fired = false, x0 = 0, y0 = 0;
+  el.addEventListener("pointerdown", (e) => { if (!fon("card_long_press")) return; fired = false; x0 = e.clientX; y0 = e.clientY; t = setTimeout(() => { fired = true; quickMenu(c); }, 500); });
+  el.addEventListener("pointermove", (e) => { if (t && Math.hypot(e.clientX - x0, e.clientY - y0) > 10) { clearTimeout(t); t = null; } });
+  ["pointerup", "pointercancel", "pointerleave"].forEach((ev) => el.addEventListener(ev, () => { clearTimeout(t); t = null; }));
+  el.addEventListener("click", (e) => { if (fired) { e.stopImmediatePropagation(); e.preventDefault(); fired = false; } }, true);
+  el.addEventListener("contextmenu", (e) => { if (fon("card_long_press")) e.preventDefault(); });
+}
+function quickMenu(c) {
+  haptic && haptic("light");
+  const close = () => { scrim.remove(); box.remove(); };
+  const row = (label, fn) => h("button", { class: "btn ghost block", onclick: () => { close(); fn(); } }, label);
+  const scrim = h("div", { style: "position:fixed;inset:0;z-index:60;background:var(--scrim)", onclick: close });
+  const box = h("div", { role: "dialog", "aria-label": c.title, style: "position:fixed;inset:auto 0 0 0;z-index:61;background:var(--surface);border-radius:18px 18px 0 0;padding:16px 16px calc(16px + var(--safe-b));display:grid;gap:8px;max-width:560px;margin-inline:auto" },
+    h("b", {}, c.title), row("פרטים ושליחה", () => openItem(c.id)), row("🔗 העתק קישור", () => copyLink(c)), row("↗️ שיתוף", () => shareTitle(c)), h("button", { class: "btn quiet", onclick: close }, "סגור"));
+  document.body.append(scrim, box); box.querySelector("button").focus();
+}
+async function surprise(btn) {
+  try { const r = await api("/api/movies/surprise"); if (r.id) openItem(r.id); else toast("אין עוד מה להציע. ראית הכל! 🎉"); }
+  catch (e) { toast(e.message); }
+}
+async function openLink(url) {
+  try { const r = await api("/api/movies/resolve?url=" + encodeURIComponent(url)); if (r.id) openItem(r.id); else toast("הכותר הזה לא נמצא בספרייה"); }
+  catch (e) { toast(e.message); }
+}
+
+/* ============================================================ wave 4: personal, discovery, title extras */
+const ME = { data: null };
+async function loadMe() { try { ME.data = await api("/api/movies/me"); } catch { ME.data = null; } syncMeBtn(); return ME.data; }
+function syncMeBtn() {
+  const b = $("#meBtn"); if (!b) return;
+  const any = ["my_list", "send_history", "watch_time_stats", "year_in_review", "kids_mode", "shared_watchlist", "movie_requests", "resend_last"].some(fon)
+    || !!(window.UX && UX.settings(document.createElement("div"), null, true));
+  b.classList.toggle("hidden", !any);
+  if (any && !b.childNodes.length) b.append(icon("users"));
+}
+function personalRows() { return ME.data && ME.data.rows ? ME.data.rows.filter((r) => r.items.length).map(rowEl) : []; }
+function discoverBar() {
+  const d = ME.data; if (!d) return null;
+  const chips = [];
+  if (d.moods) for (const [k, l] of Object.entries(d.moods)) chips.push(h("button", { class: "chip", onclick: () => openMood(k, l) }, l));
+  if (d.tonight) chips.unshift(h("button", { class: "chip", onclick: tonight }, "🌙 מה לראות הערב?"));
+  if (d.random) chips.push(h("button", { class: "chip", onclick: async () => { const r = await api("/api/movies/random").catch((e) => toast(e.message)); if (r && r.id) openItem(r.id); else if (r) toast("לא מצאתי"); } }, "🎲 אקראי"));
+  return chips.length ? h("section", { class: "row" }, h("div", { class: "chips", style: "flex-wrap:wrap;padding:0 var(--s4)" }, chips)) : null;
+}
+async function openMood(m, title) {
+  tap(); state.stack.push({ tab: state.tab, y: scrollY }); navPush(); syncBack();
+  const grid = h("div", { class: "grid" });
+  $("#screen").replaceChildren(h("div", { class: "fade-in" }, h("div", { class: "page-head" }, h("button", { class: "icon-btn", "aria-label": "חזרה", onclick: userBack }, icon("back")), h("h2", {}, title)), grid));
+  scrollTo(0, 0);
+  const load = async () => { try { const r = await api("/api/movies/mood?m=" + m); grid.replaceChildren(...(r.items.length ? r.items.map(card) : [stateBox("אין כאן כותרים", "")])); } catch (e) { grid.replaceChildren(stateBox("לא הצלחנו לטעון", e.message)); } };
+  state.refresh = load; load();
+}
+function tonight() {
+  const ans = { minutes: 120, mood: "", kind: "" };
+  let step = 0;
+  const steps = [
+    ["כמה זמן יש לך?", [[90, "שעה וחצי"], [120, "שעתיים"], [180, "יותר"], [45, "פרק קצר"]], "minutes"],
+    ["מה מצב הרוח?", Object.entries((ME.data && ME.data.moods) || {}).map(([k, l]) => [k, l]).concat([["", "לא משנה"]]), "mood"],
+    ["סרט או סדרה?", [["movie", "🎬 סרט"], ["series", "📺 סדרה"], ["", "לא משנה"]], "kind"]];
+  const body = h("div", { style: "padding:var(--s4)" });
+  const draw = async () => {
+    if (step < steps.length) {
+      const [q, opts, key] = steps[step];
+      body.replaceChildren(h("p", { class: "note" }, `שאלה ${step + 1} מתוך 3`), h("h2", {}, q),
+        h("div", { class: "chips", style: "flex-wrap:wrap;margin-top:var(--s3)" }, opts.map(([v, l]) => h("button", { class: "chip", onclick: () => { ans[key] = v; step++; draw(); } }, l))));
+      return;
+    }
+    body.replaceChildren(h("div", { class: "sk sk-line" }));
+    try {
+      const r = await api(`/api/movies/tonight?minutes=${ans.minutes}&mood=${ans.mood}&kind=${ans.kind}`);
+      body.replaceChildren(h("h2", {}, r.items.length ? "ההמלצה להערב" : "לא מצאתי משהו מתאים"),
+        r.items.length ? h("div", { class: "grid" }, r.items.map(card)) : h("p", { class: "note" }, "נסו תשובות אחרות."),
+        h("button", { class: "btn ghost", onclick: () => { step = 0; draw(); } }, "שוב מההתחלה"));
+    } catch (e) { body.replaceChildren(stateBox("לא הצלחנו", e.message)); }
+  };
+  openSheet([h("button", { class: "d-close", "aria-label": "סגירה", onclick: userBack }, icon("x")), h("div", { style: "height:40px" }), body]);
+  draw();
+}
+const YT = (k) => "https://www.youtube-nocookie.com/embed/" + encodeURIComponent(k) + "?autoplay=1&rel=0&modestbranding=1";
+function trailer(key) {
+  const close = () => { scrim.remove(); box.remove(); if (window.ApkX) ApkX.videoMode(false); };
+  const scrim = h("div", { style: "position:fixed;inset:0;z-index:70;background:rgba(0,0,0,.85)", onclick: close });
+  const box = h("div", { role: "dialog", "aria-label": "טריילר", style: "position:fixed;inset:auto 0 0 0;top:50%;transform:translateY(-50%);z-index:71;max-width:900px;margin-inline:auto;padding:0 12px" },
+    h("div", { style: "position:relative;padding-top:56.25%;border-radius:12px;overflow:hidden;background:#000" },
+      h("iframe", { src: YT(key), title: "טריילר", allow: "autoplay; encrypted-media; picture-in-picture", allowfullscreen: true, style: "position:absolute;inset:0;width:100%;height:100%;border:0" })),
+    window.ApkX ? ApkX.castButton("https://www.youtube.com/watch?v=" + encodeURIComponent(key)) : null,
+    h("button", { class: "btn ghost block", style: "margin-top:12px", onclick: close }, "סגירה"));
+  document.body.append(scrim, box);
+  if (window.ApkX) ApkX.videoMode(true, box.firstChild);          // wave 10: awake, immersive, PiP, landscape = full screen
+}
+async function openPerson(pid, name) {
+  try { const r = await api("/api/movies/person/" + pid);
+    openSheet([h("button", { class: "d-close", "aria-label": "סגירה", onclick: userBack }, icon("x")), h("div", { style: "height:40px" }),
+      h("div", { style: "padding:var(--s4)" }, h("h2", {}, r.name || name), h("p", { class: "note" }, `${fmt(r.items.length)} כותרים בספרייה`), h("div", { class: "grid" }, r.items.map(card)))]);
+  } catch (e) { toast(e.message); }
+}
+async function moreFor(it, box) {
+  let d;
+  try { d = await api(`/api/movies/item/${it.id}/more`); } catch { return; }
+  const parts = [];
+  const mk = d.marks || {};
+  const markBtn = (kind, onL, offL) => mk[kind] === undefined ? null : h("button", { class: "chip", "aria-pressed": String(!!mk[kind]),
+    onclick: async (e) => { try { const r = await api(`/api/movies/${it.id}/mark`, { method: "POST", body: { kind, on: !mk[kind] } }); Object.assign(mk, r); e.currentTarget.setAttribute("aria-pressed", String(!!mk[kind])); e.currentTarget.textContent = mk[kind] ? onL : offL; haptic("success"); } catch (err) { toast(err.message); } } }, mk[kind] ? onL : offL);
+  const marks = [markBtn("list", "❤️ ברשימה שלי", "🤍 לרשימה שלי"), markBtn("watched", "✓ נצפה", "◯ סמן כנצפה"),
+    it.type === "series" ? markBtn("follow", "🔔 עוקב", "🔕 מעקב אחרי פרקים") : null, markBtn("nope", "🚫 לא מעניין", "לא מעניין אותי")].filter(Boolean);
+  if (d.votes) {
+    const v = d.votes;
+    const vb = (val, l) => h("button", { class: "chip", "aria-pressed": String(v.mine === val), "aria-label": val > 0 ? "אהבתי" : "לא אהבתי",
+      onclick: async () => { try { Object.assign(v, await api(`/api/movies/${it.id}/vote`, { method: "POST", body: { v: v.mine === val ? 0 : val } })); box.replaceChildren(); moreFor(it, box); } catch (e) { toast(e.message); } } }, l);
+    marks.push(vb(1, `👍 ${v.up}`), vb(-1, `👎 ${v.down}`));
+    if (v.score != null) marks.push(h("span", { class: "fact" }, `${v.score}% אהבו`));
+  }
+  if (d.featured !== undefined) marks.push(h("button", { class: "chip", "aria-pressed": String(d.featured), onclick: async () => { try { await api(`/api/admin/movies/${it.id}/featured`, { method: "POST", body: { on: !d.featured } }); d.featured = !d.featured; toast(d.featured ? "נוסף לבחירת המערכת" : "הוסר מבחירת המערכת"); box.replaceChildren(); moreFor(it, box); } catch (e) { toast(e.message); } } }, d.featured ? "⭐ בבחירת המערכת" : "☆ לבחירת המערכת"));
+  if (marks.length) parts.push(h("div", { class: "chips", style: "flex-wrap:wrap;padding:0 var(--s2) var(--s3)" }, marks));
+  const ex = d.extra || {};
+  const facts = [];
+  if (ex.runtime) facts.push(h("span", { class: "fact" }, `${ex.runtime} דק׳`));
+  if (ex.age !== undefined) facts.push(h("span", { class: "fact", title: "גיל מומלץ" }, ex.age ? `${ex.age}+` : "לכל המשפחה"));
+  (ex.providers || []).slice(0, 4).forEach((p) => facts.push(h("span", { class: "fact" }, "זמין גם ב-" + p)));
+  if (facts.length) parts.push(h("div", { class: "facts" }, facts));
+  if (ex.tagline) parts.push(h("p", { class: "note", style: "padding:0 var(--s2)" }, "“" + ex.tagline + "”"));
+  if (ex.trailer) parts.push(h("div", { style: "padding:0 var(--s2) var(--s3)" }, h("button", { class: "btn ghost", onclick: () => trailer(ex.trailer) }, "▶️ טריילר")));
+  const people = [...(ex.crew || []).map((p) => ({ ...p, sub: p.role === "director" ? "במאי" : "יוצר" })), ...(ex.cast || []).map((p) => ({ ...p, sub: p.char }))];
+  if (people.length) parts.push(h("section", { class: "d-sec" }, h("h3", {}, "שחקנים ויוצרים"),
+    h("div", { class: "chips", style: "flex-wrap:wrap" }, people.slice(0, 14).map((p) => fon("directors_page") ? h("button", { class: "chip", onclick: () => openPerson(p.id, p.name) }, p.name, p.sub ? h("small", {}, p.sub) : null) : h("span", { class: "chip" }, p.name)))));
+  if (ex.seasons && ex.seasons.length) parts.push(h("section", { class: "d-sec" }, h("h3", {}, `${ex.seasons.length} עונות · ${fmt(ex.seasons.reduce((a, s) => a + s.episodes, 0))} פרקים`),
+    h("div", { style: "display:grid;gap:6px" }, ex.seasons.map((s) => h("div", { class: "file" }, h("div", { class: "l" }, h("b", {}, `עונה ${s.season}`),
+      h("small", {}, `${s.have}/${s.episodes} פרקים בספרייה` + (s.missing.length ? ` · חסרים: ${s.missing.slice(0, 12).join(", ")}${s.missing.length > 12 ? "…" : ""}` : " · מלאה ✓"))),
+      fon("send_whole_season") && s.have ? h("button", { class: "btn ghost", onclick: async (e) => { e.currentTarget.disabled = true; try { const r = await api("/api/movies/send-season", { method: "POST", body: { movie_id: it.id, season: s.season } }); toast(`שולח ${r.count} פרקים לצ'אט, אחד אחרי השני`); } catch (err) { toast(err.message); e.currentTarget.disabled = false; } } }, "📥 כל העונה") : null)))));
+  if (ex.collection) parts.push(h("div", { style: "padding:0 var(--s2) var(--s3)" }, h("button", { class: "btn ghost", onclick: async () => { try { const r = await api("/api/movies/collection/" + ex.collection.id); openSheet([h("button", { class: "d-close", "aria-label": "סגירה", onclick: userBack }, icon("x")), h("div", { style: "height:40px" }), h("div", { style: "padding:var(--s4)" }, h("h2", {}, ex.collection.name), h("div", { class: "grid" }, r.items.map(card)))]); } catch (e) { toast(e.message); } } }, "🎞 כל הסרטים בסדרה: " + ex.collection.name)));
+  if (ex.similar && ex.similar.length) parts.push(h("section", { class: "row" }, h("div", { class: "row-head" }, h("h2", {}, h("span", { class: "t" }, "אולי תאהבו גם"))), h("div", { class: "rail" }, ex.similar.map(card))));
+  if (d.comments) {
+    const inp = h("input", { class: "field", placeholder: "תגובה קצרה (עד 300 תווים)", maxlength: "300", "aria-label": "תגובה", style: "flex:1" });
+    const list = h("div", { style: "display:grid;gap:6px;margin-top:8px" }, d.comments.map((c) => h("div", { class: "file" }, h("div", { class: "l" }, h("b", { dir: "auto" }, c.text), h("small", {}, `${c.who} · ${window.UX ? UX.ago(c.ts) : ""}`)),
+      h("button", { class: "icon-btn", "aria-label": "דיווח על התגובה", onclick: async () => { await api(`/api/movies/comments/${c.id}/report`, { method: "POST" }).catch(() => {}); toast("תודה, המנהל יבדוק"); } }, "⚑"))));
+    parts.push(h("section", { class: "d-sec" }, h("h3", {}, `תגובות (${d.comments.length})`),
+      h("div", { class: "row", style: "display:flex;gap:6px" }, inp, h("button", { class: "btn primary", onclick: async () => { if (!inp.value.trim()) return; try { await api(`/api/movies/${it.id}/comments`, { method: "POST", body: { text: inp.value } }); inp.value = ""; box.replaceChildren(); moreFor(it, box); } catch (e) { toast(e.message); } } }, "שליחה")), list));
+  }
+  box.replaceChildren(...parts);
+}
+async function reportFile(s) {
+  const note = prompt("מה לא עובד בקובץ? (לא חובה)", "") ;
+  if (note === null) return;
+  try {
+    const r = await api("/api/movies/report", { method: "POST", body: { source_id: s.id, note } });
+    if (r.alternative) { toast("תודה! יש עותק אחר של הקובץ. שולח אותו…"); await api("/api/movies/send", { method: "POST", body: { source_id: r.alternative.id } }); toast("העותק החלופי נשלח לצ'אט"); }
+    else toast("תודה! המנהל קיבל את הדיווח");
+  } catch (e) { toast(e.message); }
+}
+async function openMe() {
+  tap();
+  const body = h("div", { style: "padding:var(--s4);display:grid;gap:var(--s3)" }, h("h2", {}, "האזור שלי"));
+  openSheet([h("button", { class: "d-close", "aria-label": "סגירה", onclick: userBack }, icon("x")), h("div", { style: "height:40px" }), body]);
+  const d = ME.data || await loadMe() || {};
+  if (window.UX) { const ux = h("div", { style: "padding:4px 12px;border:1px solid var(--line);border-radius:var(--r-md);background:var(--surface)" }); if (UX.settings(ux)) body.append(h("b", {}, "🎨 תצוגה ועיצוב"), ux); }
+  if (d.stats) body.append(h("div", { class: "facts" }, h("span", { class: "fact" }, `השבוע: ${d.stats.week_files} קבצים · ~${d.stats.week_hours} שעות`), h("span", { class: "fact" }, `החודש: ~${d.stats.month_hours} שעות`)), h("p", { class: "note", style: "margin:0" }, "הערכה לפי אורך הקבצים שנשלחו."));
+  if (fon("year_in_review")) body.append(h("button", { class: "btn ghost block", onclick: async () => { try { const y = await api("/api/movies/year-review"); toast(`${y.year}: ${y.titles} כותרים, ~${y.hours} שעות` + (y.top_genre ? `, הכי הרבה ${y.top_genre}` : "")); } catch (e) { toast(e.message); } } }, "🗓 הסיכום השנתי שלי"));
+  if (fon("resend_last")) body.append(h("button", { class: "btn ghost block", onclick: async () => { try { await api("/api/movies/resend-last", { method: "POST" }); toast("נשלח שוב לצ'אט"); } catch (e) { toast(e.message); } } }, "🔁 שלח שוב את הקובץ האחרון"));
+  if (fon("kids_mode")) {
+    const bands = fon("kids_age_groups") ? [["", "כבוי"], ["0-4", "0-4"], ["5-8", "5-8"], ["9-12", "9-12"]] : [["", "כבוי"], ["on", "פעיל"]];
+    body.append(h("div", {}, h("b", {}, "🧸 מצב ילדים"), seg(bands, d.kids || "", async (v) => { try { await api("/api/movies/kids", { method: "POST", body: { band: v } }); state.home = null; toast(v ? "מצב ילדים פעיל" : "מצב ילדים כבוי"); } catch (e) { toast(e.message); } }, "מצב ילדים")));
+  }
+  if (fon("movie_requests")) {
+    const q = h("input", { class: "field", placeholder: "שם של סרט או סדרה שאין כאן", "aria-label": "בקשת סרט", style: "flex:1" });
+    body.append(h("div", {}, h("b", {}, "🙏 בקשת סרט"), h("div", { style: "display:flex;gap:6px;margin-top:6px" }, q,
+      h("button", { class: "btn primary", onclick: async () => { try { const r = await api("/api/movies/request", { method: "POST", body: { text: q.value } }); if (r.exists) { toast("כבר יש: " + r.title); openItem(r.movie_id); } else { toast("נרשם! תקבלו הודעה כשהוא ייכנס"); q.value = ""; } } catch (e) { toast(e.message); } } }, "בקש"))));
+  }
+  if (fon("send_history")) {
+    const list = h("div", { style: "display:grid;gap:6px" }, h("p", { class: "note" }, "טוען…"));
+    body.append(h("b", {}, "📜 מה קיבלתי"), list);
+    api("/api/movies/history").then((r) => list.replaceChildren(...(r.items.length ? r.items.map((x) => h("button", { class: "file", style: "text-align:start", onclick: () => openItem(x.movie_id) }, h("div", { class: "l" }, h("b", {}, x.title), h("small", {}, (x.episode ? `עונה ${x.season} פרק ${x.episode} · ` : "") + (window.UX ? UX.ago(x.ts) : ""))))) : [h("p", { class: "note" }, "עוד לא נשלח לך כלום.")]))).catch(() => {});
+  }
+  if (fon("shared_watchlist")) {
+    const box = h("div", { style: "display:grid;gap:6px" });
+    const draw = async () => {
+      const r = await api("/api/lists").catch(() => ({ items: [] }));
+      box.replaceChildren(...r.items.map((l) => h("button", { class: "file", style: "text-align:start", onclick: async () => { const it = await api("/api/lists/" + l.id).catch((e) => toast(e.message)); if (it) openSheet([h("button", { class: "d-close", "aria-label": "סגירה", onclick: userBack }, icon("x")), h("div", { style: "height:40px" }), h("div", { style: "padding:var(--s4)" }, h("h2", {}, l.title), h("p", { class: "note" }, `קוד הצטרפות: ${l.id}`), h("div", { class: "grid" }, it.items.map(card)))]); } },
+        h("div", { class: "l" }, h("b", {}, l.title), h("small", {}, `${l.n} כותרים · ${l.members} חברים · קוד ${l.id}`)))),
+        h("div", { style: "display:flex;gap:6px" }, h("button", { class: "btn ghost", onclick: async () => { const t = prompt("שם לרשימה המשותפת:"); if (t) { await api("/api/lists", { method: "POST", body: { title: t } }).catch((e) => toast(e.message)); draw(); } } }, "➕ רשימה חדשה"),
+          h("button", { class: "btn ghost", onclick: async () => { const c = prompt("קוד ההצטרפות שקיבלתם:"); if (c) { await api(`/api/lists/${encodeURIComponent(c.trim())}/join`, { method: "POST" }).catch((e) => toast(e.message)); draw(); } } }, "🔗 הצטרפות")));
+    };
+    body.append(h("b", {}, "👥 רשימות משותפות"), box); draw();
+  }
+}
+
+/* wave 4 B: the admin's edit panel inside the title (title, year, note, genres, poster, history with undo) */
+function adminPanel(it) {
+  const box = h("details", { class: "d-sec", style: "margin-top:var(--s3)" }, h("summary", { style: "min-height:44px;font-weight:800;cursor:pointer" }, "🛠 עריכה (מנהל)"));
+  const body = h("div", { style: "display:grid;gap:8px;margin-top:8px" });
+  box.append(body);
+  box.addEventListener("toggle", async () => {
+    if (!box.open || body.childNodes.length) return;
+    const t = h("input", { class: "field", value: it.title, "aria-label": "שם", style: "min-height:44px" });
+    const y = h("input", { class: "field", type: "number", value: String(it.year || ""), "aria-label": "שנה", style: "min-height:44px" });
+    const n = fon("movie_notes") ? h("textarea", { class: "field", rows: "2", "aria-label": "הערה פנימית", placeholder: "הערה פנימית (לא מוצגת למשתמשים)" }, it.note || "") : null;
+    const save = h("button", { class: "btn primary", onclick: async () => { try { const r = await api(`/api/admin/movies/${it.id}/edit`, { method: "POST", body: { title: t.value, year: Number(y.value) || 0, ...(n ? { note: n.value } : {}) } }); toast(Object.keys(r.changed).length ? "נשמר" : "אין שינוי"); state.home = null; } catch (e) { toast(e.message); } } }, "שמירה");
+    body.append(h("label", { class: "note" }, "שם"), t, h("label", { class: "note" }, "שנה"), y, n, save);
+    if (it.updated) body.append(h("p", { class: "note" }, `עודכן מ-TMDB: ${it.updated.tmdb_at ? (window.UX ? UX.ago(it.updated.tmdb_at) : new Date(it.updated.tmdb_at * 1000).toLocaleDateString("he-IL")) : "עוד לא"} · מקור הז'אנר: ${{ tmdb: "TMDB", caption: "כיתוב", ai: "AI", manual: "ידני" }[it.updated.genre_src] || it.updated.genre_src}`));
+    if (it.genre_info) {
+      const gl = await api("/api/movies/genres-list").catch(() => ({ items: [] }));
+      const sel = new Set(it.genre_ids || []);
+      const chips = h("div", { class: "chips", style: "flex-wrap:wrap" }, gl.items.map((g) => h("button", { class: "chip", "aria-pressed": String(sel.has(g.id)), onclick: (e) => { sel.has(g.id) ? sel.delete(g.id) : sel.add(g.id); e.currentTarget.setAttribute("aria-pressed", String(sel.has(g.id))); } }, g.name)));
+      body.append(h("b", {}, it.genre_info.guessed ? "⚠️ הז'אנר נוחש" : "ז'אנרים" + (it.genre_info.locked ? " (נעול)" : "")), chips,
+        h("div", { style: "display:flex;gap:6px;flex-wrap:wrap" },
+          h("button", { class: "btn ghost", onclick: async () => { try { await api(`/api/admin/movies/${it.id}/genres`, { method: "POST", body: { ids: [...sel] } }); toast("הז'אנרים נשמרו וננעלו"); state.home = null; } catch (e) { toast(e.message); } } }, "שמירת ז'אנרים"),
+          it.genre_info.guessed ? h("button", { class: "btn ghost", onclick: async () => { await api(`/api/admin/movies/${it.id}/genres/confirm`, { method: "POST" }).catch(() => {}); toast("אושר"); } }, "✓ נכון") : null));
+    }
+    if (fon("poster_manual_replace") && it.tmdb) body.append(h("button", { class: "btn ghost", onclick: async (e) => {
+      const host = e.currentTarget; host.disabled = true;
+      try { const r = await api(`/api/admin/movies/${it.id}/posters`);
+        host.replaceWith(h("div", { class: "rail" }, r.items.map((p) => h("button", { class: "card", style: "flex:0 0 96px", "aria-label": "בחירת הפוסטר", onclick: async () => { try { await api(`/api/admin/movies/${it.id}/poster`, { method: "POST", body: { path: p.path } }); toast("הפוסטר הוחלף"); state.home = null; } catch (er) { toast(er.message); } } }, h("img", { src: p.url, alt: "פוסטר " + (p.lang || ""), loading: "lazy", style: "width:96px;border-radius:8px" })))));
+      } catch (er) { toast(er.message); host.disabled = false; } } }, "🖼 החלפת פוסטר"));
+    if (fon("undo_catalog_edit")) {
+      const r = await api(`/api/admin/movies/log?mid=${it.id}`).catch(() => ({ items: [] }));
+      if (r.items.length) body.append(h("b", {}, "היסטוריית שינויים"), ...r.items.slice(0, 10).map((l) => h("div", { class: "file" }, h("div", { class: "l" }, h("b", {}, l.field), h("small", {}, `${String(l.old).slice(0, 30)} ← ${String(l.new).slice(0, 30)}` + (l.undone ? " · בוטל" : ""))),
+        l.undone ? null : h("button", { class: "btn ghost", onclick: async () => { try { await api(`/api/admin/movies/log/${l.id}/undo`, { method: "POST" }); toast("בוטל"); state.home = null; userBack(); openItem(it.id); } catch (e) { toast(e.message); } } }, "↩️"))));
+    }
+  });
+  return box;
+}
+
 /* ============================================================ pieces */
 function hue(s) { let x = 0; for (const ch of String(s)) x = (x * 31 + ch.codePointAt(0)) % 360; return x; }
 function art(title, sub, bare) {
+  if (fon("poster_fallback_art"))          // one big letter on the title's own color (the name under it)
+    return h("div", { class: "art letter", style: `--h:${hue(title)}` }, h("span", { class: "big", "aria-hidden": "true" }, (String(title || "?").trim()[0] || "?")),
+      bare ? null : h("b", {}, title), sub && !bare ? h("small", {}, sub) : null);
   return h("div", { class: "art", style: `--h:${hue(title)}` }, bare ? null : h("b", {}, title), sub && !bare ? h("small", {}, sub) : null);
 }
-function img(src, c, w, hgt) {
-  const el = h("img", { src, alt: "", loading: "lazy", decoding: "async", width: w, height: hgt });
+function img(src, c, w, hgt, srcset) {
+  if (src && src.startsWith("/")) src = BASE + src;                       // our own cached copy (thumb_cache_disk)
+  if (window.DATA_SAVER && srcset) { const small = srcset.split(", ")[0].split(" ")[0]; src = small.startsWith("/") ? BASE + small : small; srcset = null; }   // apk_data_saver
+  const el = h("img", { src, alt: "", loading: "lazy", decoding: "async", width: w, height: hgt,
+    srcset: srcset ? srcset.split(", ").map((x) => (x.startsWith("/") ? BASE + x : x)).join(", ") : null, sizes: srcset ? "(max-width: 600px) 34vw, 180px" : null });
   el.onerror = () => el.replaceWith(art(c.title, c.year ? String(c.year) : ""));      // offline / removed image
   return el;
 }
 function picture(c, size = "poster") {
   // TMDB poster > Telegram preview frame (title drawn on it) > generated art
-  if (size === "poster" && c.poster) return [img(c.poster, c, 342, 513)];
-  const wide = size === "wide" ? (c.backdrop || "") : "";
+  if (size === "poster" && c.poster) return [img(c.poster, c, 342, 513, c.poster_srcset)];
+  const lite = document.documentElement.classList.contains("lite-net") || !!window.DATA_SAVER;     // adv_adapt_low_bandwidth / apk_data_saver
+  const wide = size === "wide" && !lite ? (c.backdrop || "") : "";
   if (wide) return [img(wide, c, 780, 439)];
   if (c.thumb) {
     const img = h("img", { src: BASE + c.thumb, alt: "", loading: "lazy", decoding: "async" });
@@ -422,7 +720,7 @@ function picture(c, size = "poster") {
     img.onerror = () => { const a = art(c.title, c.year || ""); img.replaceWith(a); parts[1].remove(); parts[2].remove(); };
     return parts;
   }
-  if (size === "wide" && c.poster) return [img(c.poster.replace("/w342/", "/w500/"), c)];
+  if (size === "wide" && c.poster) return [img(c.poster.replace("/w342/", "/w500/").replace("w=342", "w=500"), c)];
   if (size === "wide") return [art(c.title, "", true)];          // the title is written next to it anyway
   return [art(c.title, c.year ? String(c.year) : "")];
 }
@@ -437,10 +735,15 @@ function card(c) {
   const tags = [];
   if (c.quality) tags.push(h("span", { class: "tag" }, c.quality));
   if (c.type === "series") tags.push(h("span", { class: "tag alt" }, "סדרה"));
-  return h("button", { class: "card", "aria-label": `${c.title}${c.year ? " " + c.year : ""}`, onclick: () => openItem(c.id) },
+  if (fon("new_badge") && c.added && Date.now() / 1000 - c.added < 7 * 86400) tags.push(h("span", { class: "tag" }, "חדש"));
+  (c.flags || []).slice(0, 1).forEach((f) => tags.push(h("span", { class: "tag alt" }, { dub: "מדובב", sub: "מתורגם", hard: "כתוביות" }[f] || f)));
+  const el = h("button", { class: "card", "aria-label": `${c.title}${c.year ? " " + c.year : ""}`, onclick: () => openItem(c.id) },
     h("div", { class: "poster" }, picture(c), tags),
-    h("div", { class: "card-title" }, c.title),
+    h("div", { class: "card-title" }, state.q && window.UX ? UX.mark(c.title, state.q) : c.title),
     h("div", { class: "card-meta" }, metaLine(c)));
+  longPress(el, c);
+  if (c.watched) { el.style.opacity = ".55"; el.setAttribute("aria-label", el.getAttribute("aria-label") + " · נצפה"); }
+  return el;
 }
 function stateBox(title, text, action) {
   return h("div", { class: "state fade-in" }, h("h3", {}, title), text ? h("p", {}, text) : null, action || null);
@@ -500,6 +803,7 @@ function finder(d) {
   return h("section", { class: "finder", "aria-labelledby": "fTitle" },
     h("h2", { id: "fTitle" }, "מה רואים הערב?"),
     h("button", { class: "finder-field", onclick: () => setTab("search", true) }, icon("search"), span, h("span", { class: "sr" }, "פתיחת חיפוש")),
+    fon("surprise_me") ? h("button", { class: "btn ghost", style: "margin-top:var(--s2)", onclick: (e) => surprise(e.currentTarget) }, "🎲 תפתיעו אותי") : null,
     d.genres.length ? h("div", { class: "chips", role: "list" }, d.genres.slice(0, 12).map((g) =>
       h("button", { class: "chip", role: "listitem", onclick: () => openBrowse({ genre: g.id, title: g.name }) }, g.name, h("small", {}, fmt(g.count))))) : null);
 }
@@ -512,11 +816,49 @@ function rowEl(r) {
     h("div", { class: "row-head" }, head, h("button", { class: "link", onclick: () => openBrowse(params), "aria-label": `הכול: ${r.title}` }, "הכול", icon("chevron", "s16"))),
     h("div", { class: "rail" }, r.items.map(card)));
 }
+/* The home screen opens at once from the copy saved on the phone, and the fresh one from the server replaces it
+   when it arrives (only if something changed). First open ever: the skeleton. */
+const HOME_KEY = "mv_home_v1";
+function homeCached() { try { return JSON.parse(localStorage.getItem(HOME_KEY) || "null"); } catch { return null; } }
+function homeSave(d) { try { localStorage.setItem(HOME_KEY, JSON.stringify(d)); } catch {} }
+/* genre_prefs: the user's favorite genres come first on the home screen */
+let FAV = null;
+function favFirst(rows) {
+  if (!fon("genre_prefs")) return rows;
+  if (FAV === null) { FAV = []; api("/api/account").then((a) => { FAV = a.genres || []; if (FAV.length && state.tab === "home") viewHome(); }).catch(() => {}); return rows; }
+  if (!FAV.length) return rows;
+  const rank = (r) => (r.kind === "genre" && FAV.includes(r.genre) ? FAV.indexOf(r.genre) : 999);
+  return [...rows].sort((a, b) => rank(a) - rank(b));
+}
 async function viewHome() {
   const v = $("#screen");
-  if (!state.home) v.replaceChildren(skeleton());
+  if (!state.home) {
+    const cached = homeCached();
+    if (cached && cached.stats && cached.stats.titles) {
+      state.home = cached;
+      drawHome(v, cached);
+      loadMe().then(() => { if (state.tab === "home" && !state.stack.length) drawHome($("#screen"), state.home); });
+      api("/api/movies/home").then((fresh) => {
+        const same = JSON.stringify(fresh) === JSON.stringify(cached);
+        state.home = fresh; homeSave(fresh);
+        if (!same && state.tab === "home" && !state.stack.length) drawHome($("#screen"), fresh);
+      }).catch((e) => { if (e.auth) fail(v, e, viewHome); });
+      return;
+    }
+    v.replaceChildren(skeleton());
+  }
   try {
-    const d = state.home || (state.home = await api("/api/movies/home"));
+    if (!state.home && fon("home_progressive")) {                  // wave 8: the top of the page first, the other rows a moment later
+      const first = await api("/api/movies/home?first=1");
+      if (first.stats && first.stats.titles) { drawHome(v, first); }
+    }
+    const [d] = await Promise.all([state.home || (state.home = await api("/api/movies/home")), ME.data ? null : loadMe()]);
+    homeSave(d);
+    drawHome(v, d);
+  } catch (e) { fail(v, e, viewHome); }
+}
+function drawHome(v, d) {
+  {
     $("#count").textContent = d.stats.titles ? `${fmt(d.stats.titles)} כותרים` : "";
     $("#count").title = d.stats.titles ? `${fmt(d.stats.movies)} סרטים · ${fmt(d.stats.series)} סדרות` : "";
     $("#adminLink").classList.toggle("hidden", !d.is_admin);
@@ -528,11 +870,14 @@ async function viewHome() {
     v.replaceChildren(...[                              // (a null child would show the word "null")
       d.hero.length ? hero(d.hero) : null,
       finder(d),
-      ...d.rows.filter((r) => r.items.length).map(rowEl),
+      discoverBar(),
+      ...personalRows(),
+      window.AIX ? AIX.homeRows(rowEl) : null,
+      ...favFirst(d.rows.filter((r) => r.items.length)).map(rowEl),
       d.is_admin && !d.stats.tmdb ? h("p", { class: "note" }, "אין עדיין פוסטרים ותקצירים. מפתח TMDB חינמי מוסיף אותם: שלחו בבוט \u2066/settmdb\u2069 והמפתח.") : null,
       d.is_admin && !d.can_send_groups ? h("p", { class: "note" }, "החשבון שלכם לא מחובר, ולכן סרטים מהקבוצות לא יישלחו. שלחו בבוט \u2066/login\u2069.") : null,
       h("p", { class: "note", style: "text-align:center;padding-bottom:var(--s5)" }, "נבנה על ידי ×××× ××××")].filter(Boolean));
-  } catch (e) { fail(v, e, viewHome); }
+  }
 }
 async function rebuild(ev) {
   const b = ev.currentTarget; b.disabled = true;
@@ -551,18 +896,21 @@ function seg(options, value, onpick, label) {
   return h("div", { class: "seg", role: "group", "aria-label": label }, options.map(([v, t]) =>
     h("button", { "aria-pressed": String(v === value), onclick: (e) => { tap(); [...e.currentTarget.parentNode.children].forEach((b) => b.setAttribute("aria-pressed", "false")); e.currentTarget.setAttribute("aria-pressed", "true"); onpick(v); } }, t)));
 }
-function pager(grid, params) {
+function pager(grid, params, onTotal, onFirst) {
   let offset = 0, loading = false, done = false;
   const sentinel = h("div", { class: "sentinel" });
   const spinner = h("div", { class: "more hidden" }, h("div", { class: "spin", role: "status", "aria-label": "טוען" }));
   async function more() {
     if (loading || done) return; loading = true; spinner.classList.remove("hidden");
     try {
-      const q = new URLSearchParams({ ...params(), offset, limit: 30 });
+      const q = new URLSearchParams({ ...params(), offset, limit: 30, ...(onTotal && !offset ? { total: 1 } : {}) });
       const r = await api("/api/movies/browse?" + q);
+      if (onTotal && !offset) onTotal(r.total || 0);
+      const first = !offset;
       r.items.forEach((c) => grid.append(card(c)));
       offset += r.items.length; done = !r.more;
-      if (!offset) grid.replaceWith(stateBox("לא נמצאו כותרים", "נסו מילה אחרת, באנגלית או בעברית."));
+      if (first && onFirst) onFirst(r);
+      if (!offset && grid.isConnected) grid.replaceWith(stateBox("לא נמצאו כותרים", "נסו מילה אחרת, באנגלית או בעברית."));
     } catch (e) { toast(e.message); done = true; }
     finally { loading = false; spinner.classList.add("hidden"); }
   }
@@ -578,11 +926,22 @@ function openBrowse(p) {
   const params = { genre: p.genre || "", group: p.group || "", type: p.type || "", sort: p.sort || "new" };
   const grid = h("div", { class: "grid" });
   const pg = pager(grid, () => params);
-  const sortSeg = seg([["new", "חדשים"], ["rating", "דירוג"], ["year", "שנה"], ["az", "א–ת"]], params.sort, (v) => { params.sort = v; pg.reset(); }, "מיון");
+  const sorts = [["new", "חדשים"], ["rating", "דירוג"], ["year", "שנה"], ["az", "א–ת"]];
+  if (fon("sort_options")) sorts.push(["old", "ישנים"], ["size", "גודל"]);
+  if (fon("most_sent_sort")) sorts.push(["sent", "הכי מבוקשים"]);
+  const sortSeg = seg(sorts, params.sort, (v) => { params.sort = v; pg.reset(); }, "מיון");
+  const filt = [];
+  if (fon("year_filter")) {
+    const yf = h("input", { type: "number", class: "field", placeholder: "משנה", min: "1900", max: "2100", "aria-label": "משנה", style: "width:96px;min-height:40px" });
+    const yt = h("input", { type: "number", class: "field", placeholder: "עד שנה", min: "1900", max: "2100", "aria-label": "עד שנה", style: "width:96px;min-height:40px" });
+    const go = () => { params.year_from = yf.value || ""; params.year_to = yt.value || ""; pg.reset(); };
+    yf.onchange = go; yt.onchange = go; filt.push(yf, yt);
+  }
+  if (fon("rating_filter")) filt.push(seg([["", "כל דירוג"], ["6", "6+"], ["7", "7+"], ["8", "8+"]], "", (v) => { params.min_rating = v; pg.reset(); }, "דירוג מינימלי"));
   const typeSeg = seg([["", "הכול"], ["movie", "סרטים"], ["series", "סדרות"]], params.type, (v) => { params.type = v; pg.reset(); }, "סוג");
   $("#screen").replaceChildren(h("div", { class: "fade-in" },
     h("div", { class: "page-head" }, h("button", { class: "icon-btn", "aria-label": "חזרה", onclick: userBack }, icon("back")), h("h2", {}, p.title || "כל הכותרים")),
-    h("div", { class: "bar" }, p.type ? null : typeSeg, sortSeg), grid, pg.sentinel, pg.spinner));
+    h("div", { class: "bar" }, p.type ? null : typeSeg, sortSeg), filt.length ? h("div", { class: "bar", style: "display:flex;gap:6px;flex-wrap:wrap" }, filt) : null, grid, pg.sentinel, pg.spinner));
   scrollTo(0, 0);
   pg.reset();
   state.refresh = () => pg.reset();
@@ -599,35 +958,170 @@ function syncBack() {
 }
 
 /* ============================================================ search */
-let searchT;
-function viewSearch(focus) {
-  const input = h("input", { type: "search", placeholder: "שם של סרט או סדרה", "aria-label": "חיפוש", enterkeyhint: "search", autocomplete: "off" });
+let searchT, sugT;
+const F0 = () => ({ genre: "", genreName: "", year_from: "", year_to: "", min_rating: "", lang: "", mylist: false, person: "", personName: "" });
+window.onHubShare = (text) => { setTab("search"); viewSearch(false, { q: text.replace(/https?:\/\/\S+/g, "").trim().slice(0, 120) || text.slice(0, 120) }); };   // share_target
+function viewSearch(focus, preset) {
+  const input = h("input", { type: "search", placeholder: "שם של סרט, סדרה או שחקן", "aria-label": "חיפוש", enterkeyhint: "search", autocomplete: "off",
+    "aria-autocomplete": fon("search_autocomplete") ? "list" : null, "aria-controls": fon("search_autocomplete") ? "sugList" : null });
   const clear = h("button", { class: "clear hidden", "aria-label": "ניקוי", onclick: () => { input.value = ""; run(); input.focus(); } }, icon("x", "s16"));
   const body = h("div");
+  const sug = h("div", { id: "sugList", class: "sug hidden", role: "listbox", "aria-label": "הצעות" });
   let type = "";
+  const F = Object.assign(F0(), preset && preset.filters || {});
   const typeSeg = seg([["", "הכול"], ["movie", "סרטים"], ["series", "סדרות"]], "", (v) => { type = v; run(); }, "סוג");
-  function idle() {
+  const RK = "mv_recent";
+  const recent = () => { try { return JSON.parse(localStorage.getItem(RK) || "[]"); } catch { return []; } };
+  const head3 = (t) => h("h3", { style: "margin:0;font-size:var(--t18);font-weight:800;font-stretch:85%" }, t);
+  // combo_filters + filter_chips + search_in_my_list
+  const chipsBar = h("div", { class: "chips", style: "flex-wrap:wrap;padding:0 var(--s4) var(--s2)" });
+  const active = () => [F.genre && ["genre", F.genreName || "ז'אנר"], (F.year_from || F.year_to) && ["year", `${F.year_from || "…"}–${F.year_to || "…"}`],
+    F.min_rating && ["min_rating", `⭐ ${F.min_rating}+`], F.lang && ["lang", { dub: "מדובב", sub: "מתורגם", hard: "כתוביות צרובות" }[F.lang]],
+    F.mylist && ["mylist", "❤️ ברשימה שלי"], F.person && ["person", "🎭 " + (F.personName || "שחקן")]].filter(Boolean);
+  function drawChips() {
+    const a = active();
+    const parts = [];
+    if (fon("combo_filters")) parts.push(h("button", { class: "chip", onclick: filterSheet, "aria-label": "סינון" }, "⚙️ סינון" + (a.length ? ` (${a.length})` : "")));
+    if (fon("search_in_my_list") && !F.mylist) parts.push(h("button", { class: "chip", onclick: () => { F.mylist = true; drawChips(); run(); } }, "❤️ רק ברשימה שלי"));
+    if (fon("filter_chips")) a.forEach(([k, label]) => parts.push(h("button", { class: "chip", "aria-pressed": "true", "aria-label": "הסרת הסינון " + label,
+      onclick: () => { if (k === "year") { F.year_from = ""; F.year_to = ""; } else if (k === "genre") { F.genre = ""; F.genreName = ""; } else if (k === "person") { F.person = ""; F.personName = ""; } else F[k] = k === "mylist" ? false : ""; drawChips(); run(); } }, label, " ✕")));
+    if (fon("saved_search") && (input.value.trim() || a.length)) parts.push(h("button", { class: "chip", onclick: saveSearch }, "⭐ שמירת החיפוש"));
+    chipsBar.replaceChildren(...parts);
+    chipsBar.classList.toggle("hidden", !parts.length);
+  }
+  function filterSheet() {
+    const d = state.home || { genres: [] };
+    const sel = h("select", { class: "field", "aria-label": "ז'אנר" }, h("option", { value: "" }, "כל הז'אנרים"), d.genres.map((g) => h("option", { value: g.id, selected: String(g.id) === String(F.genre) }, g.name)));
+    const yf = h("input", { class: "field", type: "number", inputmode: "numeric", placeholder: "משנה", value: F.year_from, "aria-label": "משנה", min: "1900", max: "2100" });
+    const yt = h("input", { class: "field", type: "number", inputmode: "numeric", placeholder: "עד שנה", value: F.year_to, "aria-label": "עד שנה", min: "1900", max: "2100" });
+    let rating = F.min_rating, lang = F.lang;
+    openSheet([h("button", { class: "d-close", "aria-label": "סגירה", onclick: userBack }, icon("x")), h("div", { style: "height:40px" }),
+      h("div", { style: "padding:var(--s4);display:grid;gap:var(--s3)" }, h("h2", { id: "dTitle", style: "margin:0" }, "סינון"),
+        h("b", {}, "ז'אנר"), sel, h("b", {}, "שנים"), h("div", { style: "display:flex;gap:8px" }, yf, yt),
+        h("b", {}, "דירוג מינימלי"), seg([["", "הכול"], ["6", "6+"], ["7", "7+"], ["8", "8+"]], String(rating || ""), (v) => { rating = v; }, "דירוג"),
+        h("b", {}, "שפה"), seg([["", "הכול"], ["dub", "מדובב"], ["sub", "מתורגם"], ["hard", "כתוביות צרובות"]], lang || "", (v) => { lang = v; }, "שפה"),
+        h("button", { class: "btn primary block", onclick: () => { F.genre = sel.value; F.genreName = sel.value ? sel.selectedOptions[0].textContent : ""; F.year_from = yf.value; F.year_to = yt.value; F.min_rating = rating; F.lang = lang; userBack(); drawChips(); run(); } }, "הצגת התוצאות"),
+        h("button", { class: "btn ghost block", onclick: () => { Object.assign(F, F0()); userBack(); drawChips(); run(); } }, "ניקוי הכול"))]);
+  }
+  async function saveSearch() {
+    const title = prompt("שם לחיפוש השמור:", input.value.trim() || active().map((x) => x[1]).join(" · "));
+    if (title === null) return;
+    try { await api("/api/movies/saved-searches", { method: "POST", body: { q: input.value.trim(), filters: { ...F, type }, title } }); toast("⭐ נשמר"); }
+    catch (e) { toast(e.message); }
+  }
+  async function idle() {
+    sug.classList.add("hidden");
     const d = state.home || { suggest: [], genres: [] };
-    body.replaceChildren(
-      d.suggest.length ? h("div", { class: "bar" }, h("h3", { style: "margin:0;font-size:var(--t18);font-weight:800;font-stretch:85%" }, "נוספו לאחרונה"),
+    const rec = fon("search_history_user") ? recent() : [];
+    const savedBox = h("div");
+    body.replaceChildren(savedBox,
+      rec.length ? h("div", { class: "bar" }, head3("חיפשת לאחרונה"),
+        h("div", { class: "chips", style: "flex-wrap:wrap" }, rec.map((q) => h("button", { class: "chip", onclick: () => { input.value = q; run(); } }, q)),
+          h("button", { class: "chip", "aria-label": "ניקוי", onclick: () => { try { localStorage.removeItem(RK); } catch {} idle(); } }, "✕"))) : null,
+      fon("search_history_clear") ? h("div", { class: "bar" }, h("button", { class: "btn ghost", onclick: async () => {
+        try { localStorage.removeItem(RK); for (const k of Object.keys(localStorage)) if (/^sr:/.test(k)) localStorage.removeItem(k); } catch {}
+        try { await api("/api/search/history", { method: "DELETE" }); } catch {}
+        toast("🧹 היסטוריית החיפוש נמחקה"); idle();
+      } }, "🧹 ניקוי היסטוריית החיפוש")) : null,
+      d.suggest.length ? h("div", { class: "bar" }, head3("נוספו לאחרונה"),
         h("div", { class: "chips", style: "flex-wrap:wrap" }, d.suggest.map((s) => h("button", { class: "chip", onclick: () => { input.value = s; run(); } }, s)))) : null,
-      d.genres.length ? h("div", { class: "bar" }, h("h3", { style: "margin:0;font-size:var(--t18);font-weight:800;font-stretch:85%" }, "לפי ז'אנר"),
+      d.genres.length ? h("div", { class: "bar" }, head3("לפי ז'אנר"),
         h("div", { class: "chips", style: "flex-wrap:wrap" }, d.genres.map((g) => h("button", { class: "chip", onclick: () => openBrowse({ genre: g.id, title: g.name }) }, g.name, h("small", {}, fmt(g.count)))))) : null);
+    if (fon("saved_search")) {
+      try { const r = await api("/api/movies/saved-searches"); if (r.items.length) savedBox.replaceChildren(h("div", { class: "bar" }, head3("⭐ החיפושים השמורים"),
+        h("div", { class: "chips", style: "flex-wrap:wrap" }, r.items.map((x) => h("span", { class: "chip", style: "display:inline-flex;gap:6px;align-items:center" },
+          h("button", { style: "all:unset;cursor:pointer", onclick: () => { Object.assign(F, F0(), x.filters); type = x.filters.type || ""; input.value = x.q; drawChips(); run(); } }, x.title),
+          h("button", { style: "all:unset;cursor:pointer;opacity:.6", "aria-label": "מחיקת " + x.title, onclick: async () => { await api("/api/movies/saved-searches/" + x.id, { method: "DELETE" }).catch(() => {}); idle(); } }, "✕")))))); } catch {}
+    }
+  }
+  function extras(r, q) {
+    const box = h("div");
+    const parts = [];
+    if (r.translit) parts.push(h("p", { class: "note", style: "margin:0 0 var(--s2)" }, `🔤 הצגנו תוצאות עבור "${r.translit}"`));
+    if (r.people && r.people.length) parts.push(h("div", { class: "chips", style: "flex-wrap:wrap;margin-bottom:var(--s2)" },
+      r.people.map((p) => h("button", { class: "chip", onclick: () => { F.person = p.id; F.personName = p.name; input.value = ""; drawChips(); run(); } }, "🎭 " + p.name, h("small", {}, fmt(p.count))))));
+    if (!r.items.length && r.did_you_mean) parts.push(h("p", { style: "margin:var(--s2) 0" }, "התכוונת ל",
+      h("button", { class: "chip", onclick: () => { input.value = r.did_you_mean; run(); } }, r.did_you_mean), "?"));
+    if (!r.items.length && r.can_alert) parts.push(h("button", { class: "btn ghost block", onclick: async (e) => {
+      try { await api("/api/movies/search-alert", { method: "POST", body: { q } }); e.currentTarget.disabled = true; e.currentTarget.textContent = "🔔 נקבל הודעה בבוט כשזה ייכנס"; } catch (er) { toast(er.message); } } }, "🔔 תודיעו לי כשזה ייכנס"));
+    if (!r.items.length && window.AIX && !r.translit) parts.push(AIX.searchHelp(q, card, openItem));      // wave 8: TMDB + the AI
+    box.replaceChildren(...parts);
+    return box;
+  }
+  async function grouped(q, host) {
+    if (!fon("grouped_results") || !q) return;
+    try {
+      const g = await api("/api/search/all?q=" + encodeURIComponent(q));
+      if (input.value.trim() !== q) return;
+      const sec = (t, kids) => h("div", { class: "bar" }, head3(t), h("div", { class: "chips", style: "flex-wrap:wrap" }, kids));
+      host.replaceChildren(
+        g.songs.length ? sec("🎵 שירים", g.songs.map((t) => h("a", { class: "chip", href: "music.html#t=" + t.id }, t.title, h("small", {}, t.artist)))) : null,
+        g.artists.length ? sec("🎤 אמנים", g.artists.map((a) => h("a", { class: "chip", href: "music.html?q=" + encodeURIComponent(a) }, a))) : null);
+    } catch {}
+  }
+  function params() {
+    const p = { q: input.value.trim(), type, sort: "new" };
+    for (const k of ["genre", "year_from", "year_to", "min_rating", "lang", "person"]) if (F[k]) p[k] = F[k];
+    if (F.mylist) p.mylist = 1;
+    return p;
   }
   function run() {
     clear.classList.toggle("hidden", !input.value);
-    if (!input.value.trim()) return idle();
+    drawChips();
+    state.q = input.value.trim();
+    if (!input.value.trim() && !active().length) return idle();
+    if (fon("paste_to_search") && /themoviedb\.org\/(movie|tv)\/\d+|imdb\.com\/title\/tt\d+/.test(input.value)) { const u = input.value; input.value = ""; idle(); return openLink(u); }
+    if (fon("search_history_user") && input.value.trim()) { clearTimeout(state.recT); const q0 = input.value.trim(); state.recT = setTimeout(() => { if (q0.length > 1) try { localStorage.setItem(RK, JSON.stringify([q0, ...recent().filter((x) => x !== q0)].slice(0, 8))); } catch {} }, 1500); }
     const grid = h("div", { class: "grid" });
-    const pg = pager(grid, () => ({ q: input.value.trim(), type, sort: "new" }));
-    body.replaceChildren(grid, pg.sentinel, pg.spinner);
+    const count = h("p", { class: "note", "aria-live": "polite", style: "margin:0 0 var(--s2)" });
+    const top = h("div"), more = h("div");
+    const q = input.value.trim();
+    const pg = pager(grid, params, (t) => { if (fon("results_count")) count.textContent = t ? `נמצאו ${fmt(t)} תוצאות` : ""; }, (r) => { top.replaceChildren(extras(r, q)); });
+    body.replaceChildren(count, top, grid, pg.sentinel, pg.spinner, more);
     pg.reset();
+    grouped(q, more);
   }
-  input.addEventListener("input", () => { clearTimeout(searchT); searchT = setTimeout(run, 280); });
-  input.addEventListener("keydown", (e) => { if (e.key === "Enter") { input.blur(); } });
+  // search_autocomplete: suggestions while typing (200ms)
+  async function suggest() {
+    const q = input.value.trim();
+    if (!fon("search_autocomplete") || q.length < 2) return sug.classList.add("hidden");
+    try {
+      const r = await api("/api/movies/suggest?q=" + encodeURIComponent(q));
+      if (input.value.trim() !== q || document.activeElement !== input) return;
+      const opts = [...r.items.map((it) => h("button", { class: "sopt", role: "option", onmousedown: (e) => e.preventDefault(), onclick: () => { sug.classList.add("hidden"); openItem(it.id); } }, it.type === "series" ? "📺 " : "🎬 ", it.title)),
+        ...(r.people || []).map((p) => h("button", { class: "sopt", role: "option", onmousedown: (e) => e.preventDefault(), onclick: () => { F.person = p.id; F.personName = p.name; input.value = ""; run(); } }, "🎭 ", p.name))];
+      sug.replaceChildren(...opts); sug.classList.toggle("hidden", !opts.length);
+    } catch { sug.classList.add("hidden"); }
+  }
+  input.addEventListener("input", () => { clearTimeout(searchT); searchT = setTimeout(run, 280); clearTimeout(sugT); sugT = setTimeout(suggest, 200); });
+  input.addEventListener("keydown", (e) => { if (e.key === "Enter") { input.blur(); sug.classList.add("hidden"); } if (e.key === "Escape") sug.classList.add("hidden"); });
+  input.addEventListener("blur", () => setTimeout(() => sug.classList.add("hidden"), 150));
+  // image_search_poster: a photo of a poster -> the title
+  const cam = fon("image_search_poster") ? h("button", { class: "clear", "aria-label": "חיפוש לפי תמונה של פוסטר", onclick: () => file.click() }, "📷") : null;
+  const file = h("input", { type: "file", accept: "image/*", capture: "environment", class: "hidden", "aria-hidden": "true", onchange: async () => {
+    const f = file.files && file.files[0]; file.value = ""; if (!f) return;
+    toast("🔎 מזהה את הפוסטר…");
+    try {
+      const url = await shrink(f, 900);
+      const r = await api("/api/movies/search-image", { method: "POST", body: { image: url } });
+      input.value = r.title; run();
+    } catch (e) { toast(e.message); }
+  } });
   $("#screen").replaceChildren(h("div", { class: "fade-in" },
-    h("div", { class: "searchbox" }, h("label", {}, icon("search"), input, clear)), h("div", { class: "bar" }, typeSeg), body));
-  idle();
+    h("div", { class: "searchbox", style: "position:relative" }, h("label", {}, icon("search"), input, clear, cam), sug, file), h("div", { class: "bar" }, typeSeg), chipsBar, body));
+  if (preset && preset.q) input.value = preset.q;
+  drawChips();
+  if (preset && (preset.q || active().length)) run(); else idle();
   if (focus) setTimeout(() => input.focus(), 60);
+}
+function shrink(file, max) {
+  return new Promise((ok, bad) => {
+    const img = new Image(), u = URL.createObjectURL(file);
+    img.onload = () => { const k = Math.min(1, max / Math.max(img.width, img.height)); const c = document.createElement("canvas"); c.width = Math.round(img.width * k); c.height = Math.round(img.height * k);
+      c.getContext("2d").drawImage(img, 0, 0, c.width, c.height); URL.revokeObjectURL(u); ok(c.toDataURL("image/jpeg", 0.85)); };
+    img.onerror = () => { URL.revokeObjectURL(u); bad(new Error("לא הצלחתי לקרוא את התמונה")); };
+    img.src = u;
+  });
 }
 
 /* ============================================================ genres & groups */
@@ -672,6 +1166,7 @@ function openSheet(content) {
   lastFocus = document.activeElement;
   const sh = $("#sheet"), panel = $("#panel");
   panel.replaceChildren(...content.filter(Boolean)); panel.scrollTop = 0;
+  panel.classList.toggle("has-blur", !!panel.querySelector(":scope > .d-blur"));
   if (!sh.classList.contains("open")) navPush();
   sh.classList.remove("closing"); sh.classList.add("open"); sh.setAttribute("aria-hidden", "false");
   document.body.style.overflow = "hidden";
@@ -688,6 +1183,8 @@ function closeSheet() {
   lastFocus && lastFocus.focus && lastFocus.focus({ preventScroll: true });
 }
 $("#sheet").addEventListener("click", (e) => { if (e.target.hasAttribute("data-close")) userBack(); });
+$("#meBtn").addEventListener("click", openMe);
+if (window.Features) Features.subscribe(syncMeBtn);
 document.addEventListener("keydown", (e) => { if (e.key === "Escape") userBack(); });
 
 async function openItem(id) {
@@ -696,6 +1193,7 @@ async function openItem(id) {
   let it;
   try { it = await api("/api/movies/item/" + id); }
   catch (e) { return openSheet([h("button", { class: "d-close", "aria-label": "סגירה", onclick: userBack }, icon("x")), stateBox("לא הצלחנו לטעון", e.message)]); }
+  if (it.age_gate) { userBack(); if (window.SECX) SECX.ageGate(() => openItem(id)); return; }      // age_gate (wave 8)
   const facts = [];
   if (it.year) facts.push(h("span", { class: "fact" }, String(it.year)));
   if (it.rating) facts.push(h("span", { class: "fact" }, icon("star"), it.rating.toFixed(1)));
@@ -705,21 +1203,26 @@ async function openItem(id) {
   const over = it.overview ? h("p", { class: "over clamp" }, it.overview) : null;
   const moreBtn = it.overview && it.overview.length > 220 ? h("button", { class: "btn quiet", onclick: (e) => { over.classList.remove("clamp"); e.currentTarget.remove(); } }, "להמשך הקריאה") : null;
 
-  const best = it.type !== "series" ? it.sources[0] : null;
+  const moreBox = h("div", { "aria-live": "polite" });
+  const best = it.type !== "series" ? (it.preferred && it.sources.find((x) => x.id === it.preferred)) || it.sources[0] : null;
   const cta = best ? sendButton(best, sep(["שליחה לצ'אט", best.quality ? h("bdi", { dir: "ltr" }, best.quality) : null,
     best.size ? h("bdi", { dir: "ltr" }, best.size) : null])) : null;
   const list = h("div", { class: "files" });
   const fileRow = (s) => h("div", { class: "file" },
     h("span", { class: "q" + (s.quality ? "" : " none"), "aria-hidden": s.quality ? null : "true" }, s.quality || icon(it.type === "series" ? "tv" : "film", "s16")),
     h("div", { class: "l" }, h("b", {}, s.label), h("small", {}, sep([s.size ? h("bdi", { dir: "ltr" }, s.size) : null,
-      s.minutes ? `${s.minutes} דק׳` : null, s.where]))),
+      s.minutes ? `${s.minutes} דק׳` : null, s.where, ...(s.tags || [])]))),
+    fon("report_broken_file") ? h("button", { class: "icon-btn", "aria-label": "הקובץ לא עובד", title: "הקובץ לא עובד", onclick: () => reportFile(s) }, "⚠️") : null,
     sendIcon(s));
   let seasonBar = null;
   if (it.type === "series" && it.seasons.length) {
     const show = (n) => list.replaceChildren(...it.sources.filter((s) => s.season === n).map(fileRow));
     seasonBar = it.seasons.length > 1 ? h("div", { class: "chips", style: "margin:0 0 var(--s3)" }, it.seasons.map((n, i) =>
       h("button", { class: "chip", "aria-pressed": String(i === 0), onclick: (e) => { tap(); [...e.currentTarget.parentNode.children].forEach((b) => b.setAttribute("aria-pressed", "false")); e.currentTarget.setAttribute("aria-pressed", "true"); show(n); } }, `עונה ${n}`))) : null;
-    show(it.seasons[0]);
+    const wantS = Number((location.hash.match(/[&#]s=(\d+)/) || [])[1] || 0);
+    const first = fon("season_deeplink") && it.seasons.includes(wantS) ? wantS : it.seasons[0];
+    show(first);
+    if (seasonBar && first !== it.seasons[0]) [...seasonBar.children].forEach((b, i) => b.setAttribute("aria-pressed", String(it.seasons[i] === first)));
   } else list.replaceChildren(...it.sources.map(fileRow));
 
   const admin = state.home && state.home.is_admin ? h("button", { class: "btn quiet", onclick: async (e) => {
@@ -729,17 +1232,26 @@ async function openItem(id) {
     catch (err) { toast(err.message); e.currentTarget.disabled = false; }
   } }, icon("eyeoff", "s16"), "הסתרה מהקטלוג") : null;
 
+  const blurSrc = fon("blur_backdrop") && (it.backdrop || it.poster);           // the poster as a soft, blurred background
   openSheet([
+    blurSrc ? h("div", { class: "d-blur", "aria-hidden": "true", style: `background-image:url("${String(blurSrc).replace(/"/g, "")}")` }) : null,
     h("div", { class: "d-art" }, h("div", { class: "grab", "aria-hidden": "true" }), picture(it, "wide"), h("div", { class: "shade" }),
       h("button", { class: "d-close", "aria-label": "סגירה", onclick: userBack }, icon("x"))),
     h("div", { class: "d-head" }, h("div", { class: "poster" }, picture(it)),
       h("div", {}, h("h2", { id: "dTitle" }, it.title), it.title_en && it.title_en !== it.title ? h("div", { class: "en", dir: "auto" }, it.title_en) : null)),
     h("div", { class: "facts" }, facts),
     over, moreBtn ? h("div", { style: "padding:0 var(--s2)" }, moreBtn) : null,
+    itemActions(it),
     cta ? h("div", { class: "d-cta" }, cta) : null,
+    moreBox,
+    window.AIX ? AIX.itemBox(it) : null,
+    window.SECX && fon("content_report") ? h("div", { style: "padding:0 var(--s2) var(--s2)" }, SECX.reportButton("movie", it.id)) : null,
     h("section", { class: "d-sec" }, h("h3", {}, it.type === "series" ? "פרקים" : `קבצים זמינים (${fmt(it.sources.length)})`), seasonBar, list),
     h("p", { class: "note" }, "הקובץ נשלח לצ'אט שלכם עם הבוט, ומשם אפשר לצפות או לשמור. קובץ שעוד לא נשלח מעולם לוקח כמה שניות בפעם הראשונה."),
-    admin ? h("div", { style: "padding:var(--s3) var(--s2) 0" }, admin) : null]);
+    admin ? h("div", { style: "padding:var(--s3) var(--s2) 0" }, admin) : null,
+    state.home && state.home.is_admin ? adminPanel(it) : null]);
+  if (it.genre_info && it.genre_info.guessed && state.home && state.home.is_admin) toast("הז'אנר של הכותר הזה נוחש. אפשר לאשר או לתקן בתחתית המסך.");
+  moreFor(it, moreBox);
   if (!location.hash.includes("m=" + it.id)) history.replaceState(null, "", "#m=" + it.id);
 }
 async function doSend(s, btn, done) {
@@ -751,7 +1263,11 @@ async function doSend(s, btn, done) {
   try {
     await api("/api/movies/send", { method: "POST", body: { source_id: s.id } });
     haptic("success");
-    toast("נשלח לצ'אט עם הבוט");
+    if (fon("send_receipt")) {
+      const b = await botName();
+      if (b && window.UX) UX.toast("✅ נשלח לצ'אט עם הבוט", { action: { label: "פתח צ'אט", run: () => { try { tg && tg.openTelegramLink ? tg.openTelegramLink("https://t.me/" + b) : window.open("https://t.me/" + b, "_blank"); } catch {} } } });
+      else toast("נשלח לצ'אט עם הבוט");
+    } else toast("נשלח לצ'אט עם הבוט");
     done();
   } catch (e) {
     haptic("error");
@@ -818,6 +1334,20 @@ window.PullRefresh && PullRefresh({
       : (setTab(state.tab, false, true), null));
   },
 });
+/* global_search_bar: a search button in the header of every screen, and "/" on a keyboard */
+function globalSearch() {
+  const want = fon("global_search_bar"), top = document.getElementById("top");
+  let b = document.getElementById("gsBtn");
+  if (!want) { if (b) b.remove(); return; }
+  if (b || !top) return;
+  b = h("button", { class: "icon-btn", id: "gsBtn", "aria-label": "חיפוש (מקש /)", onclick: () => { tap(); setTab("search", true); } }, icon("search"));
+  const ref = top.querySelector(".icon-btn"); ref ? ref.before(b) : top.append(b);
+}
+document.addEventListener("keydown", (e) => {
+  if (e.key !== "/" || !fon("global_search_bar") || /INPUT|TEXTAREA|SELECT/.test((document.activeElement || {}).tagName || "")) return;
+  e.preventDefault(); setTab("search", true);
+});
+if (window.Features) Features.subscribe(() => globalSearch());
 /* the movies <-> music switch, inside Telegram. The Android apps are separate (one for movies, one for music),
    so there the page shows its own title instead */
 if (new URLSearchParams(location.search).has("app")) {
@@ -834,6 +1364,8 @@ document.querySelectorAll(".switch a[data-go]").forEach(a => {
 if (APP && window.AppLogin && AppLogin.needed()) showLogin();
 else {
   setTab("home");
+  const link = new URLSearchParams(location.search).get("link");
+  if (link) setTimeout(() => openLink(link), 300);
   const deep = (location.hash.match(/m=(\d+)/) || [])[1];
   if (deep) openItem(Number(deep));
 }

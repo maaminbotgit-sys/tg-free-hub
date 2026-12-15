@@ -34,6 +34,9 @@ class Monitor:
         last = traceback.extract_tb(exc.__traceback__)[-1:] or []
         loc = f"{last[0].filename.split('/')[-1]}:{last[0].lineno}" if last else "?"
         sig = f"{type(exc).__name__}|{where}|{loc}"
+        cm = getattr(self.hub, "community", None)
+        if cm:
+            await cm.error_tick(where)
         now = time.time()
         if now - self.seen.get(sig, 0) < 600:
             return

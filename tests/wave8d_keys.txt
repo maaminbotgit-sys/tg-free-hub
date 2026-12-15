@@ -1,0 +1,17 @@
+dry_run_updates
+auto_tests_on_update
+config_schema
+structured_logging
+metrics_endpoint
+plugin_examples
+docs_in_bot
+schema_migrate
+run_tests_panel
+debug_mode
+api_docs_page
+auto_changelog
+docs_link_check
+config_diff
+version_everywhere
+bug_thread_lock
+bug_cors_wildcard

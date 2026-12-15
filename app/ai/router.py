@@ -101,6 +101,9 @@ class AIRouter:
         self.client = client
         self.timeout = timeout
         self.notify = None          # async fn(text, buttons) -> tells the admins about automatic model changes
+        self.on_cooldown = None     # fn(provider, seconds, error) -> notify_key_exhausted (wave 6)
+        self.budget_check = None    # fn() -> True when the month's budget is used up (monthly_ai_budget, wave 7)
+        self.task_hook = None       # fn(task) -> (provider_id, model) | None  (ai_task_router, wave 8)
         self._quirks: dict[int, set] = {}   # provider id -> request tweaks learned from 400 errors
 
     # ---------------------------------------------------------------- management
@@ -349,6 +352,11 @@ class AIRouter:
             task = task or "simple"
         else:
             task = task or smart.classify(messages, system)
+            if not prefer and self.task_hook is not None:       # ai_task_router: a model chosen for this kind of task
+                try:
+                    prefer = self.task_hook(task)
+                except Exception:  # noqa: BLE001
+                    prefer = None
             if prefer:
                 row = self.db.one("SELECT * FROM providers WHERE enabled=1 AND id=?", (int(prefer[0]),))
                 alias = self.db.meta_get(f"model_alias:{prefer[0]}:{M.clean(prefer[1])}", "")
@@ -370,6 +378,9 @@ class AIRouter:
                 continue
             seen.add((p["id"], model))
             now = time.time()
+            if not test and self.budget_check and (p["price_in"] + p["price_out"]) > 0 and self.budget_check():
+                attempts.append({"provider": p["name"], "error": "התקציב החודשי נוצל (מודלים בתשלום עצורים)"})
+                continue                              # monthly_ai_budget: only free models until next month
             if test:
                 keys = self.db.q("SELECT * FROM api_keys WHERE provider_id=? AND enabled=1 ORDER BY last_used ASC, id ASC",
                                  (p["id"],))
@@ -422,6 +433,61 @@ class AIRouter:
                 return self._success(p, model, k, t0, text, usage, messages, system, images, attempts, task,
                                      preferred, override)
         raise AllProvidersFailed(attempts)
+
+    async def stream(self, messages: list[dict], system: str = "", prefer: tuple[int, str] | None = None, on_delta=None,
+                     max_tokens: int = 1024) -> ChatResult:
+        """ai_streaming_reply: the answer as it is written (OpenAI-compatible providers only). on_delta(text_so_far) is awaited
+        every few words. Any problem raises, and the caller falls back to chat()."""
+        import json as _json
+        task = smart.classify(messages, system)
+        now = time.time()
+        rows = []
+        if prefer:
+            r = self.db.one("SELECT * FROM providers WHERE enabled=1 AND id=?", (int(prefer[0]),))
+            if r:
+                rows.append((r, M.clean(prefer[1]) or None))
+        providers, _ = smart.order(self.db.q("SELECT * FROM providers WHERE enabled=1"), self.mode(), task, self._today_usage(), now)
+        rows += [(p, None) for p in providers]
+        for p, override in rows:
+            if p["type"] != "openai" or (p["price_in"] + p["price_out"] > 0 and self.budget_check and self.budget_check()):
+                continue
+            k = self.db.one("SELECT * FROM api_keys WHERE provider_id=? AND enabled=1 AND cooldown_until<=? ORDER BY last_used ASC, id ASC",
+                            (p["id"], now))
+            if not k:
+                continue
+            model = override or p["model"]
+            if self._reasoning(model):
+                continue                                    # thinking models: no live text worth showing
+            key = decrypt(self.secret, k["key_enc"])
+            body = {"model": model, "stream": True, "max_tokens": max_tokens,
+                    "messages": ([{"role": "system", "content": system}] if system else []) + list(messages)}
+            t0 = time.time()
+            text, last = "", 0.0
+            async with self.client.stream("POST", p["base_url"].rstrip("/") + "/chat/completions",
+                                          headers={"Authorization": f"Bearer {key}"}, json=body, timeout=self._t()) as r:
+                if r.status_code != 200:
+                    raise ProviderError(r.status_code, "stream refused")
+                async for line in r.aiter_lines():
+                    if not line.startswith("data:"):
+                        continue
+                    data = line[5:].strip()
+                    if data == "[DONE]":
+                        break
+                    try:
+                        d = (_json.loads(data).get("choices") or [{}])[0].get("delta") or {}
+                    except ValueError:
+                        continue
+                    piece = d.get("content") or ""
+                    if piece:
+                        text += piece
+                        if on_delta and time.time() - last > 1.2:
+                            last = time.time()
+                            await on_delta(text)
+            if not text.strip():
+                raise ProviderError(502, "empty stream")
+            preferred = (p, override) if override else None
+            return self._success(p, model, k, t0, text, None, messages, system, None, [], task, preferred, override)
+        raise AllProvidersFailed([{"provider": "-", "error": "no provider for streaming"}])
 
     def _success(self, p, model, k, t0, text, usage, messages, system, images, attempts, task, preferred, override):
         ms = int((time.time() - t0) * 1000)
@@ -612,6 +678,12 @@ class AIRouter:
             (fails, time.time() + cd if cd else 0, time.time(), f"{err.status}: {err.message}"[:300], key_row["id"]),
             mark_dirty=False,
         )
+        if cd and self.on_cooldown:
+            try:
+                p = self.db.one("SELECT name FROM providers WHERE id=?", (key_row["provider_id"],))
+                self.on_cooldown(p["name"] if p else "?", cd, f"{err.status}: {err.message}"[:120])
+            except Exception:  # noqa: BLE001 - a notification never breaks routing
+                pass
 
     async def _call(self, p, api_key: str, messages: list[dict], system: str, max_tokens: int, images=None):
         """Returns (text, (tokens_in, tokens_out) | None)."""

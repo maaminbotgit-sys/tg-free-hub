@@ -49,9 +49,20 @@ def extract_media(msg: dict) -> dict | None:
     return None
 
 
+def _blocked(name: str, mime: str = "") -> bool:
+    """block_executables (wave 8): .exe / .bat / foreign .apk and friends are not kept or sent."""
+    if not features.on("block_executables"):
+        return False
+    from .sec import BAD_EXT
+    n = (name or "").lower()
+    return n.endswith(BAD_EXT) or n.endswith(".apk") or mime in ("application/x-msdownload", "application/vnd.android.package-archive")
+
+
 def index_message(db: DB, msg: dict) -> dict | None:
     media = extract_media(msg)
     if not media:
+        return None
+    if _blocked(media.get("name", ""), media.get("mime", "")):
         return None
     existing = db.one("SELECT id FROM files WHERE file_unique_id=?", (media["file_unique_id"],))
     if existing:
@@ -71,6 +82,13 @@ def _row(r) -> dict:
 
 
 def search(db: DB, query: str, limit: int = 20) -> list[dict]:
+    rows = _search(db, query, limit)
+    if not rows and re.search(r"['\"`׳״’-]", query or ""):        # bug_fts_special: "צ'אק" / "Ocean's" / "spider-man" written the other way
+        rows = _search(db, re.sub(r"['\"`׳״’-]", "", query), limit)
+    return rows
+
+
+def _search(db: DB, query: str, limit: int = 20) -> list[dict]:
     tokens = re.findall(r"\w+", query or "", re.UNICODE)
     if not tokens:
         rows = db.q("SELECT * FROM files ORDER BY added DESC LIMIT ?", (limit,))
@@ -97,6 +115,8 @@ async def send_file(tg: TG, db: DB, file_id_db: int, to_chat: int, mode: str = "
     r = db.one("SELECT * FROM files WHERE id=?", (file_id_db,))
     if not r:
         raise LookupError("file not found")
+    if _blocked(r["name"], r["mime"]):
+        raise LookupError("blocked file type")
 
     async def by_copy():
         await tg.call("copyMessage", chat_id=to_chat, from_chat_id=r["chat_id"], message_id=r["message_id"])

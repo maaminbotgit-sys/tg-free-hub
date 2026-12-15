@@ -87,6 +87,7 @@ jobs:
           npx cap sync android
           python -m pip install --quiet pillow
           python tools/apply_assets.py
+          if [ -f tools/apply_native.py ]; then python tools/apply_native.py; fi
 
       - name: Gradle (project without wrapper)
         if: steps.meta.outputs.mode == 'native' && hashFiles('gradlew') == ''
@@ -357,16 +358,23 @@ def thumb(icon_png: bytes, size: int = 96) -> str:
 
 
 def app_json(app: dict, version: str, build: int) -> dict:
-    return {"name": app["name"], "package": app["package"], "mode": app["mode"], "version": version,
-            "build": int(build), "asset": app["asset"], "color": app["color"], "url": app.get("url", ""),
-            "java": (app.get("java") or "17") if app["mode"] == "native" else "21", "factory": 1}
+    out = {"name": app["name"], "package": app["package"], "mode": app["mode"], "version": version,
+           "build": int(build), "asset": app["asset"], "color": app["color"], "url": app.get("url", ""),
+           "java": (app.get("java") or "17") if app["mode"] == "native" else "21", "factory": 1}
+    if app.get("native"):                          # wave 10: the bot's own apps (read by tools/apply_native.py)
+        out["native"] = list(app["native"])
+        for k in ("public_host", "google_services_b64"):
+            if app.get(k):
+                out[k] = app[k]
+    return out
 
 
-def package_json(slug: str) -> dict:
+def package_json(slug: str, native: list[str] | None = None) -> dict:
+    from .native import plugins
+    deps = {"@capacitor/android": CAPACITOR, "@capacitor/app": CAPACITOR, "@capacitor/core": CAPACITOR, **plugins(native or [])}
     return {"name": slug, "private": True, "version": "1.0.0",
             "description": "Android app built by the Telegram bot APK factory",
-            "dependencies": {"@capacitor/android": CAPACITOR, "@capacitor/app": CAPACITOR, "@capacitor/core": CAPACITOR},
-            "devDependencies": {"@capacitor/cli": CAPACITOR}}
+            "dependencies": deps, "devDependencies": {"@capacitor/cli": CAPACITOR}}
 
 
 def capacitor_config(app: dict) -> dict:
@@ -374,8 +382,19 @@ def capacitor_config(app: dict) -> dict:
            "android": {"adjustMarginsForEdgeToEdge": "auto", "allowMixedContent": False}}
     if app["mode"] == "url" and app.get("url"):
         u = urlparse(app["url"])
-        cfg["server"] = {"url": app["url"], "cleartext": u.scheme == "http", "errorPath": "offline.html",
-                         "allowNavigation": [u.hostname, "*." + u.hostname]}
+        nav = [u.hostname, "*." + u.hostname]
+        for f in app.get("fallbacks") or []:            # apk_server_fallback: the backup addresses may load too
+            h = urlparse(f).hostname
+            if h and h not in nav:
+                nav.append(h)
+        cfg["server"] = {"url": app["url"], "cleartext": u.scheme == "http", "errorPath": "offline.html", "allowNavigation": nav}
+    if app.get("native"):
+        from .native import capacitor_plugins
+        p = capacitor_plugins(app)
+        if p:
+            cfg["plugins"] = p
+        if "apk_native_splash" in app["native"]:
+            cfg["backgroundColor"] = "#0D0F14"           # the web view itself, so there is no white flash before the page
     return cfg
 
 
@@ -389,6 +408,9 @@ def url_pages(app: dict) -> dict[str, bytes]:
     for path, tpl in (("www/offline.html", OFFLINE), ("www/index.html", REDIRECT)):
         for k, v in fill.items():
             tpl = tpl.replace(k, v)
+        if path == "www/offline.html" and app.get("native"):
+            from .native import offline_page
+            tpl = offline_page(app, tpl)
         out[path] = tpl.encode()
     return out
 
@@ -410,7 +432,12 @@ def managed_files(app: dict, version: str, build: int, notes: str) -> dict[str, 
     }
     if app["mode"] != "native":
         out["tools/apply_assets.py"] = APPLY_ASSETS.encode()
-        out["package.json"] = (json.dumps(package_json(app["slug"]), indent=2) + "\n").encode()
+        out["package.json"] = (json.dumps(package_json(app["slug"], app.get("native")), indent=2) + "\n").encode()
+        if app.get("native"):
+            from .native import APPLY_NATIVE
+            out["tools/apply_native.py"] = APPLY_NATIVE.encode()
+            if app["mode"] == "url" and app.get("url"):
+                out.update(url_pages(app))                 # offline.html with the retry / backup addresses
         out["capacitor.config.json"] = (json.dumps(capacitor_config(app), ensure_ascii=False, indent=2) + "\n").encode()
         out[".gitignore"] = GITIGNORE.encode()
     return out

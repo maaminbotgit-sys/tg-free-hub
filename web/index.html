@@ -10,6 +10,14 @@
 <script src="config.js"></script>
 <script src="applogin.js"></script>
 <script src="pull.js"></script>
+<script src="core/features.js"></script>
+<script src="core/apk-x.js" defer></script>
+<script src="core/ux.js"></script>
+<script src="core/design.js"></script>
+<script src="core/profile.js"></script>
+<script src="core/sec-x.js"></script>
+<script src="core/ai-x.js"></script>
+<script src="core/admin-x.js" defer></script>
 <style>
 @font-face{font-family:"Hall";src:url(fonts/opensans-he.woff) format("woff");font-weight:300 800;font-stretch:75% 100%;font-display:swap}
 /* the same design language as the movies and music pages; this room's accent is sea-glass */
@@ -166,7 +174,8 @@ h3{font-size:var(--t18);font-weight:800;font-stretch:85%}
 </head>
 <body>
 <header>
-  <div class="brand"><h1 id="title">הספרייה</h1><span id="count"></span></div>
+  <div class="brand"><h1 id="title">הספרייה</h1><span id="count"></span>
+    <button id="setBtn" class="btn quiet small hidden" aria-label="הגדרות והתאמה אישית" style="min-width:44px;padding:0"><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 21v-7M4 10V3M12 21v-9M12 8V3M20 21v-5M20 12V3M1 14h6M9 8h6M17 16h6"/></svg></button></div>
   <nav class="rooms" aria-label="החדרים של הבוט">
     <a href="movies.html" data-room="movies"><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><rect x="2" y="2" width="20" height="20" rx="2.2"/><path d="M7 2v20M17 2v20M2 12h20M2 7h5M2 17h5M17 17h5M17 7h5"/></svg>סרטים</a>
     <a href="music.html" data-room="music"><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M9 18V5l12-2v13"/><circle cx="6" cy="18" r="3"/><circle cx="18" cy="16" r="3"/></svg>מוזיקה</a>
@@ -200,13 +209,13 @@ if (tg) {
   try { tg.disableVerticalSwipes && tg.disableVerticalSwipes(); } catch {}
   try { const bg = theme === "light" ? "#F2F1EC" : "#0D0F14"; tg.setHeaderColor(bg); tg.setBackgroundColor(bg); } catch {}
 }
+const $ = (s) => document.querySelector(s);     // defined first: the lines below already use it
 const QS = new URLSearchParams(location.search);
 const ADMIN_APP = QS.has("app") && QS.get("tab") === "admin";     // the separate management app (Android)
 if (QS.has("app")) document.querySelector(".rooms")?.remove();       // the Android apps are separate: no jumping between
 if (ADMIN_APP) { document.title = "ניהול הבוט"; $("#title").textContent = "ניהול"; }
 else if (!(tg && tg.initData)) document.querySelectorAll(".rooms a").forEach((a) => { a.href = a.getAttribute("href") + "?app=1"; });
 const BASE = (window.APP_CONFIG && APP_CONFIG.API_BASE || "").replace(/\/$/, "");
-const $ = (s) => document.querySelector(s);
 const state = { me: null, tab: "search", token: localStorage.getItem("hub_token") || "", providers: [], presets: {} };
 
 function h(tag, attrs, ...kids) {
@@ -221,12 +230,19 @@ function h(tag, attrs, ...kids) {
   return el;
 }
 let toastT;
-function toast(msg) {
+function toast(msg, action) {
+  if (window.UX && (action || UX.on("toast_duration"))) return UX.toast(msg, { action });
   const t = $("#toast"); t.textContent = msg; t.classList.add("show");
   clearTimeout(toastT); toastT = setTimeout(() => t.classList.remove("show"), 2600);
 }
+const uxConfirm = (text, label) => window.UX ? UX.confirmDanger(text, label) : Promise.resolve(confirm(text));
 
 async function api(path, opts = {}) {
+  const btn = opts.method && opts.method !== "GET" && document.activeElement && document.activeElement.matches && document.activeElement.matches("button") ? document.activeElement : null;
+  const p = apiRaw(path, opts);
+  return window.UX && btn ? UX.busy(btn, p) : p;
+}
+async function apiRaw(path, opts = {}) {
   const headers = { "Content-Type": "application/json" };
   if (tg && tg.initData) headers["X-Init-Data"] = tg.initData;
   else if (state.token) headers["Authorization"] = "Bearer " + state.token;
@@ -236,7 +252,7 @@ async function api(path, opts = {}) {
   let data = {};
   try { data = await res.json(); } catch {}
   if (res.status === 401 && !(tg && tg.initData)) { state.token = ""; localStorage.removeItem("hub_token"); showLogin(); }
-  if (!res.ok) throw new Error(data.detail || "שגיאה " + res.status);
+  if (!res.ok) { const err = Object.assign(new Error(data.detail || "שגיאה " + res.status), { status: res.status }); if (window.UX) err.message = UX.friendly(err); throw err; }
   return data;
 }
 
@@ -276,29 +292,65 @@ let searchT;
 function viewSearch() {
   const input = h("input", { class: "field", type: "search", placeholder: "חפש קובץ או סרטון…", "aria-label": "חיפוש", enterkeyhint: "search" });
   const list = h("div", { "aria-live": "polite" });
+  const on = (k) => !!(window.Features && Features.on(k));
   async function run() {
+    const q = input.value.trim();
+    if (on("skeleton_loading") && !list.childElementCount) list.replaceChildren(...Array.from({ length: 5 }, () => h("div", { class: "file", "aria-hidden": "true", style: "height:64px;opacity:.5" })));
     try {
-      const r = await api("/api/search?q=" + encodeURIComponent(input.value.trim()));
-      list.replaceChildren(...(r.results.length ? r.results.map(fileRow)
-        : [h("p", { class: "empty" }, input.value ? "לא נמצאו תוצאות. נסה מילה אחרת." : "הספרייה ריקה. שלח קבצים לבוט או הוסף אותו כמנהל לערוץ.")]));
-    } catch (e) { list.replaceChildren(h("p", { class: "empty" }, e.message)); }
+      const r = await api("/api/search?q=" + encodeURIComponent(q));
+      if (q && on("recent_searches_chips") && r.results.length) remember(q);
+      const empty = on("empty_states")
+        ? h("div", { class: "empty" }, h("div", { style: "font-size:32px", "aria-hidden": "true" }, q ? "🔍" : "📭"),
+            h("p", { style: "margin:6px 0" }, q ? `לא מצאתי "${q}".` : "הספרייה עדיין ריקה."),
+            h("p", { class: "hint", style: "margin:0" }, q ? "נסו מילה קצרה יותר, שם באנגלית, או חלק מהשם." : "שלחו קבצים לבוט, או הוסיפו אותו כמנהל לערוץ."))
+        : h("p", { class: "empty" }, q ? "לא נמצאו תוצאות. נסה מילה אחרת." : "הספרייה ריקה. שלח קבצים לבוט או הוסף אותו כמנהל לערוץ.");
+      const count = r.results.length && q && on("results_count") ? h("p", { class: "hint", style: "margin:4px 0" }, `נמצאו ${Number(r.results.length).toLocaleString("he-IL")} תוצאות`) : null;
+      list.replaceChildren(...[count, ...(r.results.length ? r.results.map((f) => fileRow(f, q)) : [empty])].filter(Boolean));
+      drawChips();
+    } catch (e) { list.replaceChildren(h("div", { class: "empty" }, h("p", {}, e.message), h("button", { class: "btn small", onclick: run }, "נסה שוב"))); }
   }
+  /* recent searches (recent_searches_chips): kept on the phone */
+  const RK = "recent_searches";
+  const recent = () => { try { return JSON.parse(localStorage.getItem(RK) || "[]"); } catch { return []; } };
+  function remember(q) { try { localStorage.setItem(RK, JSON.stringify([q, ...recent().filter((x) => x !== q)].slice(0, 8))); } catch {} }
+  const chips = h("div", { class: "row", style: "gap:6px;margin-top:6px" });
+  function drawChips() {
+    if (!on("recent_searches_chips") || input.value.trim()) return chips.replaceChildren();
+    const r = recent();
+    chips.replaceChildren(...r.map((q) => h("button", { class: "btn ghost small", style: "min-height:36px;border-radius:99px", onclick: () => { input.value = q; run(); } }, q)),
+      ...(r.length ? [h("button", { class: "btn quiet small", "aria-label": "ניקוי החיפושים האחרונים", onclick: () => { try { localStorage.removeItem(RK); } catch {} drawChips(); } }, "✕")] : []));
+  }
+  /* a link from TMDB / IMDb pasted into the search opens the title (paste_to_search) */
+  input.addEventListener("paste", (e) => {
+    if (!on("paste_to_search")) return;
+    const t = (e.clipboardData && e.clipboardData.getData("text")) || "";
+    if (/themoviedb\.org\/(movie|tv)\/\d+|imdb\.com\/title\/tt\d+/.test(t)) { e.preventDefault(); location.href = "movies.html?" + (QS.has("app") ? "app=1&" : "") + "link=" + encodeURIComponent(t); }
+  });
   input.addEventListener("input", () => { clearTimeout(searchT); searchT = setTimeout(run, 250); });
-  $("#view").replaceChildren(h("div", { style: "position:sticky;top:0;padding:4px 0 6px;background:var(--bg)" }, input), list);
+  $("#view").replaceChildren(h("div", { style: "position:sticky;top:0;padding:4px 0 6px;background:var(--bg);z-index:2" }, input, chips), list);
   run();
 }
-function fileRow(f) {
+function fileRow(f, q) {
   const [num, unit] = f.size_h.split(" ");
   const icon = { video: "סרטון", audio: "אודיו" }[f.kind] || "קובץ";
   const el = h("button", { class: "file" },
     h("div", { class: "size" }, num, h("small", {}, unit)),
-    h("div", { class: "meta" }, h("div", { class: "name", dir: "auto" }, f.name.replace(/([._])/g, "$1\u200b")), h("div", { class: "sub" }, icon + (f.caption ? " · " + f.caption.slice(0, 40) : ""))));
+    h("div", { class: "meta" }, h("div", { class: "name", dir: "auto" }, window.UX && q ? UX.mark(f.name.replace(/([._])/g, "$1\u200b"), q) : f.name.replace(/([._])/g, "$1\u200b")), h("div", { class: "sub" }, icon + (f.caption ? " · " + f.caption.slice(0, 40) : ""))));
   el.onclick = async () => {
     el.setAttribute("aria-busy", "true");
-    try { await api("/api/send", { method: "POST", body: { id: f.id } }); toast("נשלח לצ'אט שלך עם הבוט"); if (tg) tg.HapticFeedback && tg.HapticFeedback.notificationOccurred("success"); }
+    try { await api("/api/send", { method: "POST", body: { id: f.id } }); sentReceipt(); if (tg) tg.HapticFeedback && tg.HapticFeedback.notificationOccurred("success"); }
     catch (e) { toast(e.message); } finally { el.removeAttribute("aria-busy"); }
   };
   return el;
+}
+
+/* "נשלח לצ'אט" with a way to open the chat (send_receipt) */
+async function sentReceipt() {
+  if (!(window.Features && Features.on("send_receipt"))) return toast("נשלח לצ'אט שלך עם הבוט");
+  let bot = state.botName;
+  if (!bot) { try { bot = state.botName = (await api("/api/app/info")).bot; } catch {} }
+  const url = bot ? "https://t.me/" + bot : "";
+  toast("✅ נשלח לצ'אט שלך עם הבוט", url ? { label: "פתח צ'אט", run: () => { try { tg && tg.openTelegramLink ? tg.openTelegramLink(url) : window.open(url, "_blank"); } catch { location.href = url; } } } : null);
 }
 
 /* ---------------- chat ---------------- */
@@ -318,9 +370,10 @@ async function viewChat() {
       $("#chatEmpty") && $("#chatEmpty").remove();
       r.messages.forEach((m) => addMsg(m.role === "user" ? "me" : "ai", m.content, m.model || ""));
       $("#chatLog").prepend(h("div", { class: "row", style: "justify-content:center" },
-        h("button", { class: "btn ghost small", onclick: async () => { if (confirm("למחוק את כל ההיסטוריה שלך מול הבוט?")) { await api("/api/history", { method: "DELETE" }); toast("נמחק"); viewChat(); } } }, "🗑 מחיקת ההיסטוריה שלי")));
+        h("button", { class: "btn ghost small", onclick: async () => { if (await uxConfirm("למחוק את כל ההיסטוריה שלך מול הבוט?")) { await api("/api/history", { method: "DELETE" }); toast("נמחק"); viewChat(); } } }, "🗑 מחיקת ההיסטוריה שלי")));
     }
   } catch {}
+  if (window.AIX) AIX.chatTools($("#view"), $("#chatIn"));          // wave 8: the assistant's tools
 }
 async function sendChat() {
   const inp = $("#chatIn"), text = inp.value.trim(); if (!text) return;
@@ -387,6 +440,7 @@ function viewMake() {
   vBtn.onclick = submit(vBtn, "/api/jobs/video", () => ({ topic: topic.value, lang: lang.value, scenes: Number(scenes.value) }), "המשימה התחילה. הסרטון יישלח לצ\'אט");
 
   const url = field("קישור לקובץ או לסרטון", { type: "url" });
+  if (window.HUB_SHARED) { url.value = window.HUB_SHARED; window.HUB_SHARED = null; }          // share_target
   const audio = h("input", { type: "checkbox", id: "aud" });
   const dBtn = h("button", { class: "btn" }, "הורד ושלח לי");
   dBtn.onclick = submit(dBtn, "/api/jobs/download", () => ({ url: url.value, audio: audio.checked }), "ההורדה התחילה");
@@ -433,7 +487,7 @@ function viewMake() {
 }
 
 /* ---------------- admin: smart management screen ---------------- */
-const ADMIN_TABS = [["overview", "📊 סקירה"], ["models", "🧠 מודלים"], ["movies", "🎬 סרטים"], ["convs", "💬 שיחות"], ["groups", "👥 קבוצות"], ["features", "🧩 תכונות"]];
+const ADMIN_TABS = [["overview", "📊 סקירה"], ["models", "🧠 מודלים"], ["movies", "🎬 סרטים"], ["convs", "💬 שיחות"], ["groups", "👥 קבוצות"], ["community", "🤝 קהילה"], ["tools", "🛠 כלים"], ["features", "🧩 תכונות"]];
 const TIER_HE = { fast: "מהיר וזול", balanced: "מאוזן", strong: "חזק" };
 const fmt = (n) => Number(n || 0).toLocaleString("he-IL");
 
@@ -442,16 +496,99 @@ function adminShell(content) {
     h("button", { class: "seg-b", role: "tab", "aria-selected": String(state.adminTab === id), onclick: () => { state.adminTab = id; loadAdmin(); } }, label)));
   $("#view").replaceChildren(bar, content);
 }
+window.onHubShare = (text, link) => { if (!link) return toast("לא נמצא קישור במה ששותף"); window.HUB_SHARED = link; setTab("make"); toast("הקישור מוכן. בחרו הורדה"); };
 async function loadAdmin() {
   state.adminTab = state.adminTab || "overview";
+  if (window.ApkX && !(await ApkX.unlockAdmin())) {                       // apk_biometric: fingerprint / face first
+    return adminShell(h("div", { class: "empty" }, h("p", {}, "🔒 הפאנל נעול"), h("button", { class: "btn", onclick: loadAdmin }, "פתיחה בטביעת אצבע")));
+  }
   try {
-    if (state.adminTab === "overview") return adminShell(await viewOverview());
+    if (state.adminTab === "overview") return adminShell(h("div", {}, window.adminHomeCards ? window.adminHomeCards() : null, await viewOverview()));   // wave 7 C: admin_home_cards
     if (state.adminTab === "models") return adminShell(await viewModels());
     if (state.adminTab === "convs") return adminShell(await viewConvs());
     if (state.adminTab === "movies") return adminShell(await viewMoviesAdmin());
     if (state.adminTab === "features") return adminShell(await viewFeatures());
+    if (state.adminTab === "community") return adminShell(await viewCommunity());
+    if (state.adminTab === "tools") return adminShell(await window.viewTools());
     return adminShell(await viewGroups());
-  } catch (e) { toast(e.message); }
+  } catch (e) {
+    adminShell(h("div", { class: "empty", role: "alert" }, h("p", {}, e.message || "משהו השתבש"),
+      h("button", { class: "btn", onclick: () => loadAdmin() }, "נסה שוב")));
+  }
+}
+/* wave 6 A: users, invites, feedback, polls, the news channel, queued notifications */
+async function viewCommunity() {
+  const d = await api("/api/admin/community"), o = d.overview;
+  const ago = (ts) => window.UX && UX.ago ? UX.ago(ts) : new Date(ts * 1000).toLocaleDateString("he-IL");
+  const card = (title, big, sub) => h("div", { class: "card" }, h("div", { class: "hint" }, title), h("div", { class: "big" }, big), h("div", { class: "hint" }, sub || ""));
+  const parts = [h("div", { class: "cards" }, card("משתמשים", fmt(o.users), `${fmt(o.new_7)} חדשים השבוע`), card("פעילים השבוע", fmt(o.active_7), ""),
+    card("משוב חדש", fmt(o.feedback_new), ""), o.queued ? card("התראות שממתינות", fmt(o.queued), "שקט / סיכום") : null)];
+  if (o.queued) parts.push(h("button", { class: "btn small ghost", onclick: async () => { const r = await api("/api/admin/community/flush", { method: "POST" }); toast(`נשלחו ${r.sent}`); loadAdmin(); } }, "📬 לשלוח את מה שממתין עכשיו"));
+  const sec = (t, ...b) => h("div", {}, h("h3", { style: "margin:16px 0 6px" }, t), ...b);
+  if (d.feedback) parts.push(sec(`💬 משוב (${fmt(d.feedback.length)})`, d.feedback.length ? h("div", { style: "display:grid;gap:6px" }, d.feedback.slice(0, 50).map((f) => {
+    const st = h("span", { class: "hint" }, { new: "🆕 חדש", seen: "👀 נקרא", done: "✅ טופל" }[f.status] || f.status);
+    const set = (s) => async () => { await api(`/api/admin/community/feedback/${f.id}`, { method: "POST", body: { status: s } }); st.textContent = { seen: "👀 נקרא", done: "✅ טופל" }[s]; };
+    return h("div", { class: "card", style: "margin-bottom:6px" }, h("div", { class: "hint" }, `${f.who} · ${ago(f.ts)} · ${{ idea: "רעיון", bug: "תקלה", rating: "דירוג", other: "אחר" }[f.kind] || f.kind}`),
+      h("p", { style: "margin:4px 0;white-space:pre-wrap;overflow-wrap:anywhere" }, f.text),
+      h("div", { class: "row" }, st, h("button", { class: "btn small ghost", onclick: set("seen") }, "נקרא"), h("button", { class: "btn small ghost", onclick: set("done") }, "טופל")));
+  })) : h("p", { class: "hint" }, "עוד אין משוב.")));
+  if (d.polls) {
+    const q = h("input", { class: "field", placeholder: "השאלה", "aria-label": "שאלת הסקר" });
+    const opts = h("textarea", { class: "field", rows: "3", placeholder: "תשובה בכל שורה", "aria-label": "התשובות" });
+    parts.push(sec("📊 סקרים", h("div", { class: "card" }, q, opts, h("button", { class: "btn small", style: "margin-top:6px", onclick: async () => {
+      try { const r = await api("/api/admin/community/polls", { method: "POST", body: { question: q.value, options: opts.value.split("\n") } });
+        if (confirm("לשלוח עכשיו לכל המשתמשים הפעילים?")) { const s = await api(`/api/admin/community/polls/${r.id}/send`, { method: "POST" }); toast(`נשלח ל-${s.sent}`); }
+        loadAdmin(); } catch (e) { toast(e.message); } } }, "יצירה ושליחה")),
+      ...d.polls.map((p) => { const tot = p.options.reduce((a, x) => a + x.votes, 0) || 1;
+        return h("div", { class: "card", style: "margin-top:6px" }, h("b", {}, p.question), h("div", { class: "hint" }, `נשלח ל-${fmt(p.sent)}`),
+          ...p.options.map((x) => h("div", { style: "display:grid;grid-template-columns:1fr auto;gap:8px;align-items:center;margin-top:4px" },
+            h("div", { style: `background:linear-gradient(90deg,var(--primary-soft) ${Math.round(x.votes / tot * 100)}%,transparent 0);padding:4px 8px;border-radius:8px` }, x.text), h("b", {}, fmt(x.votes))))); })));
+  }
+  if (d.leaderboard) parts.push(sec("🏆 מביאי חברים", d.leaderboard.length ? h("div", { style: "display:grid;gap:6px" }, d.leaderboard.map((x, i) => h("div", { class: "row" }, h("span", {}, `${i + 1}. ${x.name}`), h("b", {}, fmt(x.count))))) : h("p", { class: "hint" }, "עוד אין.")));
+  if (d.referrals) parts.push(sec("🤝 מי הביא את מי", d.referrals.length ? h("div", { style: "display:grid;gap:6px" }, d.referrals.slice(0, 50).map((r) => h("div", { class: "hint" }, `${r.user} ← ${r.by} · ${ago(r.ts)}`))) : h("p", { class: "hint" }, "עוד אין הצטרפויות דרך קישור.")));
+  if (d.requests) parts.push(sec("🙋 בקשות לפי הצבעות", d.requests.length ? h("div", { style: "display:grid;gap:6px" }, d.requests.map((r) => h("div", { class: "row" }, h("span", {}, r.query), h("b", {}, "👍 " + fmt(r.votes))))) : h("p", { class: "hint" }, "אין בקשות פתוחות.")));
+  if ("news_channel" in d) {
+    const ch = h("input", { class: "field", value: d.news_channel || "", placeholder: "-1001234567890 או @channel", dir: "ltr", "aria-label": "ערוץ חדשות" });
+    parts.push(sec("📣 ערוץ חדשות", h("p", { class: "hint" }, "כל כותר חדש בקטלוג יפורסם בערוץ (הבוט צריך להיות מנהל בו)."), ch,
+      h("button", { class: "btn small", style: "margin-top:6px", onclick: async () => { try { await api("/api/admin/community/settings", { method: "POST", body: { news_channel: ch.value } }); toast("נשמר"); } catch (e) { toast(e.message); } } }, "שמירה")));
+  }
+  const on6 = (k) => window.Features && Features.on(k);
+  if (on6("support_ticket") || on6("report_problem") || on6("faq_section") || on6("bot_scheduled_msgs") || on6("membership_status")) {
+    const host = h("div"); parts.push(host);
+    api("/api/admin/support").then((sp) => {
+      const out = [];
+      if (on6("support_ticket") || on6("report_problem")) out.push(sec(`🎫 פניות (${fmt(sp.tickets.filter((t) => t.status !== "closed").length)} פתוחות)`, sp.tickets.length ? h("div", { style: "display:grid;gap:6px" }, sp.tickets.slice(0, 40).map((t) => {
+        const box = h("div", { class: "card" }, h("div", { class: "hint" }, `#${t.id} · ${t.who} · ${{ open: "🟡 פתוחה", answered: "🟢 נענתה", closed: "⚪ סגורה" }[t.status] || t.status} · ${t.kind === "bug" ? "🐞 בעיה" : "שאלה"}`), h("b", {}, t.subject));
+        box.append(h("div", { class: "row" }, h("button", { class: "btn small ghost", onclick: async () => {
+          const th = await api("/api/support/" + t.id); const ta = h("textarea", { class: "field", rows: "3", placeholder: "התשובה…" });
+          box.replaceChildren(h("b", {}, `#${t.id} ${t.subject}`), t.info && t.info !== "{}" ? h("pre", { class: "hint", style: "white-space:pre-wrap;font-size:11px" }, t.info) : null,
+            ...th.messages.map((m) => h("p", { style: "margin:4px 0;white-space:pre-wrap" + (m.from_admin ? ";color:var(--primary)" : "") }, (m.from_admin === 2 ? "🤖 " : m.from_admin ? "👨‍💼 " : "👤 ") + m.text)),
+            ta, h("div", { class: "row" }, h("button", { class: "btn small", onclick: async () => { try { await api(`/api/admin/support/${t.id}/reply`, { method: "POST", body: { text: ta.value } }); toast("נשלח"); loadAdmin(); } catch (e) { toast(e.message); } } }, "שליחה"),
+              h("button", { class: "btn small ghost", onclick: async () => { await api(`/api/admin/support/${t.id}/close`, { method: "POST" }); loadAdmin(); } }, "סגירה")));
+        } }, "פתיחה")));
+        return box;
+      })) : h("p", { class: "hint" }, "אין פניות.")));
+      if (on6("faq_section")) {
+        const q = h("input", { class: "field", placeholder: "שאלה" }), a = h("textarea", { class: "field", rows: "2", placeholder: "תשובה" }), k = h("input", { class: "field", placeholder: "מילות מפתח למענה אוטומטי, מופרדות בפסיק" });
+        out.push(sec("❓ שאלות נפוצות", h("div", { style: "display:grid;gap:6px" }, sp.faq.map((f) => h("div", { class: "card" }, h("b", {}, f.q), h("p", { style: "margin:4px 0;white-space:pre-wrap" }, f.a), f.keys ? h("div", { class: "hint" }, "🔑 " + f.keys) : null,
+          h("button", { class: "btn small ghost", onclick: async () => { if (confirm("למחוק?")) { await api(`/api/admin/faq/${f.id}/delete`, { method: "POST" }); loadAdmin(); } } }, "מחיקה")))),
+          h("div", { class: "card", style: "display:grid;gap:6px;margin-top:6px" }, q, a, k, h("button", { class: "btn small", onclick: async () => { try { await api("/api/admin/faq", { method: "POST", body: { q: q.value, a: a.value, keys: k.value } }); loadAdmin(); } catch (e) { toast(e.message); } } }, "➕ הוספה"))));
+      }
+      if (sp.scheduled) {
+        const w = h("input", { class: "field", placeholder: "+2h  |  2026-12-20 09:30", dir: "ltr" }), tx = h("textarea", { class: "field", rows: "2", placeholder: "ההודעה" }), tg_ = h("input", { class: "field", value: "all", dir: "ltr", "aria-label": "יעד: all או מספר משתמש" });
+        out.push(sec("⏰ הודעות מתוזמנות", h("div", { style: "display:grid;gap:6px" }, sp.scheduled.map((m) => h("div", { class: "row" }, h("span", { class: "hint" }, `${new Date(m.at * 1000).toLocaleString("he-IL")} → ${m.target} · ${m.sent ? "✅ נשלח" : "⏳"}`), h("span", {}, m.text.slice(0, 60)),
+          !m.sent ? h("button", { class: "btn small ghost", onclick: async () => { await api(`/api/admin/schedule/${m.id}/delete`, { method: "POST" }); loadAdmin(); } }, "ביטול") : null))),
+          h("div", { class: "card", style: "display:grid;gap:6px;margin-top:6px" }, w, tx, tg_, h("button", { class: "btn small", onclick: async () => { try { await api("/api/admin/schedule", { method: "POST", body: { when: w.value, text: tx.value, target: tg_.value } }); loadAdmin(); } catch (e) { toast(e.message); } } }, "תזמון"))));
+      }
+      if (on6("membership_status")) {
+        const u = h("input", { class: "field", placeholder: "מספר משתמש", dir: "ltr", inputmode: "numeric" }), pl = h("input", { class: "field", placeholder: "שם התוכנית (ריק = רגיל)" }), dd = h("input", { class: "field", type: "number", placeholder: "ימים (0 = ללא הגבלה)" });
+        out.push(sec("💳 סוג חשבון למשתמש", h("div", { class: "card", style: "display:grid;gap:6px" }, u, pl, dd, h("button", { class: "btn small", onclick: async () => {
+          try { const r = await api("/api/admin/plan", { method: "POST", body: { user_id: +u.value, plan: pl.value, days: +dd.value || 0 } }); toast("✅ " + r.plan); } catch (e) { toast(e.message); } } }, "שמירה"))));
+      }
+      host.replaceChildren(...out);
+    }).catch(() => {});
+  }
+  return h("div", {}, ...parts.filter(Boolean));
 }
 async function viewOverview() {
   const d = await api("/api/admin/dashboard"), s = d.stats;
@@ -560,7 +697,7 @@ function provCard(p) {
           k.cooldown ? `בהמתנה עוד ${k.cooldown} שניות` : k.enabled ? "פעיל" : "כבוי", ` · ${k.uses} שימושים`),
         k.last_error ? h("div", { class: "hint" }, k.last_error.slice(0, 120)) : null),
       h("button", { class: "btn ghost small", onclick: () => act(() => api("/api/admin/keys/" + k.id, { method: "PATCH", body: k.cooldown ? { reset: true } : { enabled: !k.enabled } })) }, k.cooldown ? "אפס המתנה" : k.enabled ? "כבה" : "הפעל"),
-      h("button", { class: "btn danger small", onclick: () => confirm("למחוק את המפתח?") && act(() => api("/api/admin/keys/" + k.id, { method: "DELETE" })) }, "מחק"))),
+      h("button", { class: "btn danger small", onclick: async () => (await uxConfirm("למחוק את המפתח?")) && act(() => api("/api/admin/keys/" + k.id, { method: "DELETE" })) }, "מחק"))),
     h("div", { class: "row", style: "margin-top:8px" }, keyIn,
       h("button", { class: "btn small", onclick: () => keyIn.value && act(() => api("/api/admin/providers/" + p.id + "/keys", { method: "POST", body: { key: keyIn.value } }), "המפתח נוסף") }, "הוסף מפתח")),
     h("div", { class: "row", style: "margin-top:10px" },
@@ -568,7 +705,7 @@ function provCard(p) {
         try { const r = await api("/api/admin/providers/" + p.id + "/test", { method: "POST" }); testOut.textContent = r.ok ? `✔ עובד (${r.ms}ms)` : "✘ " + r.error; }
         catch (err) { testOut.textContent = err.message; } finally { e.target.disabled = false; } } }, "🧪 בדיקת חיבור"),
       h("button", { class: "btn ghost small", onclick: () => patch({ enabled: !p.enabled }) }, p.enabled ? "⏸ השבת ספק" : "▶️ הפעל ספק"),
-      h("button", { class: "btn danger small", onclick: () => confirm("למחוק את הספק וכל המפתחות שלו?") && act(() => api("/api/admin/providers/" + p.id, { method: "DELETE" })) }, "🗑 מחק ספק"),
+      h("button", { class: "btn danger small", onclick: async () => (await uxConfirm("למחוק את הספק וכל המפתחות שלו?")) && act(() => api("/api/admin/providers/" + p.id, { method: "DELETE" })) }, "🗑 מחק ספק"),
       testOut));
 }
 async function viewMoviesAdmin() {
@@ -589,10 +726,103 @@ async function viewMoviesAdmin() {
       h("a", { class: "btn ghost", href: "movies.html", style: "text-decoration:none" }, "🎬 לאפליקציית הסרטים")),
     h("p", { class: "hint" }, "העדכון קורא את פרטי הקבצים מכל הקבוצות שנסרקו (רק סרטונים וקבצים, מהר), מסדר לסרטים וסדרות, ומוסיף פוסטרים, תקצירים וז'אנרים בעברית מ-TMDB. קבצים חדשים נכנסים לבד כל 20 דקות."),
     h("div", { class: "sheet" }, h("h3", { style: "margin:0" }, "פוסטרים וז'אנרים מ-TMDB"),
-      h("p", { class: "hint", style: "margin:0" }, "מפתח חינמי: themoviedb.org ← הרשמה ← Settings ← API. נשמר מוצפן."), key, saveKey));
+      h("p", { class: "hint", style: "margin:0" }, "מפתח חינמי: themoviedb.org ← הרשמה ← Settings ← API. נשמר מוצפן."), key, saveKey),
+    await moviesInbox(), await moviesTools());
 }
-/* ---------------- admin: feature switches (every idea: on / off / cancel) ---------------- */
+/* wave 4 B: catalog tools (rules, genre review, export / import, posters, history) */
+async function moviesTools() {
+  let t;
+  try { t = await api("/api/admin/movies/tools"); } catch { return null; }
+  const on = t.on, box = h("div", { class: "sheet" }, h("h3", { style: "margin:0" }, "🧰 כלי קטלוג"));
+  const facts = [];
+  if (on.net_count) facts.push(`${fmt(t.net)} כותרים ייחודיים (בלי כפולים)`);
+  if (on.last_update_info && t.last_run) facts.push("עדכון אחרון: " + (window.UX ? UX.ago(t.last_run) : new Date(t.last_run * 1000).toLocaleString("he-IL")));
+  if (t.guessed != null) facts.push(`${fmt(t.guessed)} כותרים עם ז'אנר מנוחש`);
+  if (on.missing_poster_list) facts.push(`${fmt(t.no_poster)} בלי פוסטר`);
+  if (facts.length) box.append(h("p", { class: "hint", style: "margin:0" }, facts.join(" · ")));
+  const reload = () => loadAdmin();
+  if (on.min_file_size) {
+    const mb = h("input", { class: "field", type: "number", value: String(t.min_mb), "aria-label": "גודל מינימלי בMB", style: "width:110px;min-height:40px" });
+    box.append(h("div", { class: "row" }, h("span", {}, "קובץ קטן מ-"), mb, h("span", {}, "MB לא נכנס כסרט"), h("button", { class: "btn small", onclick: async () => { try { await api("/api/admin/movies/min-mb", { method: "POST", body: { value: Number(mb.value) || 0 } }); toast("נשמר. חל על קבצים חדשים"); } catch (e) { toast(e.message); } } }, "שמור")));
+  }
+  if (on.rename_rules) {
+    const f = h("input", { class: "field", placeholder: "מה להחליף", "aria-label": "מה להחליף", style: "flex:1;min-width:100px;min-height:40px" });
+    const r = h("input", { class: "field", placeholder: "במה (ריק = למחוק)", "aria-label": "במה להחליף", style: "flex:1;min-width:100px;min-height:40px" });
+    const rx = h("input", { type: "checkbox", "aria-label": "ביטוי רגולרי" });
+    box.append(h("b", {}, "🔤 מצא והחלף בשמות (לפני TMDB)"), ...t.rename.map((x) => h("div", { class: "key" }, h("div", { class: "grow" }, h("code", {}, x.find), " ← ", h("code", {}, x.repl || "∅"), x.regex ? " (regex)" : ""),
+      h("button", { class: "btn small danger", "aria-label": "מחיקת הכלל", onclick: async () => { await api("/api/admin/movies/rename-rules/" + x.id, { method: "DELETE" }).catch(() => {}); reload(); } }, "🗑"))),
+      h("div", { class: "row" }, f, r, h("label", { class: "row" }, rx, "regex"), h("button", { class: "btn small", onclick: async () => { try { await api("/api/admin/movies/rename-rules", { method: "POST", body: { find: f.value, repl: r.value, regex: rx.checked } }); reload(); } catch (e) { toast(e.message); } } }, "הוסף")));
+  }
+  if (on.hide_by_rule) {
+    const k = h("select", { class: "field", "aria-label": "סוג הכלל", style: "width:auto;min-height:40px" }, h("option", { value: "word" }, "מילה בשם"), h("option", { value: "min_mb" }, "סרט קטן מ-MB"), h("option", { value: "group" }, "מזהה קבוצה"));
+    const v = h("input", { class: "field", placeholder: "ערך", "aria-label": "ערך", style: "flex:1;min-width:100px;min-height:40px" });
+    box.append(h("b", {}, "🙈 כללי הסתרה (הפיכים)"), ...t.hide.map((x) => h("div", { class: "key" }, h("div", { class: "grow" }, { word: "מילה", min_mb: "קטן מ-MB", group: "קבוצה" }[x.kind] + ": " + x.value),
+      h("button", { class: "btn small danger", "aria-label": "מחיקת הכלל", onclick: async () => { const r = await api("/api/admin/movies/hide-rules/" + x.id, { method: "DELETE" }).catch(() => null); if (r) toast(`הכלל נמחק. ${r.hidden} כותרים מוסתרים לפי שאר הכללים`); reload(); } }, "🗑"))),
+      h("div", { class: "row" }, k, v, h("button", { class: "btn small", onclick: async () => { try { const r = await api("/api/admin/movies/hide-rules", { method: "POST", body: { kind: k.value, value: v.value } }); toast(`${r.hidden} כותרים הוסתרו`); reload(); } catch (e) { toast(e.message); } } }, "הוסף")));
+  }
+  const btns = [];
+  if (on.catalog_export) btns.push(h("a", { class: "btn small ghost", href: "#", onclick: async (e) => { e.preventDefault(); try {
+    const hd = {}; if (tg && tg.initData) hd["X-Init-Data"] = tg.initData; else if (state.token) hd.Authorization = "Bearer " + state.token;
+    const res = await fetch(BASE + "/api/admin/movies/export?fmt=csv", { headers: hd }); if (!res.ok) throw new Error("שגיאה " + res.status);
+    const a = h("a", { href: URL.createObjectURL(await res.blob()), download: "catalog.csv" }); a.click(); } catch (er) { toast(er.message); } } }, "⬇️ ייצוא CSV"));
+  if (on.catalog_import) { const fi = h("input", { type: "file", accept: ".csv,.json,text/csv,application/json", class: "hidden", onchange: async (e) => { try { const r = await api("/api/admin/movies/import", { method: "POST", body: { text: await e.target.files[0].text() } }); toast(`עודכנו ${r.ok} שורות` + (r.errors.length ? `, ${r.errors.length} שגיאות: ${r.errors[0]}` : "")); } catch (er) { toast(er.message); } } }); btns.push(fi, h("button", { class: "btn small ghost", onclick: () => fi.click() }, "⬆️ ייבוא תיקונים")); }
+  if (on.logo_poster_detect) btns.push(h("button", { class: "btn small ghost", onclick: async () => { try { const r = await api("/api/admin/movies/detect-logos", { method: "POST" }); toast(`${r.marked} תמונות זוהו כלוגו של קבוצה`); } catch (e) { toast(e.message); } } }, "🔎 זיהוי לוגואים"));
+  if (btns.length) box.append(h("div", { class: "row" }, btns));
+  if (on.genre_review_list && t.guessed) box.append(h("button", { class: "btn small", onclick: () => reviewGenres(0) }, `🏷 מעבר על ז'אנרים מנוחשים (${fmt(t.guessed)})`));
+  if (on.missing_poster_list && t.no_poster) box.append(h("button", { class: "btn small ghost", onclick: async () => {
+    const r = await api("/api/admin/movies/no-poster").catch((e) => toast(e.message)); if (!r) return;
+    $("#view").append(h("div", { class: "sheet" }, h("h3", { style: "margin:0" }, "בלי פוסטר"), ...r.items.slice(0, 60).map((c) => h("a", { class: "key", href: "movies.html#m=" + c.id, style: "text-decoration:none;color:inherit" }, h("div", { class: "grow" }, c.title + (c.year ? ` (${c.year})` : "")), "‹"))));
+  } }, `🖼 כותרים בלי פוסטר (${fmt(t.no_poster)})`));
+  return box;
+}
+async function reviewGenres(offset) {
+  let r, gl;
+  try { [r, gl] = await Promise.all([api("/api/admin/movies/genre-review?offset=" + offset), api("/api/movies/genres-list")]); } catch (e) { return toast(e.message); }
+  const it = r.items[0];
+  if (!it) return toast("אין עוד ז'אנרים לבדיקה 🎉");
+  const sel = new Set();
+  const all = gl.items;
+  (it.genres || []).forEach((n) => { const g = all.find((x) => x.name === n); if (g) sel.add(g.id); });
+  const close = () => { sc.remove(); box.remove(); };
+  const sc = h("div", { style: "position:fixed;inset:0;z-index:8;background:var(--scrim)", onclick: close });
+  const box = h("div", { class: "sheet", role: "dialog", "aria-label": "בדיקת ז'אנר", style: "position:fixed;inset-inline:12px;bottom:calc(12px + var(--safe-b));z-index:9;max-width:520px;margin-inline:auto;max-height:80vh;overflow:auto" },
+    h("p", { class: "hint", style: "margin:0" }, `${offset + 1} מתוך ${fmt(r.total)}`), h("h3", {}, it.title + (it.year ? ` (${it.year})` : "")),
+    h("div", { class: "row" }, all.map((g) => h("button", { class: "btn small " + (sel.has(g.id) ? "" : "ghost"), "aria-pressed": String(sel.has(g.id)), onclick: (e) => { sel.has(g.id) ? sel.delete(g.id) : sel.add(g.id); e.currentTarget.className = "btn small " + (sel.has(g.id) ? "" : "ghost"); } }, g.name))),
+    h("div", { class: "row" },
+      h("button", { class: "btn", onclick: async () => { await api(`/api/admin/movies/${it.id}/genres/confirm`, { method: "POST" }).catch(() => {}); close(); reviewGenres(offset); } }, "✓ נכון"),
+      h("button", { class: "btn ghost", onclick: async () => { await api(`/api/admin/movies/${it.id}/genres`, { method: "POST", body: { ids: [...sel] } }).catch((e) => toast(e.message)); close(); reviewGenres(offset); } }, "💾 שמור בחירה"),
+      h("button", { class: "btn quiet", onclick: () => { close(); reviewGenres(offset + 1); } }, "דלג"), h("button", { class: "btn quiet", onclick: close }, "סגור")));
+  document.body.append(sc, box);
+}
+/* wave 4: what users reported, asked for or flagged, and what is trending but missing */
+async function moviesInbox() {
+  let d;
+  try { d = await api("/api/admin/movies/inbox"); } catch { return null; }
+  const box = h("div", {});
+  const sec = (title, items, row) => items.length ? h("div", { class: "sheet" }, h("h3", { style: "margin:0" }, `${title} (${items.length})`), ...items.slice(0, 20).map(row)) : null;
+  const ago = (t) => window.UX ? UX.ago(t) : new Date(t * 1000).toLocaleDateString("he-IL");
+  box.append(...[
+    sec("🛠 קבצים שלא עובדים", d.broken, (b) => h("div", { class: "key" }, h("div", { class: "grow" }, h("b", {}, b.title), h("div", { class: "hint" }, `${b.name || ""} · ${ago(b.ts)}` + (b.note ? " · " + b.note : ""))),
+      h("button", { class: "btn small", onclick: async (e) => { await api("/api/admin/movies/broken/" + b.id, { method: "POST", body: { status: "fixed" } }).catch((er) => toast(er.message)); e.currentTarget.closest(".key").remove(); } }, "✓ טופל"),
+      h("button", { class: "btn small ghost", onclick: async (e) => { await api("/api/admin/movies/broken/" + b.id, { method: "POST", body: { status: "ignored" } }).catch(() => {}); e.currentTarget.closest(".key").remove(); } }, "התעלם"))),
+    sec("🙏 בקשות לסרטים", d.requests, (r) => h("div", { class: "key" }, h("div", { class: "grow" }, h("b", {}, r.query), h("div", { class: "hint" }, `משתמש ${r.user_id} · ${ago(r.ts)}`)))),
+    sec("⚑ תגובות שדווחו", d.comments, (c) => h("div", { class: "key" }, h("div", { class: "grow" }, h("b", {}, c.text), h("div", { class: "hint" }, `${c.title} · ${c.reports} דיווחים`)),
+      h("button", { class: "btn small ghost", onclick: async (e) => { await api("/api/admin/movies/comments/" + c.id, { method: "POST", body: { on: !c.hidden } }).catch(() => {}); c.hidden = !c.hidden; e.currentTarget.textContent = c.hidden ? "החזר" : "הסתר"; } }, c.hidden ? "החזר" : "הסתר"))),
+    d.trending_missing ? h("div", { class: "sheet" }, h("h3", { style: "margin:0" }, "📈 חם בעולם ואין בקטלוג"),
+      ...d.trending_missing.slice(0, 15).map((t) => h("div", { class: "key" }, h("div", { class: "grow" }, `${t.type === "series" ? "📺" : "🎬"} ${t.title} ${t.year ? "(" + t.year + ")" : ""}`))),
+      h("button", { class: "btn small ghost", onclick: async () => { try { const r = await api("/api/admin/movies/trending", { method: "POST" }); toast(`${r.have} כבר בקטלוג, ${r.missing.length} חסרים`); loadAdmin(); } catch (e) { toast(e.message); } } }, "🔄 רענון מ-TMDB")) : null].filter(Boolean));
+  return box.childNodes.length ? box : null;
+}
+/* ---------------- admin: the core (registry, smart banner, user control, layout editor) - loaded on demand ---------------- */
+function loadScript(src) {
+  return new Promise((ok, bad) => { const s = document.createElement("script"); s.src = src; s.onload = ok; s.onerror = () => bad(new Error("לא הצלחתי לטעון את מסך התכונות")); document.head.append(s); });
+}
 async function viewFeatures() {
+  if (!window.AdminCore) await loadScript("core/admin-core.js");
+  return AdminCore.view({ h, toast });
+}
+/* (the 2.6.0 list, kept for a browser that cannot load the module) */
+async function viewFeaturesLegacy() {
   const d = await api("/api/admin/features");
   const view = state.featView = state.featView || { cat: "", q: "", st: "" };
   const STATE_HE = { on: "פעיל", off: "כבוי", cancelled: "בוטל" }, ICON = { on: "✅", off: "⬜", cancelled: "🚫" };
@@ -652,7 +882,7 @@ async function openConv(uid, box) {
   let t; q.addEventListener("input", () => { clearTimeout(t); t = setTimeout(load, 300); });
   box.replaceChildren(h("h3", { style: "margin:14px 0 6px" }, "השיחה עם " + uid), q, list,
     h("div", { class: "row", style: "margin-top:8px" },
-      h("button", { class: "btn danger small", onclick: async () => { if (confirm("למחוק את כל השיחות של המשתמש?")) { await api("/api/admin/conversations/" + uid, { method: "DELETE" }); toast("נמחק"); loadAdmin(); } } }, "🗑 מחיקת השיחות")));
+      h("button", { class: "btn danger small", onclick: async () => { if (await uxConfirm("למחוק את כל השיחות של המשתמש?")) { await api("/api/admin/conversations/" + uid, { method: "DELETE" }); toast("נמחק"); loadAdmin(); } } }, "🗑 מחיקת השיחות")));
   load();
 }
 async function viewGroups() {
@@ -667,12 +897,60 @@ async function viewGroups() {
     h("div", { class: "row", style: "margin-top:8px" },
       h("button", { class: "btn small", onclick: async () => { try { await api("/api/admin/groups/sync", { method: "POST", body: { url: String(g.chat_id) } }); toast("העדכון התחיל"); } catch (e) { toast(e.message); } } }, "🔄 עדכן"),
       h("button", { class: "btn ghost small", onclick: () => openGroup(g, box) }, "👁 עיון וחיפוש"),
-      h("button", { class: "btn danger small", onclick: async () => { if (confirm("למחוק את נתוני הקבוצה מהמאגר?")) { await api("/api/admin/groups/" + g.chat_id, { method: "DELETE" }); loadAdmin(); } } }, "🗑 מחק נתונים"))));
+      h("button", { class: "btn danger small", onclick: async () => { if (await uxConfirm("למחוק את נתוני הקבוצה מהמאגר?")) { await api("/api/admin/groups/" + g.chat_id, { method: "DELETE" }); loadAdmin(); } } }, "🗑 מחק נתונים"))));
+  const w7 = h("div");
+  groupsExtra(w7, ref);
   return h("div", {},
     r.configured ? null : h("div", { class: "insight warn" }, "⚠️ עדיין אין חיבור לחשבון הטלגרם שלך. ראה TGUSER_HE.md: יוצרים סשן עם scripts/make_session.py ושולחים לבוט /setsession."),
     h("div", { class: "sheet" }, h("h3", { style: "margin:0" }, "סריקת קבוצה"),
       h("p", { class: "hint", style: "margin:0" }, "הבוט קורא את ההיסטוריה מהחשבון שלך, מההודעה הראשונה ועד היום, ושומר אותה לחיפוש. רק קבוצות שאתה חבר בהן."), ref, go),
-    ...rows, box);
+    w7, ...rows, box);
+}
+/* wave 7 A: search, pause, priority, schedules, health, ranking, blacklist, forwarding rules, dry runs, scan reports */
+async function groupsExtra(host, refInput, q = "") {
+  const on = (k) => window.Features && Features.on(k);
+  if (!["group_ranking", "group_search_name", "group_last_info", "scheduled_scan", "group_pause", "group_priority", "group_blacklist", "group_health",
+    "scan_dry_run", "scan_report", "channel_forward_rules", "store_health_check"].some(on)) return;
+  let d; try { d = await api("/api/admin/groups/x?q=" + encodeURIComponent(q)); } catch (e) { return host.replaceChildren(h("p", { class: "hint" }, e.message)); }
+  const ago = (ts) => ts ? new Date(ts * 1000).toLocaleString("he-IL", { dateStyle: "short", timeStyle: "short" }) : "—";
+  const sec = (t, ...kids) => h("div", { class: "sheet" }, h("h3", { style: "margin:0 0 6px" }, t), ...kids);
+  const parts = [];
+  if (d.on.group_search_name) { const s = h("input", { class: "field", type: "search", placeholder: "חיפוש קבוצה לפי שם או מזהה", value: q });
+    let t; s.addEventListener("input", () => { clearTimeout(t); t = setTimeout(() => groupsExtra(host, refInput, s.value), 300); }); parts.push(s); }
+  if (d.groups.length && (d.on.group_pause || d.on.group_priority || d.on.scheduled_scan || d.on.group_last_info || d.on.group_health)) parts.push(sec("⚙️ הקבוצות שלי", ...d.groups.map((g) => {
+    const set = async (ch) => { try { await api(`/api/admin/groups/${g.chat_id}/conf`, { method: "POST", body: ch }); toast("נשמר"); } catch (e) { toast(e.message); } };
+    const info = [];
+    if (d.on.group_last_info) info.push(`🎬 סרטון אחרון: ${ago(g.last_video_at)} · 🔄 נסרקה: ${ago(g.scanned_at)}`);
+    if (d.on.group_health && g.health) info.push(`🩺 ${fmt(g.health.files)} קבצים · שבורים ${g.health.broken_pct}% · לא זוהו ${g.health.unparsed_pct}%`);
+    return h("div", { class: "card", style: "margin-top:6px" + (g.paused ? ";opacity:.6" : "") }, h("b", {}, (g.paused ? "⏸ " : "") + (g.title || g.chat_id)),
+      ...info.map((x) => h("div", { class: "hint" }, x)),
+      h("div", { class: "row", style: "flex-wrap:wrap;gap:6px;margin-top:6px" },
+        d.on.group_pause ? h("button", { class: "btn small ghost", onclick: () => set({ paused: !g.paused }).then(() => groupsExtra(host, refInput, q)) }, g.paused ? "▶️ חידוש" : "⏸ השהיה") : null,
+        d.on.group_priority ? h("select", { class: "field", style: "width:auto;min-height:40px", "aria-label": "עדיפות", onchange: (e) => set({ priority: +e.target.value }) },
+          [-2, -1, 0, 1, 2, 3].map((p) => h("option", { value: p, selected: p === g.priority }, p > 0 ? `עדיפות +${p}` : p < 0 ? `עדיפות ${p}` : "עדיפות רגילה"))) : null,
+        d.on.scheduled_scan ? h("select", { class: "field", style: "width:auto;min-height:40px", "aria-label": "סריקה קבועה", onchange: (e) => set({ every: e.target.value }) },
+          [["", "בלי סריקה קבועה"], ["hour", "כל שעה"], ["6h", "כל 6 שעות"], ["day", "כל יום"], ["week", "כל שבוע"]].map(([v, l]) => h("option", { value: v, selected: v === g.every }, l))) : null,
+        d.on.group_blacklist ? h("button", { class: "btn small ghost", onclick: async () => { if (!confirm("לחסום את הקבוצה מהקטלוג?")) return; await api("/api/admin/blacklist", { method: "POST", body: { kind: "chat", value: g.chat_id, note: g.title } }).catch((e) => toast(e.message)); groupsExtra(host, refInput, q); } }, "🚫 חסימה") : null));
+  })));
+  if (d.on.scan_dry_run) parts.push(sec("🧪 ספירה בלי סריקה", h("p", { class: "hint", style: "margin:0" }, "כמה הודעות וסרטונים חדשים יש בקבוצה (מהשדה למעלה), בלי לכתוב לקטלוג."),
+    h("button", { class: "btn small", onclick: async () => { try { const r = await api("/api/admin/groups/dry", { method: "POST", body: { ref: refInput.value } }); toast(`${r.title}: ${fmt(r.messages)} הודעות חדשות, ${fmt(r.videos)} סרטונים`); } catch (e) { toast(e.message); } } }, "ספירה")));
+  if (d.on.group_ranking) { const box = h("div"); parts.push(sec("📊 כל הקבוצות לפי מספר סרטונים", box, h("button", { class: "btn small ghost", onclick: () => rank(1) }, "🔄 ספירה מחדש")));
+    const rank = async (refresh) => { box.replaceChildren(h("p", { class: "hint" }, "סופר…")); try { const r = await api("/api/admin/groups/ranking" + (refresh ? "?refresh=1" : ""));
+      box.replaceChildren(...r.items.slice(0, 40).map((x) => h("div", { class: "row between" }, h("span", {}, (x.channel ? "📣 " : "👥 ") + x.title + (x.scanned ? " ✅" : "")), h("b", {}, fmt(x.videos))))); } catch (e) { box.replaceChildren(h("p", { class: "hint" }, e.message)); } };
+    rank(0); }
+  if (d.blacklist) { const kind = h("select", { class: "field", style: "width:auto" }, h("option", { value: "sender" }, "שולח"), h("option", { value: "chat" }, "קבוצה")), val = h("input", { class: "field", placeholder: "מזהה (מספר)", dir: "ltr", inputmode: "numeric" });
+    parts.push(sec("🚫 רשימה שחורה", h("p", { class: "hint", style: "margin:0" }, "קבצים מהקבוצות או מהשולחים האלה לא נכנסים לקטלוג."),
+      ...d.blacklist.map((b) => h("div", { class: "row between" }, h("span", {}, `${b.kind === "chat" ? "👥" : "👤"} ${b.note || b.value}`), h("button", { class: "btn small ghost", onclick: async () => { await api("/api/admin/blacklist/" + b.id, { method: "DELETE" }); groupsExtra(host, refInput, q); } }, "הסרה"))),
+      h("div", { class: "row" }, kind, val, h("button", { class: "btn small", onclick: async () => { try { await api("/api/admin/blacklist", { method: "POST", body: { kind: kind.value, value: +val.value } }); groupsExtra(host, refInput, q); } catch (e) { toast(e.message); } } }, "הוספה")))); }
+  if (d.rules) { const src = h("input", { class: "field", placeholder: "מזהה הקבוצה", dir: "ltr" }), dst = h("input", { class: "field", placeholder: "מזהה ערוץ היעד", dir: "ltr" }), mb = h("input", { class: "field", type: "number", placeholder: "גודל מינימלי (MB)" });
+    parts.push(sec("➡️ העברה אוטומטית לערוץ", h("p", { class: "hint", style: "margin:0" }, "סרטון חדש בקבוצה מועבר מהחשבון שלך לערוץ (למשל ערוץ המחסן)."),
+      ...d.rules.map((r) => h("div", { class: "row between" }, h("span", {}, `${r.chat_id} → ${r.target}` + (r.min_mb ? ` · מעל ${r.min_mb}MB` : "") + ` · ${fmt(r.hits)} הועברו`), h("button", { class: "btn small ghost", onclick: async () => { await api("/api/admin/forward-rules/" + r.id, { method: "DELETE" }); groupsExtra(host, refInput, q); } }, "מחיקה"))),
+      src, dst, mb, h("button", { class: "btn small", onclick: async () => { try { await api("/api/admin/forward-rules", { method: "POST", body: { chat_id: +src.value, target: +dst.value, min_mb: +mb.value || 0 } }); groupsExtra(host, refInput, q); } catch (e) { toast(e.message); } } }, "הוספת כלל"))); }
+  if (d.on.store_health_check) { const res = h("div", { class: "hint" }, d.store_health && d.store_health.ts ? `בדיקה אחרונה: ${ago(d.store_health.ts)} · ` + ["movies", "music"].filter((k) => d.store_health[k]).map((k) => `${k === "movies" ? "סרטים" : "שירים"}: ${d.store_health[k].missing || 0} חסרים מתוך ${d.store_health[k].checked || 0}`).join(" · ") : "");
+    parts.push(sec("🩺 בדיקת ערוצי המחסן", res, h("button", { class: "btn small", onclick: async (e) => { e.currentTarget.disabled = true; try { await api("/api/admin/stores/health", { method: "POST" }); groupsExtra(host, refInput, q); } catch (er) { toast(er.message); } } }, "בדיקה (מדגם של 40)"))); }
+  if (d.runs) parts.push(sec("📋 סריקות אחרונות", d.runs.length ? h("div", {}, d.runs.map((r) => h("div", { class: "card", style: "margin-top:4px" }, h("div", { class: "hint" }, `${ago(r.started)} · ${r.title || r.chat_id || r.kind}${r.dry ? " · 🧪 ספירה בלבד" : ""}${r.ok ? "" : " · ❌ " + r.error}`),
+    h("div", {}, `נמצאו ${fmt(r.found)} · נוספו ${fmt(r.added)} · נדחו ${fmt(r.rejected)}`), Object.keys(r.reasons).length ? h("div", { class: "hint" }, Object.entries(r.reasons).map(([k, v]) => `${k}: ${fmt(v)}`).join(" · ")) : null))) : h("p", { class: "hint" }, "עוד אין.")));
+  host.replaceChildren(...parts);
 }
 async function openGroup(g, box) {
   const q = h("input", { class: "field", type: "search", placeholder: "חיפוש בקבוצה…" });
@@ -716,9 +994,80 @@ async function boot() {
       h("button", { class: "btn ghost", onclick: () => { try { localStorage.removeItem("hub_token"); } catch {} location.reload(); } }, "כניסה עם חשבון אחר")));
   }
   if (ADMIN_APP && state.tab === "search") state.tab = "admin";
+  syncSettingsBtn(); syncFab();
   setTab(state.tab);
 }
-document.querySelectorAll("#tabs button").forEach((b) => b.addEventListener("click", () => setTab(b.dataset.tab)));
+/* ---------------- settings rows from the registry (surface adapter): "ההתאמה שלי", credits … ---------------- */
+function settingsEntries() { return window.Features ? Features.entries("settings") : []; }
+function uxRowCount() { return window.UX ? UX.settings(document.createElement("div"), null, true) : 0; }
+function syncSettingsBtn() { $("#setBtn").classList.toggle("hidden", !state.me || !(settingsEntries().length || uxRowCount() || (window.Features && Features.needsUpdate().length))); }
+async function openSettings() {
+  const close = () => { scrim.remove(); box.remove(); };
+  const F = window.Features;
+  const go = (e) => async () => {
+    if (F && F.tap) F.tap(e);                                    // wave 9: usage (ranking, tips)
+    if (/\.html/.test(e.action)) { location.href = e.action + (QS.has("app") ? (e.action.includes("?") ? "&" : "?") + "app=1" : ""); return; }
+    if (e.action === "credits") { try { const r = await api("/api/credits"); toast(r.credits.map((c) => c.name).join(" · ")); } catch (err) { toast(err.message); if (F && F.fail) F.fail(e, err); } }
+  };
+  const acts = { open: (e) => go(e)(), share: (e) => { const u = new URL(e.action || "", location.href).toString(); if (navigator.share) navigator.share({ url: u }).catch(() => {}); else { navigator.clipboard && navigator.clipboard.writeText(u); toast("הקישור הועתק"); } },
+    copy: (e) => { navigator.clipboard && navigator.clipboard.writeText(new URL(e.action || "", location.href).toString()); toast("הקישור הועתק"); },
+    hide: () => toast("אפשר להסתיר כפתורים ב\"ההתאמה שלי\"") };
+  const rowOf = (e) => { const ic = F && F.icon ? F.icon(e.icon) : null;
+    const b = h("button", { class: "mitem", onclick: go(e) }, ic ? h("span", { style: "display:inline-flex;gap:8px;align-items:center" }, ic, h("b", {}, e.label)) : h("b", {}, e.label), h("small", { "aria-hidden": "true" }, "‹"));
+    const el = F && F.gestures ? F.gestures(b, e, acts) : b;
+    const fr = F && F.fresh ? F.fresh(e.key) : null;                    // adv_exp_feedback_inline: a new idea asks 👍 / 👎
+    if (!fr) return el;
+    const chip = (v, t) => h("button", { class: "btn small ghost", "aria-pressed": String(fr.voted === v), "aria-label": v > 0 ? "אהבתי" : "לא אהבתי",
+      onclick: async (ev) => { ev.stopPropagation(); await F.vote(e.key, v); toast("תודה על המשוב 🙏"); ev.currentTarget.parentNode.querySelectorAll("button").forEach((x) => x.setAttribute("aria-pressed", String(x === ev.currentTarget))); } }, t);
+    return h("div", {}, el, h("div", { class: "row", style: "gap:6px;margin:-2px 0 6px;align-items:center" }, h("span", { class: "hint" }, "✨ חדש · מה דעתך?"), chip(1, "👍"), chip(-1, "👎"))); };
+  const ents = settingsEntries();
+  if (F && F.seen) F.seen(ents);
+  const byFolder = new Map(); const flat = [];
+  for (const e of ents) { if (e.folder && F && F.on("adv_layout_folders")) { if (!byFolder.has(e.folder.id)) byFolder.set(e.folder.id, { f: e.folder, items: [] }); byFolder.get(e.folder.id).items.push(e); } else flat.push(e); }
+  const tiles = F && F.tiles ? F.tiles("settings", (it) => { const e = ents.find((x) => x.key === it.key && x.id === it.id) || it; const ic = F.icon(e.icon);
+    const b = h("button", { onclick: go(e) }, ic, h("span", {}, e.label)); return F.gestures ? F.gestures(b, e, acts) : b; }) : null;
+  const entryEls = tiles ? [tiles] : [...flat.map(rowOf), ...[...byFolder.values()].map((g) => h("details", { class: "card", style: "padding:4px 10px;margin:6px 0" },
+    h("summary", { style: "min-height:44px;display:flex;align-items:center;gap:8px;font-weight:800;cursor:pointer" }, (g.f.icon || "📁") + " " + g.f.title), ...g.items.map(rowOf)))];
+  const needs = window.Features ? Features.needsUpdate() : [];
+  const uxBox = h("div", { class: "card", style: "padding:6px 12px" });
+  const uxRows = window.UX ? UX.settings(uxBox, Features.on("no_gesture_alt") ? [h("div", { class: "ux-row" }, h("span", {}, "רענון המסך"), h("button", { class: "btn small ghost", onclick: () => { close(); setTab(state.tab); } }, "🔄 רענן"))] : null) : 0;
+  const scrim = h("div", { style: "position:fixed;inset:0;z-index:8;background:var(--scrim)", onclick: close });
+  const box = h("div", { class: "sheet", role: "dialog", "aria-label": "הגדרות", style: "position:fixed;inset-inline:12px;bottom:calc(12px + var(--safe-b));z-index:9;max-width:520px;margin-inline:auto;max-height:80vh;overflow:auto" },
+    h("h3", {}, "הגדרות"),
+    uxRows ? h("b", { style: "font-size:14px;color:var(--muted)" }, "תצוגה ונגישות") : null, uxRows ? uxBox : null,
+    ...entryEls,
+    F && F.trackingRow ? F.trackingRow(h) : null,
+    needs.length ? h("p", { class: "hint" }, `${needs.length} תכונות דורשות עדכון של האפליקציה.`) : null,
+    h("button", { class: "btn ghost", onclick: close }, "סגור"));
+  document.body.append(scrim, box);
+}
+$("#setBtn").addEventListener("click", openSettings);
+/* fab_quick_actions: one floating button for the common things */
+let fab = null;
+function syncFab() {
+  const want = window.Features && Features.on("fab_quick_actions") && state.me && !ADMIN_APP;
+  if (!want) { if (fab) { fab.remove(); fab = null; } return; }
+  if (fab) return;
+  fab = h("button", { class: "btn ux-fab", "aria-label": "פעולות מהירות", "aria-haspopup": "dialog",
+    style: "position:fixed;inset-inline-start:16px;bottom:calc(var(--nav-h) + 16px + var(--safe-b));z-index:7;width:56px;height:56px;border-radius:50%;padding:0;font-size:24px;box-shadow:0 8px 22px rgba(0,0,0,.3)",
+    onclick: () => {
+      const close = () => { sc.remove(); box.remove(); };
+      const go = (fn) => () => { close(); fn(); };
+      const sc = h("div", { style: "position:fixed;inset:0;z-index:8;background:var(--scrim)", onclick: close });
+      const box = h("div", { class: "sheet", role: "dialog", "aria-label": "פעולות מהירות", style: "position:fixed;inset-inline:12px;bottom:calc(12px + var(--safe-b));z-index:9;max-width:520px;margin-inline:auto" },
+        h("h3", {}, "פעולות מהירות"),
+        h("button", { class: "mitem", onclick: go(() => { setTab("search"); setTimeout(() => $("#view input")?.focus(), 80); }) }, h("b", {}, "🔎 חיפוש קובץ")),
+        h("button", { class: "mitem", onclick: go(() => setTab("chat")) }, h("b", {}, "🤖 שאלה ל-AI")),
+        h("button", { class: "mitem", onclick: go(() => setTab("make")) }, h("b", {}, "⬇️ הורדה מקישור")),
+        h("a", { class: "mitem", href: "movies.html" + (QS.has("app") ? "?app=1" : "") }, h("b", {}, "🎬 סרטים")),
+        h("button", { class: "btn ghost", onclick: close }, "סגור"));
+      document.body.append(sc, box);
+    } }, "＋");
+  document.body.append(fab);
+}
+if (window.Features) Features.subscribe(syncFab);
+if (window.Features) Features.subscribe(syncSettingsBtn);
+document.querySelectorAll("#tabs button").forEach((b) => b.addEventListener("click", () => { setTab(b.dataset.tab); window.Features && Features.check(); }));
 window.PullRefresh && PullRefresh({ scroller: $("#view"), blocked: () => !state.me,
   onRefresh: async () => { state.me = await api("/api/me").catch(() => state.me); setTab(state.tab); } });
 $("#chatSend").addEventListener("click", sendChat);

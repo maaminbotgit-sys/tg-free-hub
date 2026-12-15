@@ -5,7 +5,7 @@ import logging
 from .telegram import TG, TGError
 
 log = logging.getLogger("poll")
-ALLOWED = ["message", "callback_query", "channel_post", "my_chat_member"]
+ALLOWED = ["message", "callback_query", "channel_post", "my_chat_member", "inline_query", "poll_answer"]
 
 
 async def poll_once(bot, tg: TG, offset: int, timeout: int = 30) -> int:
@@ -71,17 +71,28 @@ ADMIN_COMMANDS = [
 ]
 
 
-def command_lists(apk_for_all: bool = False) -> tuple[list[dict], list[dict]]:
-    """-> (what every user sees, what an admin sees)."""
+def command_lists(apk_for_all: bool = False, core=None) -> tuple[list[dict], list[dict]]:
+    """-> (what every user sees, what an admin sees). Ideas that are on add their own commands (surface adapter)."""
     users = USER_COMMANDS + ([APK_COMMAND] if apk_for_all else [])
     admins = [("admin", ADMIN_COMMANDS[0][1])] + USER_COMMANDS + [APK_COMMAND] \
-        + ADMIN_COMMANDS[1:]
-    as_dicts = lambda lst: [{"command": c, "description": d} for c, d in lst]  # noqa: E731
+        + ADMIN_COMMANDS[1:] + [("feat", "🧩 תכונות ורעיונות (מתגים)")]
+    if core is not None:
+        from .registry import surfaces as sf
+        users = users + sf.bot_commands(core.reg, core.policy, False)
+        admins = admins + sf.bot_commands(core.reg, core.policy, True)
+
+    def as_dicts(lst):
+        seen, out = set(), []
+        for c, d in lst:
+            if c not in seen:
+                seen.add(c)
+                out.append({"command": c, "description": d[:256]})
+        return out[:100]                       # Telegram: up to 100 commands
     return as_dicts(users), as_dicts(admins)
 
 
-async def setup_commands(tg: TG, admin_ids=(), apk_for_all: bool = False) -> None:
-    users, admins = command_lists(apk_for_all)
+async def setup_commands(tg: TG, admin_ids=(), apk_for_all: bool = False, core=None) -> None:
+    users, admins = command_lists(apk_for_all, core)
     try:
         await tg.call("setMyCommands", commands=users)
     except TGError as e:

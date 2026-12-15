@@ -278,7 +278,6 @@ class MenuTests(unittest.TestCase):
         self.assertEqual([c[1]["scope"]["chat_id"] for c in tg.calls[1:]], [5, 7])
 
     def test_admin_menu_buttons_all_work(self):
-        import re
         hub, tg, gh, ai = make_apk()
         bot = Bot(hub)
         from app.admin_ui import TOPICS

@@ -1,6 +1,5 @@
 """In-bot account login, runtime settings, users, logs/diag and restart."""
 import asyncio
-import json
 import logging
 import os
 import sys
@@ -16,7 +15,7 @@ from app.config import Settings  # noqa: E402
 from app.db import DB  # noqa: E402
 from app.hub import Hub  # noqa: E402
 from app.ai.router import AIRouter  # noqa: E402
-from app.remote import Remote, redact  # noqa: E402
+from app.remote import redact  # noqa: E402
 from tests.test_core import FakeClient, FakeTG  # noqa: E402
 
 SESSION = "1" + "A" * 120

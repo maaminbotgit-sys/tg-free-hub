@@ -114,71 +114,280 @@ class AdminUI:
             await self.say(chat, f"❌ {e}", [BACK])
             return "לא בוצע"
 
-    # ------------------------------------------------------------------ feature switches
+    # ------------------------------------------------------------------ feature switches (registry, 2.7.0)
     PAGE = 8
+    LV_ICON = {"locked": "🔒", "hide": "👁", "arrange": "🎛"}
+
+    def _reg(self):
+        return self.hub.core.reg
 
     async def a_feat(self, uid, chat, arg):
-        """Every idea is a switch. Topics -> list -> one idea with on / off / cancel."""
-        flags = self.hub.features
-        c = flags.counts()
+        """Every idea is a switch. Topics -> list -> one idea with on / off / cancel, its user-control level and
+        dependencies. Cancelled ideas live only in "🚫 בטלים"."""
+        reg = self._reg()
+        c = reg.counts()
         rows, cur = [], []
         for cid, (title, _e) in features.CATS.items():
-            ids = [f.id for f in features.CATALOG.values() if f.cat == cid]
-            on = sum(1 for i in ids if flags.state(i) == "on")
-            cur.append(_b(f"{title} ({on}/{len(ids)})", f"ad:fc:{cid}:0"))
+            ids = [f.id for f in features.CATALOG.values() if f.cat == cid and reg.has(f.id)
+                   and reg.state(f.id) != "cancelled"]
+            if not ids:
+                continue
+            on = sum(1 for i in ids if reg.state(i) == "on")
+            cur.append(_b(f"{title} ({on}/{len(ids)})"[:60], f"ad:fc:{cid}:0"))
             if len(cur) == 2:
                 rows.append(cur)
                 cur = []
         if cur:
             rows.append(cur)
-        await self.say(chat, f"🧩 תכונות ורעיונות\n{len(features.CATALOG)} רעיונות, כל אחד עם מתג.\n"
-                             f"✅ {c['on']} פעילים · ⬜ {c['off']} כבויים · 🚫 {c['cancelled']} מבוטלים\n"
-                             "⚡ = כבר נבנה. השאר רשומים, והמתג שלהם ישפיע ברגע שייבנו (ראה IDEAS_HE.md).",
+        rows.append([_b(f"🚫 בטלים ({c['cancelled']})", "ad:fx:0"), _b("🩺 בריאות", "ad:fh")])
+        rows.append([_b("👤 שליטת משתמש", "ad:uc"), _b("📜 יומן שינויים", "ad:fl")])
+        h = reg.health()
+        warn = "" if h["ok"] else "\n⚠️ יש בעיות: לחצו 🩺 בריאות."
+        await self.say(chat, f"🧩 תכונות ורעיונות\n{c['total']} רעיונות, כל אחד עם מתג. ⚡ {c['built']} כבר נבנו.\n"
+                             f"✅ {c['on']} פעילים · ⬜ {c['off']} כבויים · 🚫 {c['cancelled']} בטלים\n"
+                             "🔧 = ממתין לבנייה: המתג רשום, והוא ישפיע ברגע שהרעיון ייבנה." + warn,
                        rows + [BACK])
 
     async def a_fc(self, uid, chat, arg):
         cid, _, page = arg.partition(":")
         if cid not in features.CATS:
             return await self.a_feat(uid, chat, "")
-        flags = self.hub.features
-        items = [f for f in features.CATALOG.values() if f.cat == cid]
-        n = max(0, min(int(page) if page.isdigit() else 0, (len(items) - 1) // self.PAGE))
+        reg = self._reg()
+        items = [f for f in features.CATALOG.values() if f.cat == cid and reg.has(f.id)
+                 and reg.state(f.id) != "cancelled"]
+        n = max(0, min(int(page) if page.isdigit() else 0, max(0, (len(items) - 1) // self.PAGE)))
         part = items[n * self.PAGE:(n + 1) * self.PAGE]
-        rows = [[_b(f"{features.STATE_ICON[flags.state(f.id)]} {'⚡' if f.live else ''}{'🛠' if f.fixed else ''}{f.name}"[:60],
-                    f"ad:fd:{f.id}")] for f in part]
+        rows = [[_b(self._label(f.id), f"ad:fd:{f.id}")] for f in part]
         nav = []
         if n > 0:
             nav.append(_b("◀️", f"ad:fc:{cid}:{n - 1}"))
         if (n + 1) * self.PAGE < len(items):
             nav.append(_b("▶️", f"ad:fc:{cid}:{n + 1}"))
-        await self.say(chat, f"{features.CATS[cid][0]}\nעמוד {n + 1} מתוך {(len(items) - 1) // self.PAGE + 1}. לחצו על רעיון.",
-                       rows + ([nav] if nav else []) + [[_b("⬅️ לנושאים", "ad:feat")]])
+        bulk = [_b("✅ הפעל הכל", f"ad:fb:{cid}:on"), _b("⬜ כבה הכל", f"ad:fb:{cid}:off")]
+        await self.say(chat, f"{features.CATS[cid][0]}\nעמוד {n + 1} מתוך {max(1, (len(items) - 1) // self.PAGE + 1)}. "
+                             "לחצו על רעיון.", rows + ([nav] if nav else []) + [bulk, [_b("⬅️ לנושאים", "ad:feat")]])
 
-    async def a_fd(self, uid, chat, arg):
+    def _label(self, fid: str) -> str:
+        reg = self._reg()
+        f = features.CATALOG[fid]
+        r = reg.get(fid)
+        tag = "🛠" if f.fixed else "⚡" if r["build_status"] == "built" else "🔧"
+        warn = "⚠️" if r["state"] == "on" and not reg.is_on(fid) else ""
+        return f"{features.STATE_ICON[r['state']]} {tag}{warn} {f.name}"[:60]
+
+    async def a_fd(self, uid, chat, arg, note: str = "", extra=None):
         fid = arg
-        if fid not in features.CATALOG:
+        reg = self._reg()
+        if fid not in features.CATALOG or not reg.has(fid):
             return await self.a_feat(uid, chat, "")
         f, flags = features.CATALOG[fid], self.hub.features
-        st = flags.state(fid)
-        lines = [f"{features.STATE_ICON[st]} {f.name}", f"מצב: {features.STATE_HE[st]}"
-                 + (" · נבנה ⚡" if f.live else " · מתוכנן" if not f.fixed else " · תוקן בקוד 🛠"), "", f.desc, "", "איך בונים: " + f.how]
+        r = reg.get(fid)
+        st = r["state"]
+        built = "תוקן בקוד 🛠" if f.fixed else "⚡ נבנה" if r["build_status"] == "built" else "🔧 ממתין לבנייה"
+        lines = [f"{features.STATE_ICON[st]} {f.name}", f"מצב: {features.STATE_HE[st]} · {built}",
+                 f"שליטת משתמש: {self.LV_ICON[r['user_control']]} " + {"locked": "נעול", "hide": "הסתרה אישית",
+                                                                       "arrange": "הסתרה וסידור"}[r["user_control"]]]
+        if st == "on" and not reg.is_on(fid):
+            lines.append("⚠️ פעיל אבל לא רץ: תכונה שהוא תלוי בה כבויה.")
+        if r["requires"]:
+            lines.append("תלוי ב: " + ", ".join(f"{features.STATE_ICON[reg.state(k)]}{k}" for k in r["requires"] if reg.has(k)))
+        deps = reg.dependents(fid, only_on=False)
+        if deps:
+            lines.append("תלויים בו: " + ", ".join(deps[:8]) + ("…" if len(deps) > 8 else ""))
+        if r["surfaces"]:
+            lines.append("משטחים: " + " · ".join({"bot": "🤖 בוט", "app": "📱 אפליקציה", "mini": "🧩 מיני",
+                                                  "server": "🖥 שרת"}.get(x, x) for x in r["surfaces"]))
+        if r.get("fail_streak"):
+            lines.append(f"🩺 נכשל {r['fail_streak']} פעמים ברצף: {r['last_error'][:120]}")
+        lines += ["", f.desc, "", "איך בונים: " + f.how[:600]]
         cfg = features.CFG_DEFAULTS.get(fid)
         if cfg:
             lines += ["", "הגדרות: " + ", ".join(f"{k}={flags.cfg(fid, k)}" for k in cfg),
                       f"לשינוי: /feat {fid} <שם> <ערך>"]
-        rows = [[_b("✅ הפעל", f"ad:fs:{fid}:on"), _b("⬜ כבה", f"ad:fs:{fid}:off")],
-                [_b("🚫 בטל", f"ad:fs:{fid}:cancelled"), _b("↩️ ברירת מחדל", f"ad:fs:{fid}:reset")],
-                [_b("⬅️ לרשימה", f"ad:fc:{f.cat}:0")]]
-        await self.say(chat, "\n".join(lines), rows)
+        if note:
+            lines = [note, ""] + lines
+        rows = list(extra or [])
+        if not f.fixed:
+            rows += [[_b("✅ הפעל", f"ad:fs:{fid}:on"), _b("⬜ כבה", f"ad:fs:{fid}:off"), _b("🚫 בטל", f"ad:fs:{fid}:cancelled")],
+                     [_b(("• " if r["user_control"] == lv else "") + ic, f"ad:fv:{fid}:{lv}") for lv, ic in self.LV_ICON.items()]
+                     + [_b("↩️ ברירת מחדל", f"ad:fs:{fid}:reset")]]
+        rows.append([_b("⬅️ לרשימה", f"ad:fc:{f.cat}:0" if st != "cancelled" else "ad:fx:0")])
+        await self.say(chat, "\n".join(lines)[:4000], rows)
 
     async def a_fs(self, uid, chat, arg):
+        """on | off | cancelled | reset, and the follow-ups: ondeps (switch on what it needs too), <state>force
+        (switch off even though others depend on it)."""
+        from .registry import Conflict, HasDependents, NeedsDeps
         fid, _, state = arg.partition(":")
-        if fid not in features.CATALOG:
+        reg = self._reg()
+        if fid not in features.CATALOG or not reg.has(fid):
             return "לא נמצא"
-        flags = self.hub.features
-        flags.reset(fid) if state == "reset" else flags.set_state(fid, state)
+        with_deps, force = state == "ondeps", state.endswith("force")
+        state = "on" if with_deps else state[:-5] if force else state
+        try:
+            if state == "reset":
+                self.hub.features.reset(fid, uid)
+                await self.a_fd(uid, chat, fid)
+                return "חזר לברירת המחדל"
+            res = reg.set_state(fid, state, uid, with_deps=with_deps, force=force)
+        except NeedsDeps as e:
+            await self.a_fd(uid, chat, fid, f"⚠️ להפעלה צריך להפעיל גם: {', '.join(e.needs)}",
+                            [[_b("✅ הפעל יחד עם התלויות", f"ad:fs:{fid}:ondeps")]])
+            return "צריך תלויות"
+        except HasDependents as e:
+            await self.a_fd(uid, chat, fid, f"⚠️ {len(e.dependents)} רעיונות תלויים בו ויפסיקו לרוץ: "
+                                            f"{', '.join(e.dependents[:8])}",
+                            [[_b("כן, לשנות בכל זאת", f"ad:fs:{fid}:{state}force")]])
+            return "יש תלויים"
+        except Conflict as e:
+            await self.a_fd(uid, chat, fid, f"⚠️ {e}")
+            return "התנגשות"
+        except ValueError as e:
+            return str(e)[:150]
+        undo = [[_b("↩️ ביטול השינוי (30 שניות)", f"ad:fu:{res['batch']}")]] if res["changes"] else None
+        note = ""
+        if len(res["changes"]) > 1:
+            note = "✅ הופעלו גם: " + ", ".join(k for k, _, _ in res["changes"] if k != fid)
+        await self.a_fd(uid, chat, fid, note, undo)
+        return features.STATE_HE[reg.state(fid)]
+
+    async def a_fu(self, uid, chat, arg):
+        from .registry import RegistryError
+        try:
+            res = self._reg().undo(arg, uid)
+        except RegistryError as e:
+            return str(e)[:150]
+        if len(res["reverted"]) == 1:
+            await self.a_fd(uid, chat, res["reverted"][0], "↩️ השינוי בוטל")
+        else:
+            await self.a_feat(uid, chat, "")
+        return "בוטל"
+
+    async def a_fv(self, uid, chat, arg):
+        fid, _, lv = arg.partition(":")
+        from .registry import RegistryError
+        try:
+            self._reg().set_level([fid], lv, uid)
+        except RegistryError as e:
+            return str(e)[:150]
         await self.a_fd(uid, chat, fid)
-        return features.STATE_HE[flags.state(fid)]
+        return "הרמה עודכנה"
+
+    async def a_fb(self, uid, chat, arg):
+        """A whole topic on / off (atomic, dependencies switched on with it, undo for 30 seconds)."""
+        from .registry import RegistryError
+        cid, _, state = arg.partition(":")
+        reg = self._reg()
+        keys = [f.id for f in features.CATALOG.values() if f.cat == cid and reg.has(f.id)
+                and reg.state(f.id) != "cancelled" and not f.fixed]
+        try:
+            res = reg.set_many(keys, state, uid, with_deps=True, force=True)
+        except RegistryError as e:
+            return str(e)[:150]
+        await self.say(chat, f"{'✅ הופעלו' if state == 'on' else '⬜ כובו'} {len(res['changes'])} רעיונות ב{features.CATS[cid][0]}.",
+                       [[_b("↩️ ביטול (30 שניות)", f"ad:fu:{res['batch']}")], [_b("⬅️ לרשימה", f"ad:fc:{cid}:0")]])
+        return "בוצע"
+
+    async def a_fx(self, uid, chat, arg):
+        reg = self._reg()
+        items = [f for f in features.CATALOG.values() if reg.has(f.id) and reg.state(f.id) == "cancelled"]
+        n = int(arg) if arg.isdigit() else 0
+        part = items[n * self.PAGE:(n + 1) * self.PAGE]
+        rows = [[_b(f"🚫 {f.name}"[:60], f"ad:fd:{f.id}")] for f in part]
+        nav = []
+        if n > 0:
+            nav.append(_b("◀️", f"ad:fx:{n - 1}"))
+        if (n + 1) * self.PAGE < len(items):
+            nav.append(_b("▶️", f"ad:fx:{n + 1}"))
+        text = (f"🚫 בטלים ({len(items)})\nלא מופיעים ברשימות ולא רצים. שום נתון לא נמחק. לחצו על רעיון כדי להחזיר אותו."
+                if items else "🚫 אין רעיונות בטלים.")
+        await self.say(chat, text, rows + ([nav] if nav else []) + [[_b("⬅️ לנושאים", "ad:feat")]])
+
+    async def a_fh(self, uid, chat, arg):
+        h = self._reg().health()
+        lines = ["🩺 בריאות התכונות", "✅ הכל תקין" if h["ok"] else "⚠️ נמצאו בעיות"]
+        if h["broken_deps"]:
+            lines.append("פעילים בלי התלויות שלהם: " + ", ".join(h["broken_deps"][:10]))
+        if h["conflicts"]:
+            lines.append("התנגשויות: " + ", ".join(f"{a}↔{b}" for a, b in h["conflicts"][:5]))
+        if h["cycles"]:
+            lines.append("מעגלי תלות: " + "; ".join(" → ".join(c) for c in h["cycles"][:3]))
+        for f in h["failing"][:8]:
+            lines.append(f"• {f['key']}: {f['streak']} קריסות ברצף ({f['error'][:80]})")
+        bad = [k for k, ok in h["self_tests"].items() if not ok]
+        if bad:
+            lines.append("בדיקה עצמית נכשלה: " + ", ".join(bad))
+        await self.say(chat, "\n".join(lines), [[_b("🔄 בדוק שוב", "ad:fh"), _b("⬅️ לנושאים", "ad:feat")]])
+
+    async def a_fl(self, uid, chat, arg):
+        rows = self._reg().audit(15)
+        if not rows:
+            return await self.say(chat, "📜 עוד אין שינויים ביומן.", [[_b("⬅️ לנושאים", "ad:feat")]])
+        lines = ["📜 15 השינויים האחרונים"]
+        for r in rows:
+            from . import wave3
+            t = wave3.ago_he(r["ts"])
+            undone = " (בוטל)" if r["undone"] else ""
+            lines.append(f"{t} · {r['kind']} · {r['key']}: {r['old'][:20]} → {r['new'][:20]}{undone}")
+        await self.say(chat, "\n".join(lines)[:4000], [[_b("⬅️ לנושאים", "ad:feat")]])
+
+    async def a_uc(self, uid, chat, arg):
+        """The second layer: may users personalize at all (master, per surface), and the levels."""
+        core = self.hub.core
+        p, lv = core.policy.get(), core.reg.level_counts()
+        onoff = lambda v: "✅" if v == "on" else "⬜"  # noqa: E731
+        lines = ["👤 שליטת משתמש",
+                 f"{onoff(p['master'])} מתג ראשי: {'פתוח' if p['master'] == 'on' else 'סגור (אף משתמש לא יכול להתאים כלום)'}",
+                 f"🔒 {lv['locked']} נעולים · 👁 {lv['hide']} הסתרה · 🎛 {lv['arrange']} הסתרה וסידור", ""]
+        lines += [f"💡 {t}" for t in core.policy.suggestions(3)]
+        sname = {"bot": "🤖 בוט", "app": "📱 אפליקציה", "mini": "🧩 מיני"}
+        rows = [[_b(f"{onoff(p['master'])} מתג ראשי", "ad:ucm:" + ("off" if p["master"] == "on" else "on"))],
+                [_b(f"{onoff(p['per_surface'][s])} {n}", f"ad:ucs:{s}:" + ("off" if p['per_surface'][s] == "on" else "on"))
+                 for s, n in sname.items()],
+                [_b("🔒 נעול הכל", "ad:ucp:locked"), _b("👁 מתון", "ad:ucp:moderate")],
+                [_b("🎛 חופשי", "ad:ucp:free"), _b("↩️ ההצעה", "ad:ucp:suggested")]]
+        ucx = core.ucx
+        if core.reg.is_on("adv_uc_request_access"):
+            n = len(ucx.requests())
+            rows.append([_b(f"🙋 בקשות שליטה ({n})", "ad:ucr")])
+        if core.reg.is_on("adv_uc_presets") and any(p_["name"] == "_before" for p_ in ucx.presets()):
+            rows.append([_b("↩️ חזרה למצב שלפני הפריסט", "ad:ucp:_before")])
+        rows.append([_b("⬅️ לנושאים", "ad:feat")])
+        await self.say(chat, "\n".join(lines), rows)
+
+    async def a_ucm(self, uid, chat, arg):
+        self.hub.core.policy.set(uid, master=arg)
+        await self.a_uc(uid, chat, "")
+        return "עודכן"
+
+    async def a_ucs(self, uid, chat, arg):
+        s, _, v = arg.partition(":")
+        from .registry import RegistryError
+        try:
+            self.hub.core.policy.set(uid, per_surface={s: v})
+        except RegistryError as e:
+            return str(e)[:150]
+        await self.a_uc(uid, chat, "")
+        return "עודכן"
+
+    async def a_ucr(self, uid, chat, arg):
+        reqs = self.hub.core.ucx.requests()
+        if not reqs:
+            return await self.say(chat, "🙋 אין בקשות שליטה ממתינות.", [[_b("⬅️ חזרה", "ad:uc")]])
+        rows = []
+        for r in reqs[:8]:
+            rows.append([_b(f"👁 {r['user_id']} · {r['name']}"[:60], f"uca:{r['id']}:y"), _b("✋", f"uca:{r['id']}:n")])
+        await self.say(chat, f"🙋 {len(reqs)} בקשות שליטה. 👁 מאשר הסתרה, ✋ דוחה.", rows + [[_b("⬅️ חזרה", "ad:uc")]])
+
+    async def a_ucp(self, uid, chat, arg):
+        from .registry import RegistryError
+        try:
+            res = self.hub.core.ucx.apply(arg, uid)
+        except RegistryError as e:
+            return str(e)[:150]
+        await self.say(chat, f"✅ הפריסט הוחל: {res['changed']} רעיונות שינו רמה.",
+                       [[_b("↩️ ביטול (30 שניות)", f"ad:fu:{res['batch']}")], [_b("⬅️ חזרה", "ad:uc")]])
+        return "הוחל"
 
     async def feat_command(self, uid, chat, rest):
         """/feat | /feat <id> | /feat <id> on|off|cancel|reset | /feat <id> <setting> <value>"""
@@ -198,9 +407,9 @@ class AdminUI:
         alias = {"on": "on", "off": "off", "cancel": "cancelled", "cancelled": "cancelled", "פעיל": "on", "כבוי": "off", "בטל": "cancelled"}
         try:
             if arg in alias:
-                self.hub.features.set_state(fid, alias[arg])
+                return await self.a_fs(uid, chat, f"{fid}:{alias[arg]}")
             elif arg == "reset":
-                self.hub.features.reset(fid)
+                self.hub.features.reset(fid, uid)
             elif len(parts) == 3:
                 self.hub.features.set_cfg(fid, **{parts[1]: parts[2]})
             else:

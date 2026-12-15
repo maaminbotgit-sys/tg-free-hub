@@ -129,7 +129,8 @@ class TgUser:
         ent, chat_id, title = await self.resolve(ref)
         db = self.hub.db
         store.upsert_group(db, chat_id, title, getattr(ent, "username", "") or "")
-        start = store.last_id(db, chat_id)
+        from .. import features as _f
+        start = store.last_id(db, chat_id) if _f.on("scan_resume") else 0      # scan_resume: go on from the last message
 
         async def sink(batch):
             return store.insert_batch(db, chat_id, batch)
@@ -305,9 +306,12 @@ class TgUser:
         async def on_new(event):
             try:
                 chat_id = event.chat_id
-                if chat_id in self.live_chats and event.message:
+                gx = getattr(self.hub, "groups", None)
+                if chat_id in self.live_chats and event.message and not (gx and gx.paused(chat_id)):
                     msg = normalize_message(event.message, chat_id)
                     store.insert_batch(self.hub.db, chat_id, [msg])
+                    if gx:
+                        await gx.on_new_message(chat_id, event.message, msg)      # channel_forward_rules
             except Exception:  # noqa: BLE001 - never let a bad message kill the listener
                 log.exception("live store failed")
 

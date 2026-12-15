@@ -47,7 +47,7 @@ async def main() -> None:
         if s.ai_keys_seed and not db.meta_get("seeded"):
             router.seed(s.ai_keys_seed)
             db.meta_set("seeded", "1")
-        await setup_commands(tg, s.admin_ids, s.apk_access == "users")
+        await setup_commands(tg, s.admin_ids, s.apk_access == "users", core=hub.core)
         me = await tg.call("getMe")
         log.info("bot @%s is running (polling). Ctrl+C to stop.", me.get("username"))
         admin = sorted(s.admin_ids)[0]

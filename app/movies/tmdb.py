@@ -6,6 +6,7 @@ https://www.themoviedb.org/settings/api . Stored encrypted (/settmdb) or in TMDB
 import asyncio
 import difflib
 import re
+import time
 
 from .parse import norm
 
@@ -18,10 +19,18 @@ class TMDBError(Exception):
 
 
 def img(path: str, size: str = "w342") -> str:
+    if path and path.startswith("http://"):              # bug_poster_http: the mini app (https) does not load http pictures
+        return "https://" + path[7:]
+    if path and path.startswith("http"):
+        return path
     return f"{IMG}{size}{path}" if path else ""
 
 
 class TMDB:
+    slow_until = 0.0
+    last_ok = 0.0                 # adv_banner_health_lights: when TMDB last answered fine / failed
+    last_fail: tuple = (0.0, "")
+
     def __init__(self, client, key: str, concurrency: int = 6):
         self.client = client
         self.key = key.strip()
@@ -38,10 +47,21 @@ class TMDB:
         async with self.sem:
             for attempt in range(4):
                 r = await self.client.get(f"{API}{path}?{q}", headers=headers, timeout=20)
-                if r.status_code == 429:
-                    await asyncio.sleep(1.5 * (attempt + 1))
+                if r.status_code == 429:                     # bug_tmdb_ratelimit: wait as long as TMDB asks, and slow down for a while
+                    try:
+                        ra = float((getattr(r, "headers", {}) or {}).get("retry-after") or 0)
+                    except (TypeError, ValueError):
+                        ra = 0
+                    TMDB.slow_until = time.time() + 30
+                    await asyncio.sleep(min(max(ra, 1.5 * (attempt + 1)), 20))
                     continue
                 break
+            if time.time() < TMDB.slow_until:
+                await asyncio.sleep(0.4)
+        if r.status_code == 200:
+            TMDB.last_ok = time.time()
+        else:
+            TMDB.last_fail = (time.time(), str(r.status_code))
         if r.status_code in (401, 403):
             raise TMDBError("מפתח TMDB לא תקף. בדוק אותו ושלח שוב /settmdb")
         if r.status_code != 200:

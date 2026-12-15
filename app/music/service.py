@@ -80,6 +80,8 @@ class Music:
         self.tasks: dict[str, dict] = {}        # imports from links, followed by the app
         self.lyrics = Lyrics(self.db, lambda: self.http)
         self._bridges: dict[int, asyncio.Future] = {}
+        from .extras import MusicExtras
+        self.x = MusicExtras(self)             # wave 5: playlists, discovery, tags, admin tools
 
     @property
     def http(self):
@@ -248,7 +250,8 @@ class Music:
     # ================================================================== who may bring new songs from YouTube
     @staticmethod
     def today() -> str:
-        return time.strftime("%Y-%m-%d")
+        from .. import features
+        return features.today()                              # bug_music_quota_reset: the day starts at midnight in Israel
 
     def used_today(self, uid: int) -> int:
         r = self.db.one("SELECT fetches FROM music_usage WHERE user_id=? AND day=?", (uid, self.today()))
@@ -265,6 +268,13 @@ class Music:
         admin = self.hub.is_admin(uid)
         mode = getattr(s, "music_youtube", "all")
         quota = 0 if admin else int(getattr(s, "music_daily_quota", 20) or 0)
+        cm = getattr(self.hub, "community", None)
+        if quota and cm:
+            quota += cm.quota_bonus(uid)                     # trial_period / referral_rewards
+        adm = getattr(self.hub, "admin", None)
+        own = adm.quota_override(uid, "songs") if adm and not admin else None
+        if own is not None:                                  # personal_quota (0 = no limit)
+            quota = own
         allowed = mode == "all" or (mode == "admins" and admin)
         used = self.used_today(uid)
         return {"youtube": allowed, "mode": mode, "quota": quota, "used": used,
@@ -369,7 +379,8 @@ class Music:
         status = r["status"]
         if status == "fetching" and r["id"] not in self._fetching:
             status = "new"                              # a fetch that was cut by a restart
-        return {"id": r["id"], "deezer_id": r["deezer_id"], "title": r["title"], "artist": r["artist"], "album": r["album"],
+        from .extras import clean_title
+        return {"id": r["id"], "deezer_id": r["deezer_id"], "title": clean_title(r["title"]), "artist": r["artist"], "album": r["album"],
                 "duration": r["duration"], "cover": r["cover"], "status": status, "ready": status == "ready",
                 "error": r["error"] if status == "failed" else "", "size": r["size"], "liked": liked,
                 "downloaded": downloaded or [], "yt": bool(r["yt_id"])}
@@ -540,6 +551,7 @@ class Music:
     # ================================================================== listening
     def played(self, uid: int, tid: int) -> None:
         self.db.x("UPDATE music_tracks SET plays=plays+1 WHERE id=?", (tid,), mark_dirty=False)
+        self.x.record_play(uid, tid)
         self.db.x("INSERT INTO music_recent(user_id,track_id,at) VALUES(?,?,?) ON CONFLICT(user_id,track_id) "
                   "DO UPDATE SET at=excluded.at", (uid, tid, time.time()), mark_dirty=False)
         self.db.x("DELETE FROM music_recent WHERE user_id=? AND track_id NOT IN (SELECT track_id FROM music_recent "
@@ -554,7 +566,8 @@ class Music:
             and self.hub.is_allowed(uid)
 
     def stream_url(self, tid: int, uid: int) -> str:
-        exp = int(time.time()) + SIG_TTL
+        from .. import features
+        exp = int(time.time()) + (1800 if features.on("signed_urls") else SIG_TTL)       # signed_urls (wave 8): shorter-lived links
         return f"/api/music/stream/{tid}?u={uid}&e={exp}&t={self.sig('s', tid, uid, exp)}"
 
     def download_url(self, tid: int, uid: int, fmt: str, bitrate: int) -> str:

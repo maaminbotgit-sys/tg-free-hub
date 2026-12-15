@@ -26,7 +26,7 @@ from .jobs import JobError, Jobs
 from .movies import MovieError
 from .upkeep import apk_loop as _apk_loop, catalog_loop as _catalog_loop, startup_models as _startup_models
 from .version import APP_VERSION
-from .security import make_token, new_code, read_token, validate_init_data
+from .security import make_token, new_code, read_token, read_token_full, validate_init_data
 from .media.common import MediaError
 from .phone.agent import PhoneError
 from .polling import poll_loop, setup_commands as _setup_commands
@@ -148,12 +148,6 @@ class TmdbReq(BaseModel):
     key: str
 
 
-class FeatureReq(BaseModel):
-    state: str | None = None        # on | off | cancelled
-    reset: bool = False
-    cfg: dict | None = None
-
-
 class OtpReq(BaseModel):
     user_id: int
 
@@ -175,6 +169,8 @@ def create_app(settings: Settings | None = None, client: httpx.AsyncClient | Non
         router = AIRouter(db, s.secret_key, http, s.ai_timeout)
         hub = Hub(s, db, tg, router)
         hub.jobs = Jobs(hub)
+        if client is None and features.on("request_timeouts"):     # wave 8: one timeout for every outside call
+            http.timeout = httpx.Timeout(30.0, connect=10.0)
         app.state.hub = hub
         app.state.bot = Bot(hub)
         await hub.selfdev.boot()
@@ -187,32 +183,83 @@ def create_app(settings: Settings | None = None, client: httpx.AsyncClient | Non
             log.info("seeded %d AI keys", n)
 
         from . import tmpclean
-        bg = [asyncio.create_task(_startup_models(hub)), asyncio.create_task(_catalog_loop(hub)),
+        stag = 60 if features.on("startup_stagger") else 0         # wave 8: the bot answers first, heavy loops start later
+
+        async def later(coro, delay=stag):
+            if delay:
+                await asyncio.sleep(delay)
+            return await coro
+        bg = [asyncio.create_task(_startup_models(hub)), asyncio.create_task(later(_catalog_loop(hub))),
               asyncio.create_task(_apk_loop(hub)), asyncio.create_task(tmpclean.loop(hub))]
         if s.bot_token:
+            bg.append(asyncio.create_task(hub.music_follow_loop()))
+            bg.append(asyncio.create_task(hub.community.loop()))     # wave 6: digests, disk, daily summary, quotes, channel news
+            bg.append(asyncio.create_task(hub.notifs.loop()))        # wave 6 D: scheduled messages, reminders, user digests
+            bg.append(asyncio.create_task(later(hub.groups.loop())))  # wave 7 A: scheduled scans, new groups
+            bg.append(asyncio.create_task(hub.perf.loop()))          # wave 8 B: guards, file checks, cache prune
+            bg.append(asyncio.create_task(hub.more.loop()))          # wave 7 C: scheduled broadcasts
+            bg.append(asyncio.create_task(hub.aix.loop()))           # wave 8 A: weekly digests, night mood tags
+            bg.append(asyncio.create_task(hub.adv.loop()))           # wave 9: schedules of switches, hourly snapshots
+            bg.append(asyncio.create_task(hub.advm.loop()))          # wave 9 B: temporary switches, daily active users
+            bg.append(asyncio.create_task(hub.advc.loop()))          # wave 9 C: git sync, the weekly sunset report
+            bg.append(asyncio.create_task(hub.advd.loop()))          # wave 9 D: rollouts, experiments, pruning
+            bg.append(asyncio.create_task(later(hub.advd.canary_loop())))   # wave 9 D: the canary bot (only with a token)
             bg.append(asyncio.create_task(hub.updater.report_on_start()))
             bg.append(asyncio.create_task(hub.selfsync.loop()))
         if s.admin_ids:
             bg.append(asyncio.create_task(hub.tguser.resume_live()))
             bg.append(asyncio.create_task(app.state.bot.remote.announce_restart()))
             bg.append(asyncio.create_task(hub.cards.orphans()))     # cards that were live before the restart
-            bg.append(asyncio.create_task(hub.tguser.autosync(sorted(s.admin_ids)[0])))
+            bg.append(asyncio.create_task(later(hub.tguser.autosync(sorted(s.admin_ids)[0]))))
         if s.bot_token and s.public_url:
-            bg.append(asyncio.create_task(_setup_telegram(s, tg)))
+            bg.append(asyncio.create_task(_setup_telegram(s, tg, hub.core)))
         elif s.bot_token:  # no public URL: long polling (Termux / home PC)
-            bg.append(asyncio.create_task(_setup_commands(tg, s.admin_ids, s.apk_access == "users")))
+            bg.append(asyncio.create_task(_setup_commands(tg, s.admin_ids, s.apk_access == "users", core=hub.core)))
             bg.append(asyncio.create_task(poll_loop(app.state.bot, tg)))
         if s.bot_token and s.admin_ids:
             bg.append(asyncio.create_task(_backup_loop(app)))
+        if features.on("config_schema"):                              # wave 8: settings that cannot work, said at start
+            from .devtools import validate_settings
+            issues = [i for i in validate_settings(s) if i["level"] == "bad"]
+            for i in issues:
+                log.error("config: %s: %s", i["name"], i["detail"])
+            if issues and s.bot_token and s.admin_ids:
+                bg.append(asyncio.create_task(later(hub.notify_admins("⚙️ הגדרות שלא יעבדו:\n" + "\n".join(f"• {i['name']}: {i['detail']}" for i in issues)), 90)))
+        if s.secret_key in ("dev-secret-change-me", "") or len(s.secret_key) < 16:      # bug_default_secret
+            log.error("SECRET_KEY is the default / too short: tokens can be forged. Set a random SECRET_KEY.")
+            if s.bot_token and s.admin_ids and s.public_url:
+                bg.append(asyncio.create_task(later(hub.notify_admins(
+                    "🔴 SECRET_KEY הוא עדיין ברירת המחדל (או קצר מדי): אפשר לזייף כניסות לאפליקציה. הגדירו מחרוזת אקראית ארוכה "
+                    "במשתנה SECRET_KEY. שימו לב: מפתחות ה-AI השמורים מוצפנים במפתח הנוכחי, אחרי ההחלפה צריך להוסיף אותם שוב."), 120)))
         yield
+        try:                                                      # graceful_shutdown (wave 8): what was running is remembered
+            hub.perf.save_shutdown()
+        except Exception as e:  # noqa: BLE001
+            log.warning("shutdown save: %s", e)
         for t in bg:
             t.cancel()
         if client is None:
             await http.aclose()
 
     app = FastAPI(title="TG Free Hub", lifespan=lifespan, docs_url=None, redoc_url=None)
-    app.add_middleware(CORSMiddleware, allow_origins=s.cors_origins, allow_methods=["*"],
-                       allow_headers=["*"], allow_credentials=False)
+    from .perf_web import FeatureGZip, PerfASGI
+    from .sec_web import SecurityASGI
+    from .adv_c_web import FeatureLimitASGI
+    app.add_middleware(FeatureLimitASGI)                          # wave 9 C: a request ceiling and a time budget per idea
+    app.add_middleware(PerfASGI)                                  # latency_metrics + api_response_cache (wave 8)
+    try:                                                          # gzip_responses (wave 8): only while the switch is on
+        import starlette.middleware.gzip  # noqa: F401 - FeatureGZip builds on it
+        app.add_middleware(FeatureGZip)
+    except Exception:  # noqa: BLE001
+        pass
+    app.add_middleware(SecurityASGI)                              # wave 8 C: headers, scraping, limits, hidden errors
+    try:                                                          # cors_tighten (wave 8): the wide list, or only the bot's own address
+        from .sec_web import FeatureCORS
+        import starlette.middleware.cors  # noqa: F401 - FeatureCORS builds on it
+        app.add_middleware(FeatureCORS, wide=s.cors_origins, public_url=s.public_url)
+    except Exception:  # noqa: BLE001
+        app.add_middleware(CORSMiddleware, allow_origins=s.cors_origins, allow_methods=["*"],
+                           allow_headers=["*"], allow_credentials=False)
     hub_of = lambda request: request.app.state.hub  # noqa: E731
 
     # ------------------------------------------------------------ auth
@@ -233,24 +280,101 @@ def create_app(settings: Settings | None = None, client: httpx.AsyncClient | Non
             u = validate_init_data(x_init_data, s.bot_token)
             uid = u.get("id") if u else None
         elif authorization and authorization.lower().startswith("bearer "):
-            uid = read_token(s.secret_key, authorization[7:].strip())
+            full = read_token_full(s.secret_key, authorization[7:].strip())
+            uid = full[0] if full else None
+            if not full:
+                hub.admin.login_attempt("token", "?", False, "טוקן לא תקין או שפג")         # login_attempts
+            if full and not hub.account.token_ok(full[0], full[1]):          # logout_all
+                raise HTTPException(401, "יצאת מכל המכשירים. צריך להיכנס מחדש.")
+            why = hub.sec.token_ok(full[0], full[1]) if full else ""          # session_expiry / token_rotation (wave 8)
+            if why:
+                raise HTTPException(401, why)
+            if full and (features.on("suspicious_login") or features.on("dup_account_guard")):
+                hub._spawn(hub.sec.on_app_seen(full[0], request))
+            if full and not hub.admin.touch_session(full[0], authorization[7:].strip(), request.headers.get("user-agent", "")):
+                raise HTTPException(401, "המכשיר הזה נותק מהחשבון. צריך להיכנס מחדש.")   # device_sessions
         if not uid:
             raise HTTPException(401, "לא מחובר")
         if not hub.is_allowed(uid):
             raise HTTPException(403, "אין לך הרשאה")
         if features.on("maintenance_mode") and not hub.is_admin(uid):
             raise HTTPException(503, str(features.cfg("maintenance_mode", "text")))
+        target = hub.more.view_target(uid, request.headers.get("x-view-as"))          # view_as_user (wave 7): read only
+        if target is not None:
+            if getattr(request, "method", "GET") not in ("GET", "HEAD"):
+                raise HTTPException(403, "👁 במצב צפייה כמשתמש אפשר רק להסתכל. צא מהמצב כדי לפעול.")
+            hub.account.bind(target, None)
+            return {"id": target, "is_admin": False, "viewer": uid}
+        hub.account.bind(uid, request.headers.get("x-profile"))              # multi_profiles (kids profile -> kids filter)
+        hub.account.touch(uid)
         return {"id": uid, "is_admin": hub.is_admin(uid)}
 
-    async def admin_user(user: dict = Depends(current_user)) -> dict:
+    def _gate(request: Request, uid: int) -> None:
+        """wave 8: admin_allowlist, csrf_admin, admin_2step, two_admin_approval, admin_action_confirm."""
+        g = hub_of(request).sec.admin_gate(uid, getattr(request, "method", "GET"), getattr(getattr(request, "url", None), "path", ""),
+                                           dict(getattr(request, "headers", {}) or {}))
+        if g:
+            raise HTTPException(g[0], g[1])
+
+    async def admin_user(request: Request, user: dict = Depends(current_user)) -> dict:
         if not user["is_admin"]:
             raise HTTPException(403, "למנהלים בלבד")
+        _gate(request, user["id"])
+        if getattr(request, "method", "GET") not in ("GET", "HEAD"):          # audit_log: who changed what, when
+            hub_of(request).admin.audit(user["id"], f"{request.method} {request.url.path}")
+        return user
+
+    async def editor_user(request: Request, user: dict = Depends(current_user)) -> dict:
+        """roles: a content editor may use the catalog tools (an admin too)."""
+        hub = hub_of(request)
+        if not user["is_admin"] and not hub.admin.can_edit(user["id"]):
+            raise HTTPException(403, "לעורכי תוכן ולמנהלים בלבד")
+        _gate(request, user["id"])
+        if getattr(request, "method", "GET") not in ("GET", "HEAD"):
+            hub.admin.audit(user["id"], f"{request.method} {request.url.path}")
         return user
 
     from .apk.web import register as _register_apk
     _register_apk(app, hub_of, current_user)          # /api/apk/* for web/apk.html
     from .music.web import register as _register_music
+    from .music.web_extra import register as _register_music_x
+    _register_music_x(app, hub_of, current_user, admin_user)   # wave 5: /api/music/* extras (before the old routes)
     _register_music(app, hub_of, current_user)        # /api/music/* for web/music.html, /api/prefs/download
+    from .registry.web import register as _register_core
+    _register_core(app, hub_of, current_user, admin_user)
+    from .community_web import register as _register_community
+    _register_community(app, hub_of, current_user, admin_user)      # wave 6 A
+    from .account_web import register as _register_account
+    _register_account(app, hub_of, current_user, admin_user)        # wave 6 D
+    from .groups_web import register as _register_groups
+    _register_groups(app, hub_of, admin_user)                       # wave 7 A (before /api/admin/groups/{chat_id})
+    from .apk_x_web import register as _register_apkx
+    _register_apkx(app, hub_of, current_user, admin_user)           # wave 10: /api/app/apps, /api/client-log, push, assetlinks
+    from .adv_d_web import register as _register_advd
+    _register_advd(app, hub_of, current_user, admin_user)           # wave 9 D: /api/admin/advd/*, /api/ui/heat|trail
+    from .adv_c_web import register as _register_advc
+    _register_advc(app, hub_of, current_user, admin_user)           # wave 9 C: /api/admin/advc/*, /api/ext/*, /api/public/features
+    from .adv_more_web import register as _register_advm
+    _register_advm(app, hub_of, current_user, admin_user)           # wave 9 B: /api/admin/advm/*, /api/ui/*
+    from .adv_web import register as _register_adv
+    _register_adv(app, hub_of, current_user, admin_user)            # wave 9: /api/admin/adv/*
+    from .dev_web import register as _register_dev
+    _register_dev(app, hub_of, current_user, admin_user)            # wave 8 D: /metrics, the developer tab
+    from .sec_web import register as _register_sec
+    _register_sec(app, hub_of, current_user, admin_user)            # wave 8 C: security and privacy
+    from .perf_web import register as _register_perf
+    _register_perf(app, hub_of, current_user, admin_user)           # wave 8 B: pictures, server status
+    from .ai_x_web import register as _register_aix
+    _register_aix(app, hub_of, current_user, admin_user)            # wave 8 A: AI and smarts
+    from .admin_more_web import register as _register_more
+    _register_more(app, hub_of, admin_user)                         # wave 7 C + D (before /api/admin/broadcast/{bid})
+    from .admin_web import register as _register_adminx
+    _register_adminx(app, hub_of, admin_user)                       # wave 7 B: the 🛠 tools tab
+    from .movies.search_web import register as _register_search
+    _register_search(app, hub_of, current_user)                   # wave 6 C (before /api/movies/{mid})
+    from .movies.web_extra import register as _register_mv, register_admin_tools as _register_mv_admin
+    _register_mv_admin(app, hub_of, current_user, editor_user)  # wave 4 B: catalog tools (editors too, wave 7 roles)
+    _register_mv(app, hub_of, current_user, admin_user)        # wave 4: /api/movies/* personal, discovery, extras   # /api/ui-manifest, /api/admin/features|layouts|user-control, /api/me/prefs
 
     # ------------------------------------------------------------ public
     @app.get("/health")
@@ -319,12 +443,22 @@ def create_app(settings: Settings | None = None, client: httpx.AsyncClient | Non
     @app.get("/api/auth/link/{code}")
     async def auth_link_poll(code: str, request: Request):
         hub: Hub = hub_of(request)
+        wait = hub.sec.login_allowed(request)                                          # ip_throttle_login (wave 8)
+        if wait:
+            raise HTTPException(429, f"יותר מדי ניסיונות כניסה שנכשלו. נסו שוב בעוד {int(wait // 60) + 1} דקות.")
         try:
             r = applogin.poll(hub.db, code, s.secret_key, hub.is_allowed)
         except applogin.LoginError as e:
+            hub.admin.login_attempt("app_link", code[:8], False, str(e))                 # login_attempts
+            if e.status in (400, 403, 404):
+                hub.sec.login_failed(request)
             raise HTTPException(e.status, str(e))
         if r["status"] == "ok":
-            r["is_admin"] = hub.is_admin(r.pop("user_id"))
+            uid = r.pop("user_id")
+            hub.admin.login_attempt("app_link", str(uid), True)
+            r["is_admin"] = hub.is_admin(uid)
+        elif r["status"] == "denied":
+            hub.admin.login_attempt("app_link", code[:8], False, "נדחה בבוט")
         return r
 
     # ------------------------------------------------------------ user API
@@ -338,26 +472,6 @@ def create_app(settings: Settings | None = None, client: httpx.AsyncClient | Non
         fl = hub_of(request).features
         return {"flags": fl.public(), "welcome": fl.on("custom_welcome"), "credits": fl.on("credits_footer")}
 
-    @app.get("/api/admin/features")
-    async def admin_features(request: Request, user: dict = Depends(admin_user)):
-        fl = hub_of(request).features
-        return {"cats": [{"id": k, "title": v[0]} for k, v in features.CATS.items()], "items": fl.view(), "counts": fl.counts()}
-
-    @app.post("/api/admin/features/{fid}")
-    async def admin_feature_set(fid: str, body: FeatureReq, request: Request, user: dict = Depends(admin_user)):
-        fl = hub_of(request).features
-        try:
-            if body.reset:
-                fl.reset(fid)
-            if body.state:
-                fl.set_state(fid, body.state)
-            if body.cfg:
-                fl.set_cfg(fid, **body.cfg)
-        except KeyError:
-            raise HTTPException(404, "רעיון לא מוכר")
-        except ValueError as e:
-            raise HTTPException(400, str(e))
-        return next(i for i in fl.view() if i["id"] == fid)
 
     @app.get("/api/me")
     async def me(request: Request, user: dict = Depends(current_user)):
@@ -390,8 +504,11 @@ def create_app(settings: Settings | None = None, client: httpx.AsyncClient | Non
         text = body.message.strip()[:4000]
         if not text:
             raise HTTPException(400, "הודעה ריקה")
+        from .ai_x import AILimit
         try:
             return await hub.chat(user["id"], text)
+        except AILimit as e:                                     # ai_rate_limit_user (wave 8)
+            raise HTTPException(429, str(e))
         except RateLimited:
             raise HTTPException(429, "יותר מדי הודעות. נסה שוב בעוד דקה.")
         except AllProvidersFailed as e:
@@ -582,26 +699,69 @@ def create_app(settings: Settings | None = None, client: httpx.AsyncClient | Non
     async def movies_home(request: Request, user: dict = Depends(current_user)):
         hub: Hub = hub_of(request)
         out = await asyncio.to_thread(hub.movies.home)
+        if request.query_params.get("first") and features.on("home_progressive"):   # wave 8: the top first, the rest after
+            out = dict(out, rows=out.get("rows", [])[:2], partial=True)
         out["is_admin"] = user["is_admin"]
         out["can_send_groups"] = hub.tguser.configured()
-        return out
+        return hub.more.demo(user["id"], out)                     # wave 7: demo_mode
 
-    @app.get("/api/movies/browse")
-    async def movies_browse(request: Request, q: str = "", genre: int = 0, group: str = "", type: str = "",
-                            sort: str = "new", offset: int = 0, limit: int = 30, user: dict = Depends(current_user)):
+    @app.get("/api/movies/surprise")
+    async def movies_surprise(request: Request, user: dict = Depends(current_user)):
+        from . import wave3
+        if not features.on("surprise_me"):
+            raise HTTPException(404, "התכונה כבויה כרגע")
+        r = await asyncio.to_thread(wave3.surprise, hub_of(request).db, user["id"])
+        return r or {"id": 0}
+
+    @app.get("/api/movies/resolve")
+    async def movies_resolve(request: Request, url: str = "", user: dict = Depends(current_user)):
+        from . import wave3
+        if not features.on("paste_to_search"):
+            raise HTTPException(404, "התכונה כבויה כרגע")
+        return {"id": await wave3.resolve_link(hub_of(request), url[:300])}
+
+    @app.post("/api/feedback")
+    async def feedback(body: ChatReq, request: Request, user: dict = Depends(current_user)):
+        if not features.on("quick_feedback_btn"):
+            raise HTTPException(404, "התכונה כבויה כרגע")
+        text = " ".join(body.message.split())[:1000]
+        if len(text) < 2:
+            raise HTTPException(400, "ההודעה ריקה")
         hub: Hub = hub_of(request)
-        return await asyncio.to_thread(hub.movies.browse, q[:100], genre or None, group[:30], type, sort,
-                                       max(offset, 0), limit)
+        try:
+            hub.rate_limit(-abs(user["id"]) - 10**12, 5)      # up to 5 a minute, separately from the AI limit
+        except RateLimited:
+            raise HTTPException(429, "שלחת הרבה משובים. נסה שוב בעוד דקה.")
+        if features.on("feedback_form"):                  # wave 6: kept in the admin's list too
+            try:
+                hub.community.add_feedback(user["id"], text)
+            except ValueError:
+                pass
+        await hub.notify_admins(f"💬 משוב ממשתמש {user['id']}:\n{text}")
+        return {"ok": True}
 
     @app.get("/api/movies/item/{mid}")
     async def movies_item(mid: int, request: Request, user: dict = Depends(current_user)):
-        it = hub_of(request).movies.item(mid)
+        hub: Hub = hub_of(request)
+        it = hub.movies.item(mid)
         if not it:
             raise HTTPException(404, "הכותר לא נמצא")
-        return it
+        if hub.sec.age_needed(user["id"], mid):                    # age_gate (wave 8): 18+ titles ask once
+            return {"id": mid, "title": it["title"], "type": it["type"], "age_gate": True, "sources": [], "seasons": []}
+        if not user["is_admin"] or not features.on("movie_notes"):
+            it.pop("note", None)                       # internal notes: admins only
+        if features.on("pick_quality_auto") and it.get("sources") and it["type"] != "series":
+            from . import prefs as dlprefs
+            best = hub.movies.personal.best_source(it["sources"], str(dlprefs.get(hub, user["id"]).get("video", "")) + "p")
+            it["preferred"] = best["id"] if best else None
+        return hub.more.demo(user["id"], hub.account.sort_sources(user["id"], it))   # content_lang_pref (wave 6), demo_mode (wave 7)
 
     @app.post("/api/movies/send")
     async def movies_send(body: MovieSend, request: Request, user: dict = Depends(current_user)):
+        hub_ = hub_of(request)
+        srow = hub_.db.one("SELECT movie_id FROM movie_sources WHERE id=?", (body.source_id,))
+        if srow and hub_.sec.age_needed(user["id"], srow["movie_id"]):
+            raise HTTPException(403, "צריך לאשר גיל 18+ לפני שליחה של הכותר הזה.")
         try:
             name = await hub_of(request).movies.send(body.source_id, user["id"])
         except MovieError as e:
@@ -812,26 +972,30 @@ def create_app(settings: Settings | None = None, client: httpx.AsyncClient | Non
 
 
 # ---------------------------------------------------------------- background jobs
-async def _setup_telegram(s: Settings, tg: TG) -> None:
+async def _setup_telegram(s: Settings, tg: TG, core=None) -> None:
     try:
         await tg.call("setWebhook", url=s.public_url + s.webhook_path, secret_token=s.webhook_secret,
-                      allowed_updates=["message", "callback_query", "channel_post", "my_chat_member"],
+                      allowed_updates=["message", "callback_query", "channel_post", "my_chat_member", "inline_query", "poll_answer"],
                       drop_pending_updates=True)
         await tg.call("setChatMenuButton", menu_button={
             "type": "web_app", "text": "🎬 סרטים", "web_app": {"url": s.public_url + "/movies.html"}})
         log.info("webhook set to %s", s.public_url + s.webhook_path)
     except TGError as e:
         log.error("telegram setup failed: %s", e)
-    await _setup_commands(tg, s.admin_ids, s.apk_access == "users")
+    await _setup_commands(tg, s.admin_ids, s.apk_access == "users", core=core)
 
 
 async def _backup_loop(app: FastAPI) -> None:
     """Free hosts wipe the disk on restart. Every 30 min, if something changed, DM a backup to the first admin."""
     hub: Hub = app.state.hub
-    admin = sorted(hub.s.admin_ids)[0]
     while True:
         await asyncio.sleep(1800)
+        if not hub.s.admin_ids:                   # bug_backup_noadmin: no admin (any more) -> nobody to send to, no crash
+            continue
+        admin = sorted(hub.s.admin_ids)[0]
         try:
+            if await hub.admin.daily_backup(app.state.bot):        # daily_auto_backup: once a day, the last 7 kept
+                continue
             if hub.db.dirty:
                 await app.state.bot.send_backup(admin)
         except Exception as e:  # noqa: BLE001

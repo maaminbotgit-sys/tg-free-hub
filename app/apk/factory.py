@@ -333,10 +333,15 @@ class Factory(MiniAppMixin):
         except (ValueError, json.JSONDecodeError):
             return None
 
-    @staticmethod
-    def _tpl(row, version: str) -> dict:
+    def _tpl(self, row, version: str) -> dict:
         d = dict(row)
         d["asset"] = naming.asset_name(row["slug"], version)
+        ax = getattr(self.hub, "apkx", None)
+        if ax is not None:                         # wave 10: the bot's own apps get the native switches that are on
+            try:
+                d.update(ax.native_config(row))
+            except Exception:  # noqa: BLE001 - a problem here never stops a build
+                pass
         return d
 
     # ================================================================== create
