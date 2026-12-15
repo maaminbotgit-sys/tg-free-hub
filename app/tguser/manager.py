@@ -88,13 +88,17 @@ class TgUser:
         return {"connected": True, "name": name, "username": getattr(me, "username", "") or "", "id": me.id}
 
     # ------------------------------------------------------------------ groups
-    async def list_groups(self, limit: int = 60) -> list[dict]:
+    async def list_groups(self, limit: int = 60, scan: int = 300) -> list[dict]:
+        """The account's groups and channels (newest activity first). scan: how many dialogs to look through."""
         c = await self.client()
         out = []
-        async for d in c.iter_dialogs(limit=300):
+        async for d in c.iter_dialogs(limit=scan):
             if getattr(d, "is_group", False) or getattr(d, "is_channel", False):
+                ent = getattr(d, "entity", None)
                 out.append({"id": d.id, "title": d.name or "", "channel": bool(getattr(d, "is_channel", False)
-                                                                              and not getattr(d, "is_group", False))})
+                                                                              and not getattr(d, "is_group", False)),
+                            "username": getattr(ent, "username", "") or "",
+                            "members": getattr(ent, "participants_count", None)})
                 if len(out) >= limit:
                     break
         return out

@@ -157,7 +157,9 @@ LIVE = {"feature_flags_core", "title_clean_extra", "title_split_dual", "search_t
         # wave 3 ideas that waited for the APK pipeline
         "shortcuts_home_screen", "share_target", "splash_branding",
         # 2.29.0
-        "panel_prev_next"}
+        "panel_prev_next",
+        # 2.30.0
+        "content_sources"}
 # bugs that were fixed in the code itself (no switch needed)
 FIXED = {"bug_unused_imports", "bug_fstring_noplace",
          # 2.23.0 - wave 8 (part D): fixed in the code itself, tests, CI and developer files
@@ -168,7 +170,7 @@ FIXED = {"bug_unused_imports", "bug_fstring_noplace",
          "bug_timezone", "bug_music_quota_reset", "bug_zip_slip"}
 # switched on out of the box: safe fixes only. Everything that changes what users can do starts off.
 DEFAULT_ON = {"feature_flags_core", "title_clean_extra", "title_split_dual", "search_typo_tolerance", "home_cache",
-              "db_weekly_vacuum", "credits_footer", "panel_prev_next"}
+              "db_weekly_vacuum", "credits_footer", "panel_prev_next", "content_sources"}
 # ideas that were already working in the music player before the switches existed: they start on (once), so an update
 # takes nothing away; the manager can turn them off from then on.
 EXISTING_ON = {"repeat_shuffle", "liked_songs", "recently_played", "artist_pages", "album_pages", "gapless_prefetch",
@@ -178,6 +180,8 @@ EXISTING_ON = {"repeat_shuffle", "liked_songs", "recently_played", "artist_pages
                # the presets (basic / full / kids) were already in the switches screen
                "feature_presets"}
 DEFAULT_ON |= EXISTING_ON
+from ..newdefaults import NEW_ON as _NEW_ON  # noqa: E402 - 2.30.0: waves 9 and 10 work out of the box
+DEFAULT_ON |= set(_NEW_ON)
 # settings of the built features (the type of the default decides how a value is read)
 CFG_DEFAULTS = {
     "adv_ops_auto_backup_on_change": {"threshold": 10},

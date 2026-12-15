@@ -633,7 +633,8 @@ class Registry:
 
     def health(self) -> dict:
         broken = [f["key"] for f in self._rows.values()
-                  if f["state"] == "on" and any(self._rows.get(r, {}).get("state") != "on" for r in f["requires"])]
+                  if f["state"] == "on" and any(r in self._rows and self._rows[r]["state"] != "on" for r in f["requires"])]
+        # (a requirement that is not an idea row, like core_smart_banner, is part of the core: always there, as in plan())
         conflicts = []
         for f in self._rows.values():
             if f["state"] == "on":

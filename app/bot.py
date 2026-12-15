@@ -1129,6 +1129,10 @@ class Bot:
                 await self._send(chat, f"❌ {e}")
         elif cmd == "/groups":
             await self.admin.a_groups(uid, chat, "")
+        elif cmd == "/sources":                                       # content_sources
+            await self.admin.a_srcq(uid, chat, rest)
+        elif cmd == "/new":                                           # 2.30.0: the recent ideas, one tap each
+            await self.admin.a_new(uid, chat, "")
         elif cmd == "/syncgroup":
             if not parts:
                 await self._send(chat, "שימוש: /syncgroup מזהה | @שם_משתמש | קישור\nאו לחץ על 👥 קבוצות טלגרם במסך הניהול.")

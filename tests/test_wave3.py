@@ -58,9 +58,11 @@ class Wave3ServerTests(unittest.TestCase):
     def test_extras_and_etag(self):
         c = self.hub.core
         v = Viewer("app", 5)
-        self.assertEqual(c.ui_manifest(v)["extras"], {})
+        base = c.ui_manifest(v)["extras"]                   # 2.30.0: wave 9 ideas add their own extras by default
+        self.assertNotIn("catalog_updating", base)
         c.reg.set_state("status_chip", "on", 1)
-        self.assertEqual(c.ui_manifest(v)["extras"], {"catalog_updating": False})
+        after = {k: x for k, x in c.ui_manifest(v)["extras"].items() if k != "_fr"}   # _fr lists recently changed keys
+        self.assertEqual(after, {**{k: x for k, x in base.items() if k != "_fr"}, "catalog_updating": False})
 
     def test_browse_total(self):
         for t in ("אבג", "אבד", "זזז"):

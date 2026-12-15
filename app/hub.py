@@ -79,6 +79,8 @@ class Hub:
         self.groups = GroupsX(self)                      # wave 7 A: groups and scans
         from .admin_x import AdminX
         self.admin = AdminX(self)                        # wave 7 B: the admin panel
+        from .sources import Sources
+        self.sources = Sources(self)                     # 2.30.0 content_sources: groups for movies and music
         self.core.extras.append(self.admin.extras)
         self.router.budget_check = self.admin.over_budget
         from .admin_more import AdminMore
@@ -122,6 +124,11 @@ class Hub:
         self.core.policy.override_hook = self._override
         self.router.on_cooldown = lambda prov, secs, err: self._spawn(self.community.key_cooldown(prov, secs, err))
         self.movies.personal.on_request = lambda uid, q: self._spawn(self.community.on_request(uid, q))
+        try:                                             # 2.30.0: waves 9 and 10 on by default (once, never over an admin's choice)
+            from .newdefaults import apply as _new_defaults
+            _new_defaults(self)
+        except Exception as e:  # noqa: BLE001
+            log.warning("new defaults: %s", e)
 
     # ------------------------------------------------------------ registry events (core_live_sync)
     def _spawn(self, coro) -> None:

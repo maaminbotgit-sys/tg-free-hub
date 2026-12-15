@@ -14,6 +14,7 @@
 <script src="pull.js"></script>
 <script src="core/features.js"></script>
 <script src="core/apk-x.js" defer></script>
+<script src="core/sources.js" defer></script>
 <script src="core/ux.js"></script>
 <script src="core/design.js"></script>
 <script src="core/profile.js"></script>
@@ -1221,7 +1222,7 @@ async function viewHome() {
     S.access = d.access; S.admin = d.access.admin;
     $("#count").textContent = d.stats.songs ? `${fmt(d.stats.songs)} שירים` : "";
     if (!MX.me) await loadMusicMe();
-    const parts = [setupCard(d.access), ...meRows()];
+    const parts = [S.admin && window.Sources ? Sources.banner({ api, toast, kind: "music" }) : null, setupCard(d.access), ...meRows()];   // content_sources
     if (d.recent.length) { const l = d.recent.map(norm); parts.push(section("המשך להאזין", h("div", { class: "rail" }, l.map((t, i) => trackCard(t, l, i))))); }
     if (d.chart.length) {
       const top = d.chart.slice(0, 10);

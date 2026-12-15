@@ -348,6 +348,8 @@ def create_app(settings: Settings | None = None, client: httpx.AsyncClient | Non
     _register_account(app, hub_of, current_user, admin_user)        # wave 6 D
     from .groups_web import register as _register_groups
     _register_groups(app, hub_of, admin_user)                       # wave 7 A (before /api/admin/groups/{chat_id})
+    from .sources_web import register as _register_sources
+    _register_sources(app, hub_of, admin_user)                      # 2.30.0 content_sources
     from .apk_x_web import register as _register_apkx
     _register_apkx(app, hub_of, current_user, admin_user)           # wave 10: /api/app/apps, /api/client-log, push, assetlinks
     from .adv_d_web import register as _register_advd

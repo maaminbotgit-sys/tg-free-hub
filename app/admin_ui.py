@@ -7,6 +7,7 @@ from .tguser import store as tgstore
 from .telegram import TGError
 from .tguser.manager import TgUserError
 from .jobs import JobError
+from .sources import SourcesError
 from .movies import MovieError
 
 
@@ -24,6 +25,7 @@ BACK = [_b("⬅️ חזרה", "ad:back")]
 TOPICS = {
     "content": ("🎬 תוכן", "סרטים, מוזיקה, קבוצות וערוצי המחסן.", [
         [("🎬 קטלוג הסרטים", "ad:movies"), ("🎵 מוזיקה", "ad:music")],
+        [("📚 בחירת קבוצות לסרטים ולמוזיקה", "ad:src")],
         [("👥 קבוצות טלגרם", "ad:groups"), ("📦 ערוצי המחסן", "ad:stores")],
         [("⬇️ איכות הורדות", "ad:dlprefs")]]),
     "build": ("🛠 בנייה ועדכונים", "גרסאות, אפליקציות, גיבויים ובדיקות.", [
@@ -41,7 +43,7 @@ TOPICS = {
         [("📊 סקירה כללית", "ad:overview"), ("🩺 בדיקת תקינות", "ad:doctor")],
         [("🐞 בדיקת באגים", "ad:check"), ("📜 לוג אחרון", "ad:logs")],
         [("🧾 קובץ אבחון", "ad:diag"), ("🔄 הפעלה מחדש", "ad:restart")],
-        [("🧩 תכונות ורעיונות", "ad:feat")]]),
+        [("🧩 תכונות ורעיונות", "ad:feat"), ("✨ הרעיונות החדשים", "ad:new")]]),
 }
 TOPIC_OF = {data: t for t, (_n, _d, rows) in TOPICS.items() for row in rows for _l, data in row}
 
@@ -110,7 +112,7 @@ class AdminUI:
         except TGError as e:
             await self.say(chat, f"❌ טלגרם: {e.description[:120]}", [BACK])
             return "שגיאה"
-        except (JobError, MovieError) as e:
+        except (JobError, MovieError, SourcesError) as e:
             await self.say(chat, f"❌ {e}", [BACK])
             return "לא בוצע"
 
@@ -687,6 +689,171 @@ class AdminUI:
         if tgu.configured():
             rows.append([_b("➕ בחירת קבוצה חדשה לסריקה", "ad:gpick")])
         await self.say(chat, "\n".join(lines), rows + [BACK])
+
+    # ------------------------------------------------------------------ content_sources: where movies and songs come from
+    SRC_PAGE = 8
+    SRC_FILTERS = {"": "הכול", "movies": "🎬 סרטים", "music": "🎵 מוזיקה", "groups": "👥 קבוצות", "channels": "📣 ערוצים"}
+
+    async def a_src(self, uid, chat, arg):
+        """ad:src[:page[:filter]] - the account's groups, eight to a screen, each with its 🎬 / 🎵 marks."""
+        src = self.hub.sources
+        if not src.enabled():
+            return await self.a_gpick(uid, chat, arg)
+        page, _, kind = (arg or "0").partition(":")
+        page = int(page) if page.isdigit() else 0
+        q = getattr(self, "_src_q", {}).get(chat, "")
+        st = await src.state(q, kind)
+        if not st["configured"]:
+            await self.say(chat, "📚 בחירת קבוצות\n\nכדי לראות את הקבוצות שלך צריך לחבר את חשבון הטלגרם: /login", [BACK])
+            return
+        gs = st["groups"]
+        pages = max(1, (len(gs) + self.SRC_PAGE - 1) // self.SRC_PAGE)
+        page = min(page, pages - 1)
+        lines = ["📚 בחירת קבוצות לסרטים ולמוזיקה",
+                 f"🎬 {st['totals']['movies']} קבוצות סרטים · 🎵 {st['totals']['music']} קבוצות מוזיקה · {st['totals']['all']} בחשבון"]
+        if q:
+            lines.append(f"🔎 חיפוש: {q}  (לחיפוש אחר: /sources מילה)")
+        else:
+            lines.append("לחיפוש: /sources ושם הקבוצה")
+        if st["error"]:
+            lines.append("⚠️ " + st["error"])
+        lines.append("\nלחצו על קבוצה כדי לבחור אם הבוט לוקח ממנה סרטים, שירים או שניהם.")
+        rows = []
+        for g in gs[page * self.SRC_PAGE:(page + 1) * self.SRC_PAGE]:
+            mark = ("🎬" if g["movies"] else "") + ("🎵" if g["music"] else "") or ("⏳" if g["busy"] else "▫️")
+            rows.append([_b(f"{mark} {('📣 ' if g['channel'] else '')}{g['title'][:30]}", f"ad:srcg:{g['id']}")])
+        if not gs:
+            lines.append("\nלא נמצאו קבוצות" + (" בחיפוש הזה." if q else "."))
+        nav = []
+        if page > 0:
+            nav.append(_b("◀️", f"ad:src:{page - 1}:{kind}"))
+        if pages > 1:
+            nav.append(_b(f"{page + 1}/{pages}", f"ad:src:{page}:{kind}"))
+        if page < pages - 1:
+            nav.append(_b("▶️", f"ad:src:{page + 1}:{kind}"))
+        if nav:
+            rows.append(nav)
+        rows.append([_b(("• " if k == kind else "") + t, f"ad:src:0:{k}") for k, t in list(self.SRC_FILTERS.items())[:3]])
+        rows.append([_b(("• " if k == kind else "") + t, f"ad:src:0:{k}") for k, t in list(self.SRC_FILTERS.items())[3:]]
+                    + ([_b("✖️ ניקוי החיפוש", "ad:srcq:")] if q else []))
+        if self.hub.s.public_url:
+            rows.append([{"text": "🖥 פתיחה במסך מלא", "web_app": {"url": self.hub.s.public_url + "/index.html#sources"}}])
+        await self.say(chat, "\n".join(lines), rows + [BACK])
+
+    async def a_srcq(self, uid, chat, arg):
+        self.__dict__.setdefault("_src_q", {})[chat] = arg[:60]
+        return await self.a_src(uid, chat, "0:")
+
+    async def a_srcg(self, uid, chat, arg):
+        cid = int(arg)
+        st = await self.hub.sources.state()
+        g = next((x for x in st["groups"] if x["id"] == cid), None)
+        if not g:
+            return "הקבוצה לא נמצאה"
+        lines = [f"{'📣' if g['channel'] else '👥'} {g['title']}"]
+        if g["username"]:
+            lines.append("@" + g["username"])
+        info = []
+        if g["read"]:
+            info.append(f"{g['messages']:,} הודעות נקראו" + ("" if g["complete"] else " (חלקי)"))
+        if g["videos"] is not None:
+            info.append(f"{g['videos']:,} סרטונים")
+        if info:
+            lines.append(" · ".join(info))
+        lines.append("")
+        lines.append(f"🎬 סרטים: {'כן' if g['movies'] else 'לא'}" + (f" ({g['movie_titles']:,} כותרים בקטלוג)" if g["movies"] else ""))
+        lines.append(f"🎵 מוזיקה: {'כן' if g['music'] else 'לא'}" + (f" ({g['songs']:,} שירים בספרייה)" if g["music"] else ""))
+        if g["busy"]:
+            lines.append("⏳ הבוט קורא את הקבוצה עכשיו.")
+        rows = [[_b("✅ סרטים: מופעל" if g["movies"] else "🎬 להוסיף לסרטים", f"ad:srcm:{cid}:{0 if g['movies'] else 1}")],
+                [_b("✅ מוזיקה: מופעל" if g["music"] else "🎵 להוסיף למוזיקה", f"ad:srcu:{cid}:{0 if g['music'] else 1}")],
+                [_b("⬅️ לרשימת הקבוצות", "ad:src")]]
+        await self.say(chat, "\n".join(lines), rows)
+
+    # ------------------------------------------------------------------ ✨ the recent ideas (2.30.0)
+    NEW_PAGE = 8
+
+    async def a_new(self, uid, chat, arg):
+        """ad:new -> three groups; ad:new:<group>[:page] -> the ideas of a group, each one tap on / off."""
+        from . import newdefaults
+        d = newdefaults.quick(self.hub)
+        gid, _, page = arg.partition(":")
+        g = next((x for x in d["groups"] if x["id"] == gid), None)
+        if not g:
+            lines = ["✨ הרעיונות החדשים", "כל מתג נכנס לתוקף מיד, ואפשר להחזיר אותו בכל רגע.", ""]
+            lines += [f"{x['title']}: {x['on']} פעילים מתוך {len(x['items'])}" for x in d["groups"]]
+            if d.get("native_changed"):
+                lines += ["", "📱 יש שינויים בחלקים המובנים שעוד לא נכנסו לאפליקציות. הם ייכנסו אחרי בנייה מחדש (📱 מפעל APK)."]
+            rows = [[_b(f"{x['title']} ({x['on']}/{len(x['items'])})", f"ad:new:{x['id']}")] for x in d["groups"]]
+            return await self.say(chat, "\n".join(lines), rows + [[_b("⬅️ חזרה", "ad:back")]])
+        items = g["items"]
+        pages = max(1, -(-len(items) // self.NEW_PAGE))
+        p = min(max(int(page or 0), 0), pages - 1)
+        chunk = items[p * self.NEW_PAGE:(p + 1) * self.NEW_PAGE]
+        lines = [g["title"], g["sub"], ""]
+        for it in chunk:
+            lines.append(f"{'✅' if it['state'] == 'on' else '⬜'} {it['name']}" + (" 📱" if it["native"] else ""))
+            if it["off_reason"] and it["state"] != "on":
+                lines.append(f"   ⚠️ כבוי בכוונה: {it['off_reason']}")
+        rows = [[_b(f"{'✅' if it['state'] == 'on' else '⬜'} {it['name'][:34]}", f"ad:newt:{gid}:{p}:{it['key']}")] for it in chunk]
+        nav = []
+        if p > 0:
+            nav.append(_b("◀️", f"ad:new:{gid}:{p - 1}"))
+        if pages > 1:
+            nav.append(_b(f"{p + 1}/{pages}", f"ad:new:{gid}:{p}"))
+        if p < pages - 1:
+            nav.append(_b("▶️", f"ad:new:{gid}:{p + 1}"))
+        if nav:
+            rows.append(nav)
+        rows.append([_b("✅ הפעל הכל", f"ad:newa:{gid}:1"), _b("⬜ כבה הכל", f"ad:newa:{gid}:0")])
+        rows.append([_b("⬅️ לקבוצות", "ad:new")])
+        await self.say(chat, "\n".join(lines)[:4000], rows)
+
+    async def a_newt(self, uid, chat, arg):
+        from .registry import RegistryError
+        gid, page, key = (arg.split(":", 2) + ["", "", ""])[:3]
+        reg = self._reg()
+        if not reg.has(key):
+            return "לא נמצא"
+        want = "off" if reg.get(key)["state"] == "on" else "on"
+        try:
+            reg.set_many([key], want, uid, with_deps=True, force=True)
+        except RegistryError as e:
+            return str(e)[:190]
+        await self.a_new(uid, chat, f"{gid}:{page}")
+        return "הופעל" if want == "on" else "כובה"
+
+    async def a_newa(self, uid, chat, arg):
+        from . import newdefaults
+        from .registry import RegistryError
+        gid, _, v = arg.partition(":")
+        g = next((x for x in newdefaults.GROUPS if x[0] == gid), None)
+        if not g:
+            return "לא נמצא"
+        reg = self._reg()
+        keys = [k for k in g[3] if reg.has(k) and (v != "1" or k not in newdefaults.KEEP_OFF)]
+        try:
+            r = reg.set_many(keys, "on" if v == "1" else "off", uid, with_deps=True, force=True)
+        except RegistryError as e:
+            return str(e)[:190]
+        await self.a_new(uid, chat, gid)
+        return f"שונו {len(r.get('changes', []))}"
+
+    async def a_srcm(self, uid, chat, arg):
+        cid, _, v = arg.partition(":")
+        r = await self.hub.sources.set_movies(uid, int(cid), v == "1")
+        await self.a_srcg(uid, chat, cid)
+        return r["text"][:190]
+
+    async def a_srcu(self, uid, chat, arg):
+        cid, _, v = arg.partition(":")
+        from .sources import SourcesError
+        try:
+            r = await self.hub.sources.set_music(uid, int(cid), v == "1")
+        except SourcesError as e:
+            return str(e)[:190]
+        await self.a_srcg(uid, chat, cid)
+        return r["text"][:190]
 
     async def a_gpick(self, uid, chat, arg):
         gl = await self.hub.tguser.list_groups(24)

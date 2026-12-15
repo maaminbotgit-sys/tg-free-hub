@@ -81,6 +81,8 @@ class ApkX:
             gs = self.google_services()
             if gs:
                 out["google_services_b64"] = base64.b64encode(gs.encode()).decode()
+            else:                                    # no Firebase file: the push plugin would close the app on start
+                out["native"] = [k for k in nat if k != "apk_push_fcm"]
         return out
 
     def fallbacks(self) -> list[str]:

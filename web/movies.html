@@ -12,6 +12,7 @@
 <script src="pull.js"></script>
 <script src="core/features.js"></script>
 <script src="core/apk-x.js" defer></script>
+<script src="core/sources.js" defer></script>
 <script src="core/ux.js"></script>
 <script src="core/design.js"></script>
 <script src="core/profile.js"></script>
@@ -863,11 +864,14 @@ function drawHome(v, d) {
     $("#count").title = d.stats.titles ? `${fmt(d.stats.movies)} סרטים · ${fmt(d.stats.series)} סדרות` : "";
     $("#adminLink").classList.toggle("hidden", !d.is_admin);
     if (!d.stats.titles) {
-      const act = d.is_admin ? h("button", { class: "btn primary", onclick: rebuild }, icon("refresh"), "בניית הקטלוג") : null;
+      const act = d.is_admin ? h("div", { style: "display:flex;gap:8px;flex-wrap:wrap;justify-content:center" },
+        window.Sources && Sources.enabled() ? h("button", { class: "btn primary", onclick: () => Sources.open({ api, toast, kind: "movies" }) }, "בחירת קבוצות") : null,
+        h("button", { class: d.is_admin && window.Sources && Sources.enabled() ? "btn" : "btn primary", onclick: rebuild }, icon("refresh"), "בניית הקטלוג")) : null;
       return v.replaceChildren(stateBox("עוד אין כאן סרטים",
         d.is_admin ? "הקטלוג נבנה מהקבוצות שסרקתם ומהקבצים שנשלחו לבוט. בנייה ראשונה לוקחת כמה דקות, וההתקדמות מופיעה בבוט בכרטיס שמתעדכן לבד." : "המנהל עדיין לא בנה את הקטלוג. נסו שוב מאוחר יותר.", act));
     }
     v.replaceChildren(...[                              // (a null child would show the word "null")
+      d.is_admin && window.Sources ? Sources.banner({ api, toast, kind: "movies" }) : null,      // content_sources
       d.hero.length ? hero(d.hero) : null,
       finder(d),
       discoverBar(),

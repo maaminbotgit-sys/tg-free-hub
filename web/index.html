@@ -12,6 +12,8 @@
 <script src="pull.js"></script>
 <script src="core/features.js"></script>
 <script src="core/apk-x.js" defer></script>
+<script src="core/sources.js" defer></script>
+<script src="core/quick.js" defer></script>
 <script src="core/ux.js"></script>
 <script src="core/design.js"></script>
 <script src="core/profile.js"></script>
@@ -516,7 +518,9 @@ function adminShell(content) {
   const bar = h("div", { class: "seg", role: "tablist" }, ADMIN_TABS.map(([id, label]) =>
     h("button", { class: "seg-b", role: "tab", "aria-selected": String(state.adminTab === id), onclick: () => { state.adminTab = id; loadAdmin(); } }, label)));
   const nav = prevNext(ADMIN_TABS, state.adminTab, (id) => { state.adminTab = id; loadAdmin(); }, "מעבר בין מסכי הניהול");
-  $("#view").replaceChildren(...[bar, content, nav].filter(Boolean));
+  const src = ["overview", "movies", "groups"].includes(state.adminTab) && window.Sources        // content_sources
+    ? Sources.banner({ api, toast, kind: state.adminTab === "movies" ? "movies" : "" }) : null;
+  $("#view").replaceChildren(...[bar, src, content, nav].filter(Boolean));
 }
 window.onHubShare = (text, link) => { if (!link) return toast("לא נמצא קישור במה ששותף"); window.HUB_SHARED = link; setTab("make"); toast("הקישור מוכן. בחרו הורדה"); };
 async function loadAdmin() {
@@ -525,11 +529,12 @@ async function loadAdmin() {
     return adminShell(h("div", { class: "empty" }, h("p", {}, "🔒 הפאנל נעול"), h("button", { class: "btn", onclick: loadAdmin }, "פתיחה בטביעת אצבע")));
   }
   try {
-    if (state.adminTab === "overview") return adminShell(h("div", {}, window.adminHomeCards ? window.adminHomeCards() : null, await viewOverview()));   // wave 7 C: admin_home_cards
+    if (state.adminTab === "overview") return adminShell(h("div", {}, window.adminHomeCards ? window.adminHomeCards() : null, await viewOverview(),
+      window.QuickNew ? QuickNew.card({ api, toast, compact: true }) : null));   // wave 7 C: admin_home_cards
     if (state.adminTab === "models") return adminShell(await viewModels());
     if (state.adminTab === "convs") return adminShell(await viewConvs());
     if (state.adminTab === "movies") return adminShell(await viewMoviesAdmin());
-    if (state.adminTab === "features") return adminShell(await viewFeatures());
+    if (state.adminTab === "features") return adminShell(h("div", {}, window.QuickNew ? QuickNew.card({ api, toast }) : null, await viewFeatures()));   // 2.30.0: ✨ החדשים
     if (state.adminTab === "community") return adminShell(await viewCommunity());
     if (state.adminTab === "tools") return adminShell(await window.viewTools());
     return adminShell(await viewGroups());
@@ -1018,6 +1023,10 @@ async function boot() {
   if (ADMIN_APP && state.tab === "search") state.tab = "admin";
   syncSettingsBtn(); syncFab();
   setTab(state.tab);
+  if (location.hash === "#sources" && state.me.is_admin) {             // the bot's "full screen" button for the group picker
+    const go = () => window.Sources && Features.on("content_sources") ? Sources.open({ api, toast }) : null;
+    if (window.Sources) setTimeout(go, 300); else addEventListener("load", () => setTimeout(go, 300));
+  }
 }
 /* ---------------- settings rows from the registry (surface adapter): "ההתאמה שלי", credits … ---------------- */
 function settingsEntries() { return window.Features ? Features.entries("settings") : []; }

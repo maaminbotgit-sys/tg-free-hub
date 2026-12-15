@@ -2,7 +2,7 @@
 
 ## מצב נוכחי
 - גל נוכחי: 10
-- פריט אחרון שנבנה: כפתורי הקודם / הבא, הוראות הפעלה (MANUAL_HE.txt), תיקון בדיקות בעדכון מהבוט – 2.29.0
+- פריט אחרון שנבנה: בחירת קבוצות למקורות (content_sources), ברירות מחדל חדשות (newdefaults), ✨ מתגים מהירים – 2.30.0
 - פריט הבא: אין. כל הגלים הושלמו
 
 ## הושלם
@@ -46,6 +46,7 @@
 | גל 9 חלק ד: 16 רעיונות 🚀 (עוזר, קול, A/B, תנאים, חשיפה הדרגתית, סביבת בדיקה, קנרי, SDK, מחולל) | 2.27.0 | app/adv_d.py, adv_d_web.py, adv_expr.py, הוקים ב-Layouts.save_guards, PluginManager.extra_files, hub._override, features.js, adv-x.js, admin-core.js | tests/test_wave9d.py + דפדפן |
 | גל 10: 30 רעיונות APK + 3 מגל 3 (קיצורים, שיתוף אל האפליקציה, מסך פתיחה) | 2.28.0 | app/apk_x.py, apk_x_web.py, app/apk/native.py, template.py, factory._tpl, web/core/apk-x.js, web/sw.js, music/movies/index, adv-x.js (📱) | tests/test_wave10.py + דפדפן + javac |
 | panel_prev_next + MANUAL_HE.txt + תיקון updater | 2.29.0 | app/panelnav.py (ב-TG.call), bot._panel_nav, prevNext() ב-index.html, admin-x.js, admin-core.js, updater.allowed, tests/_tree.py | tests/test_panelnav.py + דפדפן + הרצה בתיקיית עדכון מדומה |
+| content_sources + newdefaults + ✨ quick | 2.30.0 | app/sources.py, sources_web.py, newdefaults.py, catalog._build (movies_off, hidden=2), admin_ui a_src*/a_new*, web/core/sources.js, web/core/quick.js, apk_x (push guard), store.health | tests/test_sources.py + דפדפן (w30) + הרצה בתיקיית עדכון מדומה |
 | core_native_gate | 2.7.0 | X-App-Version/X-App-Caps, needs_update | AdapterTests |
 
 ## נתקע / דורש אישור
@@ -131,3 +132,10 @@
 - view_as_user: כותרת X-View-As (מ-?view_as= בדף, נשמר ב-sessionStorage של הלשונית). השרת מחליף את המשתמש רק למנהל ורק בבקשות קריאה; כל POST נחסם (403).
 - join_source נשמר בעמודה users.source: invite / start:<פרמטר> / direct / app.
 - /jobs של המשתמש נשאר כמו שהוא; לוח המשימות של המנהל בבוט הוא /alljobs.
+
+
+### הערות 2.30.0
+- newdefaults.apply רץ פעם אחת (meta `defaults:2.30.0`): מדליק רק מתגים כבויים שאין להם שינוי ידני ביומן (by_uid != 0) ו-updated_by == 0. adv_adapt_whatsnew_gen נדלק אחרון.
+- KEEP_OFF (13) עם סיבות בעברית, מוצגות בכרטיס ✨ ובבוט.
+- hidden=2 = סרט שהוסתר כי הקבוצה היחידה שלו כובתה; _refresh מחזיר אותו ל-0 כשיש לו שוב מקור.
+- native_config מסיר את apk_push_fcm כשאין google-services, כדי שהאפליקציה לא תקרוס.

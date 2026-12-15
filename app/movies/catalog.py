@@ -207,6 +207,8 @@ class Movies:
                 break
             gx = getattr(self.hub, "groups", None)
             bl_chats, bl_senders = gx.blocked_sets() if gx else (set(), set())
+            src = getattr(self.hub, "sources", None)
+            off = src.movies_off() if src else set()            # content_sources: groups switched off as movie sources
             with db._lock:
                 cur = db.conn.cursor()
                 for r in rows:
@@ -214,6 +216,8 @@ class Movies:
                     self._processed = getattr(self, "_processed", 0) + 1
                     if r["chat_id"] in bl_chats or (r["sender_id"] and r["sender_id"] in bl_senders):     # group_blacklist
                         self._blocked = getattr(self, "_blocked", 0) + 1
+                        continue
+                    if r["chat_id"] in off:
                         continue
                     mid = self._from_group_row(cur, r)
                     if mid:
@@ -352,7 +356,8 @@ class Movies:
                 for r in rows:
                     qs = [q for q in (r["q"] or "").split(",") if q]
                     best = max(qs, key=lambda q: Q_RANK.get(q, 0)) if qs else ""
-                    self.db.conn.execute("UPDATE movies SET n_sources=?, added=MAX(added, ?), quality=? WHERE id=?",
+                    self.db.conn.execute("UPDATE movies SET n_sources=?, added=MAX(added, ?), quality=?, "
+                                         "hidden=CASE WHEN hidden=2 THEN 0 ELSE hidden END WHERE id=?",     # 2 = its group was switched off
                                          (r["n"], r["t"] or 0, best, r["movie_id"]))
                 self.db.conn.commit()
 
