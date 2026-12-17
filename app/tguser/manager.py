@@ -5,6 +5,7 @@ ENCRYPTED in the database (/setsession). Never put it in git. Use it only for gr
 """
 import asyncio
 import logging
+import re
 
 from ..security import decrypt, encrypt
 from . import store
@@ -19,9 +20,11 @@ class TgUserError(Exception):
 
 
 class TgUser:
-    def __init__(self, hub, client_factory=None):
+    def __init__(self, hub, client_factory=None, meta_key: str = META_KEY, env_session: bool = True):
         self.hub = hub
         self.s = hub.s
+        self.meta_key = meta_key                # 2.32.0: a second account (scan_account) keeps its own session
+        self.env_session = env_session
         self._factory = client_factory          # tests inject a fake client here
         self._client = None
         self._lock = asyncio.Lock()
@@ -29,9 +32,9 @@ class TgUser:
 
     # ------------------------------------------------------------------ session
     def session_string(self) -> str:
-        if self.s.tg_user_session:
+        if self.env_session and self.s.tg_user_session:
             return self.s.tg_user_session
-        raw = self.hub.db.meta_get(META_KEY, "")
+        raw = self.hub.db.meta_get(self.meta_key, "")
         return decrypt(self.s.secret_key, raw) if raw else ""
 
     def configured(self) -> bool:
@@ -41,11 +44,11 @@ class TgUser:
         session = session.strip()
         if len(session) < 40 or " " in session:
             raise TgUserError("זה לא נראה כמו מחרוזת סשן. הדרך הקלה: שלח /login וחבר את החשבון ישירות מהבוט.")
-        self.hub.db.meta_set(META_KEY, encrypt(self.s.secret_key, session))
+        self.hub.db.meta_set(self.meta_key, encrypt(self.s.secret_key, session))
         self._client = None
 
     def clear_session(self) -> None:
-        self.hub.db.meta_set(META_KEY, "")
+        self.hub.db.meta_set(self.meta_key, "")
         self._client = None
 
     def make_client(self, session: str = ""):
@@ -74,6 +77,10 @@ class TgUser:
             await c.connect()
             if not await c.is_user_authorized():
                 raise TgUserError("הסשן כבר לא מחובר. שלח /login כדי להתחבר מחדש.")
+            gov = getattr(self.hub, "governor", None)
+            from .. import features as _f
+            if gov is not None and _f.on("tg_governor"):          # 2.31.0: every request of the account, one pace
+                gov.wrap(c)
             self._client = c
             return c
 
@@ -125,6 +132,97 @@ class TgUser:
         title = getattr(ent, "title", None) or getattr(ent, "first_name", "") or ref
         return ent, chat_id, title
 
+    async def join(self, link: str) -> tuple[int, str]:
+        """Join a group or channel by its t.me link (an invite link or a public @name). -> (chat id, title)."""
+        c = await self.client()
+        m = re.search(r"t\.me/(?:joinchat/|\+)([\w-]+)", link)
+        try:
+            if m:
+                from telethon.tl.functions.messages import CheckChatInviteRequest, ImportChatInviteRequest
+                try:
+                    res = await c(ImportChatInviteRequest(m.group(1)))
+                    chat = res.chats[0]
+                except Exception as e:  # noqa: BLE001 - already a member: read the invite
+                    if "already" not in str(e).lower() and "UserAlreadyParticipant" not in type(e).__name__:
+                        raise
+                    inv = await c(CheckChatInviteRequest(m.group(1)))
+                    chat = getattr(inv, "chat", None)
+                    if chat is None:
+                        raise
+            else:
+                name = re.search(r"t\.me/(?:s/)?([A-Za-z0-9_]{4,})", link)
+                if not name:
+                    raise TgUserError("זה לא קישור לקבוצה או לערוץ.")
+                from telethon.tl.functions.channels import JoinChannelRequest
+                ent = await c.get_entity(name.group(1))
+                await c(JoinChannelRequest(ent))
+                chat = ent
+        except TgUserError:
+            raise
+        except ImportError:
+            raise TgUserError("הספרייה telethon לא מותקנת בשרת.") from None
+        except Exception as e:  # noqa: BLE001
+            n = type(e).__name__
+            if "Expired" in n or "Invalid" in n:
+                raise TgUserError("הקישור לא בתוקף (פג תוקף או שגוי).") from e
+            if "Channels" in n and "TooMuch" in n:
+                raise TgUserError("החשבון כבר חבר במספר המרבי של קבוצות וערוצים (500, או 1000 עם Premium).") from e
+            if "Request" in n and "Sent" in n:
+                raise TgUserError("נשלחה בקשת הצטרפות. אחרי שמנהל הקבוצה יאשר, אפשר להוסיף אותה כמקור.") from e
+            raise TgUserError(f"לא הצלחתי להצטרף ({n}).") from e
+        try:
+            from telethon import utils
+            cid = utils.get_peer_id(chat)
+        except Exception:  # noqa: BLE001
+            cid = getattr(chat, "id", 0)
+        title = getattr(chat, "title", "") or ""
+        store.upsert_group(self.hub.db, cid, title, getattr(chat, "username", "") or "")
+        return cid, title
+
+    async def counters(self, chat_id: int) -> dict:
+        """search_counters (2.32.0): how many videos, files, songs and photos a group has - one request."""
+        c = await self.client()
+        ent = await self.peer(chat_id)
+        try:
+            from telethon.tl.functions.messages import GetSearchCountersRequest
+            from telethon.tl.types import (InputMessagesFilterDocument, InputMessagesFilterMusic,
+                                           InputMessagesFilterPhotos, InputMessagesFilterVideo)
+        except ImportError:
+            return {}
+        flt = {"video": InputMessagesFilterVideo(), "doc": InputMessagesFilterDocument(), "music": InputMessagesFilterMusic(),
+               "photo": InputMessagesFilterPhotos()}
+        res = await c(GetSearchCountersRequest(peer=ent, filters=list(flt.values())))
+        out = {}
+        for name, r in zip(flt, res):
+            out[name] = int(getattr(r, "count", 0) or 0)
+        return out
+
+    async def search_all(self, q: str, limit: int = 20) -> list[dict]:
+        """ondemand_search (2.32.0): one search in all the account's chats at once, videos and files only."""
+        c = await self.client()
+        try:
+            from telethon.tl.types import InputMessagesFilterDocument, InputMessagesFilterVideo
+            filters = [InputMessagesFilterVideo(), InputMessagesFilterDocument()]
+        except ImportError:
+            filters = [None]
+        out, seen = [], set()
+        for flt in filters:
+            async for m in c.iter_messages(None, search=q, filter=flt, limit=limit):
+                cid = getattr(m, "chat_id", None) or 0
+                key = (cid, int(m.id))
+                if key in seen:
+                    continue
+                seen.add(key)
+                g = normalize_message(m, cid)
+                if not g.file_name and not g.size:
+                    continue
+                chat = getattr(m, "chat", None)
+                out.append({"chat_id": cid, "msg_id": g.id, "title": getattr(chat, "title", "") or "", "name": g.file_name,
+                            "size": g.size, "duration": g.duration, "text": g.text[:300], "msg": g})
+            if len(out) >= limit:
+                break
+        return out[:limit]
+
     # ------------------------------------------------------------------ the sync
     async def sync_group(self, ref, progress=None, should_stop=None, pause: float = 0.5,
                          sleep=asyncio.sleep) -> tuple[FetchStats, dict]:
@@ -171,8 +269,10 @@ class TgUser:
         c = await self.client()
         ent = await self.peer(chat_id)
         try:
-            from telethon.tl.types import InputMessagesFilterDocument, InputMessagesFilterVideo
-            filters = [("video", InputMessagesFilterVideo()), ("doc", InputMessagesFilterDocument())]
+            from telethon.tl.types import InputMessagesFilterDocument, InputMessagesFilterPhotoVideo
+            # 2.32.0: videos AND photos (a poster with a caption just before a file names it), and files (mkv sent as a
+            # document). A new mark ("pv"): the photos of the past are read once too.
+            filters = [("pv", InputMessagesFilterPhotoVideo()), ("doc", InputMessagesFilterDocument())]
         except ImportError:                       # tests: a fake client without filters
             filters = [("all", None)]
         db = self.hub.db
@@ -316,6 +416,9 @@ class TgUser:
                     store.insert_batch(self.hub.db, chat_id, [msg])
                     if gx:
                         await gx.on_new_message(chat_id, event.message, msg)      # channel_forward_rules
+                    g2 = getattr(self.hub, "g2", None)
+                    if g2 is not None:
+                        await g2.on_live(chat_id, msg)                              # 2.32.0 live_all_sources
             except Exception:  # noqa: BLE001 - never let a bad message kill the listener
                 log.exception("live store failed")
 
@@ -327,6 +430,11 @@ class TgUser:
         if not self.configured():
             return
         ids = {g["chat_id"] for g in store.groups(self.hub.db)}
+        g2 = getattr(self.hub, "g2", None)
+        if g2 is not None:
+            from .. import features as _f
+            if _f.on("live_all_sources"):
+                ids |= g2.live_ids()                    # 2.32.0: music groups too
         if ids:
             self.live_chats |= ids
             try:

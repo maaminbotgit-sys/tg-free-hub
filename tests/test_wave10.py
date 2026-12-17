@@ -68,7 +68,7 @@ class Wave10(unittest.TestCase):
         self.assertEqual(len(KEYS), 30)
         for k in KEYS + W3:
             self.assertIn(k, features.LIVE, k)
-        self.assertTrue(NATIVE <= set(KEYS + W3))
+        self.assertTrue(NATIVE <= set(KEYS + W3) | {"apk_native_player"})          # (2.35.0: the full player)
 
     # ------------------------------------------------------------ what goes into the build
     def test_native_config_only_for_bot_apps(self):
@@ -104,7 +104,7 @@ class Wave10(unittest.TestCase):
         self.assertIn("setTimeout", off)
         compile(files["tools/apply_native.py"].decode(), "apply_native.py", "exec")
         # switches off: a plain app, exactly as before wave 10
-        self.reg.set_many(KEYS + W3, "off", 1)
+        self.reg.set_many(KEYS + W3 + ["apk_native_player"], "off", 1)       # (+ 2.35.0's full player)
         d2 = dict(self.row())
         d2["asset"] = "a.apk"
         d2.update(self.x.native_config(self.row()))

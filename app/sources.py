@@ -145,14 +145,16 @@ class Sources:
 
     def _busy(self, cid) -> str:
         jobs = self.hub.jobs
-        if jobs.active("sync", str(cid)):
+        if jobs.active("sync", str(cid)) or jobs.active("scan", str(cid)):
             return "sync"
         if jobs.active("music", str(cid)):
             return "music"
         return ""
 
     # ------------------------------------------------------------------ switching
-    async def set_movies(self, uid: int, chat_id: int, on: bool) -> dict:
+    async def set_movies(self, uid: int, chat_id: int, on: bool, full_history: bool = False) -> dict:
+        """full_history: read every message of the group (the old way). By default only its files are read
+        (media_scan_default, 2.31.0: Telegram filters them on its side, and several groups are read together)."""
         self._need()
         chat_id = int(chat_id)
         mv = self.hub.movies
@@ -162,8 +164,11 @@ class Sources:
             read_before = bool(tgstore.group(self.db, chat_id))
             if was_off and read_before:                       # its history is here: the titles come back now
                 asyncio.create_task(self._rebuild())
-            job = self.hub.jobs.start_sync(uid, str(chat_id))
-            return {"ok": True, "job": job.id, "text": "הקבוצה נוספה. הבוט קורא אותה עכשיו, והסרטים שלה נכנסים לקטלוג בסוף הקריאה."
+            if features.on("media_scan_default") and not full_history:
+                job = self.hub.jobs.start_media_scan(uid, chat_id)
+            else:
+                job = self.hub.jobs.start_sync(uid, str(chat_id))
+            return {"ok": True, "job": job.id, "text": "הקבוצה נוספה. הבוט קורא את הקבצים שלה עכשיו, והסרטים שלה נכנסים לקטלוג בסוף הקריאה."
                     if not read_before else "הקבוצה חזרה לקטלוג. הבוט בודק גם אם נוספו בה סרטונים חדשים."}
         self._set_off(chat_id, True)
         removed = await asyncio.to_thread(self._drop_movies, chat_id)

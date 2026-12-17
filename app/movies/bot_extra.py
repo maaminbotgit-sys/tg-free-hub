@@ -24,8 +24,10 @@ class MoviesBotExtra:
         return self.hub.movies.personal
 
     async def after_send(self, uid: int, chat: int, source_id: int) -> None:
-        """next_episode_btn and send_whole_season under a sent episode."""
+        """next_episode_btn and send_whole_season under a sent episode; 2.33.0 watch_button: ▶️ watch in the app."""
         rows = []
+        if features.on("watch_button") and features.on("stream_api") and chat == uid and self.hub.s.public_url:
+            rows.append([{"text": "▶️ צפייה בלי להוריד", "web_app": {"url": f"{self.hub.s.public_url}/movies.html#play={source_id}"}}])
         if features.on("next_episode_btn"):
             nxt = self.p.next_episode(source_id)
             if nxt:
@@ -36,6 +38,25 @@ class MoviesBotExtra:
                 rows.append([_b(f"📥 כל עונה {s['season']}", f"mvq:{s['movie_id']}:{s['season']}")])
         if rows:
             await self.hub.tg.send_message(chat, "מה הלאה?", reply_markup={"inline_keyboard": rows})
+
+    def rename_row(self, uid: int, it: dict) -> list:
+        """2.33.0 rename_report: "🚩 לא תואם / ✏️ שינוי שם" on a title's card."""
+        if not features.on("rename_report"):
+            return []
+        label = "✏️ שינוי שם" if self.hub.is_admin(uid) else "🚩 לא תואם? הציעו שם"
+        return [[_b(label, f"mvr:{it['id']}")]]
+
+    async def rename_typed(self, uid: int, chat: int, mid: int, text: str) -> None:
+        from ..stream import StreamError
+        try:
+            r = self.hub.streamer.rename(uid, mid, text)
+        except StreamError as e:
+            return await self.hub.tg.send_message(chat, f"❌ {e}")
+        if r["applied"]:
+            await self.hub.tg.send_message(chat, f"✅ השם שונה ל«{text.strip()[:200]}». השינוי נשמר גם כשהקטלוג נבנה מחדש.",
+                                           reply_markup={"inline_keyboard": [[_b("↩️ ביטול השינוי", f"mvr:{mid}:undo")]]})
+        else:
+            await self.hub.tg.send_message(chat, "✅ תודה! ההצעה נשלחה למנהלים לבדיקה.")
 
     def item_rows(self, uid: int, it: dict) -> list:
         rows, r = [], []
@@ -62,6 +83,26 @@ class MoviesBotExtra:
     async def on_callback(self, uid: int, chat: int, data: str, cb_id: str) -> None:
         kind, _, arg = data.partition(":")
         tg = self.hub.tg
+        if kind == "mvr":                         # 2.33.0: ✏️ / 🚩
+            mid, _, act = arg.partition(":")
+            if not features.on("rename_report"):
+                return await tg.call("answerCallbackQuery", callback_query_id=cb_id, text="התכונה כבויה כרגע")
+            rs = getattr(self.hub, "restrict", None)
+            if rs is not None and not rs.visible(int(mid), uid):
+                return await tg.call("answerCallbackQuery", callback_query_id=cb_id, text="הכותר לא נמצא")
+            if act == "undo":
+                from ..stream import StreamError
+                try:
+                    r = self.hub.streamer.undo_rename(uid, int(mid))
+                except StreamError as e:
+                    return await tg.call("answerCallbackQuery", callback_query_id=cb_id, text=str(e))
+                await tg.call("answerCallbackQuery", callback_query_id=cb_id, text="↩️ בוטל")
+                return await tg.send_message(chat, f"↩️ השם חזר ל«{r['title']}».")
+            await tg.call("answerCallbackQuery", callback_query_id=cb_id)
+            self.bot.pending[uid] = f"mv_rename:{int(mid)}"
+            ask = ("✏️ כתבו את השם הנכון לכותר:" if self.hub.is_admin(uid)
+                   else "🚩 מה השם הנכון של הכותר? כתבו אותו, וההצעה תעבור לבדיקה של המנהלים:")
+            return await tg.send_message(chat, ask)
         if kind == "mvq":                         # the whole season, one by one
             mid, _, season = arg.partition(":")
             if not features.on("send_whole_season"):
@@ -165,7 +206,7 @@ class MoviesBotExtra:
             return await self.hub.tg.call("answerInlineQuery", inline_query_id=q["id"], results=[], cache_time=60, is_personal=True)
         note = ""
         if rec:                                  # friends_recs: one title, with a personal line from the sender
-            rows = self.hub.db.q("SELECT * FROM movies WHERE id=? AND hidden=0", (int(rec.group(1)),))
+            rows = self.hub.db.q("SELECT * FROM movies WHERE id=? AND hidden=0 AND rvis(id)", (int(rec.group(1)),))
             items = self.hub.movies.cards(rows)
             who = self.hub.community.display(uid) if getattr(self.hub, "community", None) else ""
             note = f"💌 {who} ממליץ/ה לך" + (f": {rec.group(2).strip()[:200]}" if rec.group(2).strip() else "") + "\n"

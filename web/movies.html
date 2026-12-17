@@ -13,6 +13,9 @@
 <script src="core/features.js"></script>
 <script src="core/apk-x.js" defer></script>
 <script src="core/sources.js" defer></script>
+<script src="core/owner.js" defer></script>
+<script src="core/player.js" defer></script>
+<script src="core/mindex.js" defer></script>
 <script src="core/ux.js"></script>
 <script src="core/design.js"></script>
 <script src="core/profile.js"></script>
@@ -281,11 +284,31 @@ main{outline:none}
 .q{min-width:52px;text-align:center;padding:4px 6px;border-radius:6px;font-size:var(--t12);font-weight:800;background:var(--primary-soft);color:var(--primary);font-variant-numeric:tabular-nums}
 .q.none{display:grid;place-items:center;background:color-mix(in srgb,var(--text) 8%,transparent);color:var(--muted)}
 .file .l{min-width:0}
-.file .l b{display:block;font-size:var(--t14);font-weight:700;line-height:1.35}
+.file .l b{display:block;font-size:var(--t14);font-weight:700;line-height:1.35;overflow-wrap:anywhere}
+.file .acts{display:flex;align-items:center;flex-wrap:wrap;gap:var(--s2)}.file .acts .err{flex-basis:100%}
+@media (max-width:420px){.file:has(.acts>:nth-child(3)){grid-template-columns:auto 1fr}.file .acts:has(>:nth-child(3)){grid-column:1/-1;justify-content:flex-end}}
 .file .l small{display:block;color:var(--muted);font-size:var(--t12);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .send{width:44px;height:44px;border-radius:12px;display:grid;place-items:center;background:var(--primary);color:var(--primary-ink)}
 .send:active{transform:scale(.94)}
 .send.ok{background:var(--success);color:#06140D}
+.send.watch{background:var(--primary-soft);color:var(--primary)}
+/* 2.34.0: genre links, actor pages, genre combos, Asia */
+.fact.link{cursor:pointer;border:0;font:inherit;text-decoration:underline;text-decoration-color:color-mix(in srgb,currentColor 35%,transparent);text-underline-offset:3px}
+.fact.link:active{opacity:.7}
+.person-head{display:flex;gap:var(--s3);align-items:center}
+.person-photo{width:72px;height:72px;border-radius:50%;object-fit:cover;flex:none;background:var(--raised)}
+.credits{display:grid;gap:var(--s2);margin-top:var(--s3)}
+.credit{display:grid;grid-template-columns:40px 1fr auto auto;gap:var(--s3);align-items:center;padding:8px 10px;border-radius:var(--r-md);background:var(--raised);border:1px solid var(--line)}
+.credit img,.credit .noimg{width:40px;height:60px;border-radius:6px;object-fit:cover;display:grid;place-items:center;background:var(--surface);color:var(--muted)}
+.credit .l{min-width:0}.credit .l b{display:block;font-size:var(--t14);line-height:1.3;overflow-wrap:anywhere}
+.credit .l small{display:block;color:var(--muted);font-size:var(--t12)}
+.credit.miss .l b{color:var(--muted)}
+.credit .badge{font-size:var(--t12);padding:2px 8px;border-radius:999px;background:color-mix(in srgb,var(--text) 8%,transparent);color:var(--muted);white-space:nowrap}
+.btn.sm{min-height:36px;padding:0 12px;font-size:var(--t14)}
+@media (max-width:420px){.credit{grid-template-columns:40px 1fr auto}.credit>.btn.sm:last-child:not(:only-of-type){grid-column:2/-1;justify-self:start}}
+.combo{display:grid;gap:var(--s2)}
+.asia-card{display:grid;gap:2px;width:100%;text-align:start;padding:var(--s3) var(--s4);border-radius:var(--r-lg);border:1px solid var(--line-2);background:var(--surface);color:var(--text)}
+.asia-card b{font-size:var(--t18)}.asia-card small{color:var(--muted);font-size:var(--t14)}
 .send[disabled]{opacity:.7}
 .err{margin:var(--s2) 0 0;color:var(--danger);font-size:var(--t14)}
 .note{padding:var(--s4) var(--s4) 0;color:var(--faint);font-size:var(--t12);line-height:1.6}
@@ -377,6 +400,7 @@ const ICONS = {
   film: '<rect width="18" height="18" x="3" y="3" rx="2"/><path d="M7 3v18"/><path d="M3 7.5h4"/><path d="M3 12h18"/><path d="M3 16.5h4"/><path d="M17 3v18"/><path d="M17 7.5h4"/><path d="M17 16.5h4"/>',
   tv: '<rect width="20" height="15" x="2" y="7" rx="2" ry="2"/><polyline points="17 2 12 7 7 2"/>',
   eyeoff: '<path d="M10.733 5.076a10.744 10.744 0 0 1 11.205 6.575 1 1 0 0 1 0 .696 10.747 10.747 0 0 1-1.444 2.49"/><path d="M14.084 14.158a3 3 0 0 1-4.242-4.242"/><path d="M17.479 17.499a10.75 10.75 0 0 1-15.417-5.151 1 1 0 0 1 0-.696 10.75 10.75 0 0 1 4.446-5.143"/><path d="m2 2 20 20"/>',
+  play: '<path d="M7 4v16l13-8Z"/>',
   refresh: '<path d="M3 12a9 9 0 0 1 9-9 9.75 9.75 0 0 1 6.74 2.74L21 8"/><path d="M21 3v5h-5"/><path d="M21 12a9 9 0 0 1-9 9 9.75 9.75 0 0 1-6.74-2.74L3 16"/><path d="M8 16H3v5"/>',
 };
 function icon(name, cls = "") {
@@ -407,7 +431,7 @@ function haptic(kind) { try { tg && tg.HapticFeedback && tg.HapticFeedback.notif
 function tap() { try { tg && tg.HapticFeedback && tg.HapticFeedback.selectionChanged(); } catch {} }
 
 async function api(path, opts = {}) {
-  const headers = { "Content-Type": "application/json" };
+  const headers = { "Content-Type": "application/json", "X-Requested-With": "hub" };   // csrf_admin (on since 2.31.0)
   if (tg && tg.initData) headers["X-Init-Data"] = tg.initData;
   else if (token) headers["Authorization"] = "Bearer " + token;
   let res;
@@ -563,9 +587,30 @@ function trailer(key) {
   if (window.ApkX) ApkX.videoMode(true, box.firstChild);          // wave 10: awake, immersive, PiP, landscape = full screen
 }
 async function openPerson(pid, name) {
-  try { const r = await api("/api/movies/person/" + pid);
+  const full = fon("actor_pages");
+  let list = null;
+  try { const r = await api("/api/movies/person/" + pid + (full ? "/full" : ""));
+    const credits = (r.credits || []);
+    const missing = credits.filter((c) => !c.have);
+    const ask = (c) => h("button", { class: "btn ghost sm", onclick: async (e) => { const b = e.currentTarget; b.disabled = true;
+      try { const x = await api("/api/movies/request", { method: "POST", body: { text: c.title + (c.year ? ` (${c.year})` : "") } });
+        b.textContent = x.exists ? "כבר במאגר" : "✓ ביקשת"; haptic("success"); } catch (er) { toast(er.message); b.disabled = false; } } }, "בקש");
+    const credRow = (c) => h("div", { class: "credit" + (c.have ? "" : " miss") },
+      c.poster ? h("img", { src: c.poster, alt: "", loading: "lazy", decoding: "async" }) : h("span", { class: "noimg", "aria-hidden": "true" }, icon(c.type === "series" ? "tv" : "film", "s16")),
+      h("div", { class: "l" }, h("b", { dir: "auto" }, c.title), h("small", {}, sep([c.year ? String(c.year) : null, c.type === "series" ? "סדרה" : "סרט", c.role || null]))),
+      c.have ? h("button", { class: "btn ghost sm", onclick: () => openItem(c.id) }, "לכותר") : h("span", { class: "badge" }, "לא במאגר"),
+      !c.have && fon("movie_requests") ? ask(c) : null);
     openSheet([h("button", { class: "d-close", "aria-label": "סגירה", onclick: userBack }, icon("x")), h("div", { style: "height:40px" }),
-      h("div", { style: "padding:var(--s4)" }, h("h2", {}, r.name || name), h("p", { class: "note" }, `${fmt(r.items.length)} כותרים בספרייה`), h("div", { class: "grid" }, r.items.map(card)))]);
+      h("div", { style: "padding:var(--s4)" },
+        h("div", { class: "person-head" }, r.photo ? h("img", { src: r.photo, alt: "", class: "person-photo" }) : null,
+          h("div", {}, h("h2", { id: "dTitle", style: "margin:0" }, r.name || name),
+            h("p", { class: "note", style: "margin:4px 0 0" }, sep([`${fmt(r.items.length)} בספרייה`, credits.length ? `${fmt(credits.length)} בסך הכול` : null, missing.length ? `${fmt(missing.length)} לא במאגר` : null])))),
+        r.bio ? h("p", { class: "over clamp", style: "margin-top:var(--s3)" }, r.bio) : null,
+        r.items.length ? h("section", { class: "d-sec", style: "padding-inline:0" }, h("h3", {}, "בספרייה"), h("div", { class: "grid" }, r.items.map(card))) : null,
+        credits.length ? h("section", { class: "d-sec", style: "padding-inline:0" }, h("h3", {}, "כל הסרטים והסדרות"),
+          h("div", { class: "seg-wrap" }, seg([["all", "הכול"], ["miss", "לא במאגר"], ["have", "בספרייה"]], "all", (v) => {
+            list.replaceChildren(...credits.filter((c) => v === "all" || (v === "have" ? c.have : !c.have)).map(credRow)); }, "סינון")),
+          list = h("div", { class: "credits" }, credits.map(credRow))) : null)]);
   } catch (e) { toast(e.message); }
 }
 async function moreFor(it, box) {
@@ -684,6 +729,15 @@ function adminPanel(it) {
       try { const r = await api(`/api/admin/movies/${it.id}/posters`);
         host.replaceWith(h("div", { class: "rail" }, r.items.map((p) => h("button", { class: "card", style: "flex:0 0 96px", "aria-label": "בחירת הפוסטר", onclick: async () => { try { await api(`/api/admin/movies/${it.id}/poster`, { method: "POST", body: { path: p.path } }); toast("הפוסטר הוחלף"); state.home = null; } catch (er) { toast(er.message); } } }, h("img", { src: p.url, alt: "פוסטר " + (p.lang || ""), loading: "lazy", style: "width:96px;border-radius:8px" })))));
       } catch (er) { toast(er.message); host.disabled = false; } } }, "🖼 החלפת פוסטר"));
+    if (fon("custom_categories")) {                 // 2.34.0: our own categories, by hand
+      const cr = await api("/api/admin/categories").catch(() => ({ items: [] }));
+      const mine = new Set(it.genre_ids || []);
+      if (cr.items.length) body.append(h("b", {}, "קטגוריות שלנו"), h("div", { class: "chips", style: "flex-wrap:wrap" }, cr.items.map((c) =>
+        h("button", { class: "chip", "aria-pressed": String(mine.has(c.genre)), onclick: async (e) => {
+          const b = e.currentTarget, onNow = b.getAttribute("aria-pressed") !== "true";
+          try { await api(`/api/admin/categories/${c.id}/mark`, { method: "POST", body: { movie_id: it.id, val: onNow ? 1 : 0 } });
+            b.setAttribute("aria-pressed", String(onNow)); toast(onNow ? `נוסף ל${c.name}` : `הוצא מ${c.name}`); state.home = null; } catch (er) { toast(er.message); } } }, c.name))));
+    }
     if (fon("undo_catalog_edit")) {
       const r = await api(`/api/admin/movies/log?mid=${it.id}`).catch(() => ({ items: [] }));
       if (r.items.length) body.append(h("b", {}, "היסטוריית שינויים"), ...r.items.slice(0, 10).map((l) => h("div", { class: "file" }, h("div", { class: "l" }, h("b", {}, l.field), h("small", {}, `${String(l.old).slice(0, 30)} ← ${String(l.new).slice(0, 30)}` + (l.undone ? " · בוטל" : ""))),
@@ -872,12 +926,13 @@ function drawHome(v, d) {
     }
     v.replaceChildren(...[                              // (a null child would show the word "null")
       d.is_admin && window.Sources ? Sources.banner({ api, toast, kind: "movies" }) : null,      // content_sources
+      window.Owner ? Owner.banner({ api, toast }) : null,                                       // 2.31.0: the owner only
       d.hero.length ? hero(d.hero) : null,
       finder(d),
       discoverBar(),
       ...personalRows(),
       window.AIX ? AIX.homeRows(rowEl) : null,
-      ...favFirst(d.rows.filter((r) => r.items.length)).map(rowEl),
+      ...favFirst(d.rows.filter((r) => r.items.length && !(r.kind === "group" && fon("home_groups_tab")))).map(rowEl),   // 2.34.0: groups in their tab
       d.is_admin && !d.stats.tmdb ? h("p", { class: "note" }, "אין עדיין פוסטרים ותקצירים. מפתח TMDB חינמי מוסיף אותם: שלחו בבוט \u2066/settmdb\u2069 והמפתח.") : null,
       d.is_admin && !d.can_send_groups ? h("p", { class: "note" }, "החשבון שלכם לא מחובר, ולכן סרטים מהקבוצות לא יישלחו. שלחו בבוט \u2066/login\u2069.") : null,
       h("p", { class: "note", style: "text-align:center;padding-bottom:var(--s5)" }, "נבנה על ידי ×××× ××××")].filter(Boolean));
@@ -908,7 +963,14 @@ function pager(grid, params, onTotal, onFirst) {
     if (loading || done) return; loading = true; spinner.classList.remove("hidden");
     try {
       const q = new URLSearchParams({ ...params(), offset, limit: 30, ...(onTotal && !offset ? { total: 1 } : {}) });
-      const r = await api("/api/movies/browse?" + q);
+      let r;
+      try { r = await api("/api/movies/browse?" + q); }
+      catch (e) {                                   // 2.34.0 phone_catalog: no network -> the copy on the phone
+        if (!(window.MovieIndex && MovieIndex.ready() && fon("phone_catalog") && /אין חיבור/.test(e.message)) || offset) throw e;
+        const p0 = params();
+        r = { items: MovieIndex.search(p0.q || "", p0), more: false, total: 0, local: true };
+        toast("אין רשת: התוצאות מהעותק שבטלפון");
+      }
       if (onTotal && !offset) onTotal(r.total || 0);
       const first = !offset;
       r.items.forEach((c) => grid.append(card(c)));
@@ -928,6 +990,8 @@ function openBrowse(p) {
   navPush();
   syncBack();
   const params = { genre: p.genre || "", group: p.group || "", type: p.type || "", sort: p.sort || "new" };
+  if (p.genres) params.genres = p.genres;                    // 2.34.0: genres together
+  if (p.region) params.region = p.region;                    // 20.7: the owner's Asian sections
   const grid = h("div", { class: "grid" });
   const pg = pager(grid, () => params);
   const sorts = [["new", "חדשים"], ["rating", "דירוג"], ["year", "שנה"], ["az", "א–ת"]];
@@ -1030,7 +1094,8 @@ function viewSearch(focus, preset) {
       d.suggest.length ? h("div", { class: "bar" }, head3("נוספו לאחרונה"),
         h("div", { class: "chips", style: "flex-wrap:wrap" }, d.suggest.map((s) => h("button", { class: "chip", onclick: () => { input.value = s; run(); } }, s)))) : null,
       d.genres.length ? h("div", { class: "bar" }, head3("לפי ז'אנר"),
-        h("div", { class: "chips", style: "flex-wrap:wrap" }, d.genres.map((g) => h("button", { class: "chip", onclick: () => openBrowse({ genre: g.id, title: g.name }) }, g.name, h("small", {}, fmt(g.count)))))) : null);
+        h("div", { class: "chips", style: "flex-wrap:wrap" }, d.genres.map((g) => h("button", { class: "chip", onclick: () => openBrowse({ genre: g.id, title: g.name }) }, g.name, h("small", {}, fmt(g.count)))))) : null,
+      fon("genre_combo") && d.genres.length > 2 ? comboPicker(d.genres) : null);
     if (fon("saved_search")) {
       try { const r = await api("/api/movies/saved-searches"); if (r.items.length) savedBox.replaceChildren(h("div", { class: "bar" }, head3("⭐ החיפושים השמורים"),
         h("div", { class: "chips", style: "flex-wrap:wrap" }, r.items.map((x) => h("span", { class: "chip", style: "display:inline-flex;gap:6px;align-items:center" },
@@ -1042,6 +1107,7 @@ function viewSearch(focus, preset) {
     const box = h("div");
     const parts = [];
     if (r.translit) parts.push(h("p", { class: "note", style: "margin:0 0 var(--s2)" }, `🔤 הצגנו תוצאות עבור "${r.translit}"`));
+    if (r.genres_combo) parts.push(h("p", { class: "note", style: "margin:0 0 var(--s2)" }, `🎭 כותרים שהם ${r.genres_combo.map((g) => g.name).join(" וגם ")}`));
     if (r.people && r.people.length) parts.push(h("div", { class: "chips", style: "flex-wrap:wrap;margin-bottom:var(--s2)" },
       r.people.map((p) => h("button", { class: "chip", onclick: () => { F.person = p.id; F.personName = p.name; input.value = ""; drawChips(); run(); } }, "🎭 " + p.name, h("small", {}, fmt(p.count))))));
     if (!r.items.length && r.did_you_mean) parts.push(h("p", { style: "margin:var(--s2) 0" }, "התכוונת ל",
@@ -1089,6 +1155,13 @@ function viewSearch(focus, preset) {
   async function suggest() {
     const q = input.value.trim();
     if (!fon("search_autocomplete") || q.length < 2) return sug.classList.add("hidden");
+    if (window.MovieIndex && MovieIndex.ready() && fon("phone_catalog")) {        // 2.34.0: at once, from the phone's copy
+      const loc = MovieIndex.search(q, { limit: 6 });
+      if (loc.length && document.activeElement === input) {
+        sug.replaceChildren(...loc.map((it) => h("button", { class: "sopt", role: "option", onmousedown: (e) => e.preventDefault(), onclick: () => { sug.classList.add("hidden"); openItem(it.id); } }, it.type === "series" ? "📺 " : "🎬 ", it.title)));
+        sug.classList.remove("hidden");
+      }
+    }
     try {
       const r = await api("/api/movies/suggest?q=" + encodeURIComponent(q));
       if (input.value.trim() !== q || document.activeElement !== input) return;
@@ -1107,6 +1180,12 @@ function viewSearch(focus, preset) {
     toast("🔎 מזהה את הפוסטר…");
     try {
       const url = await shrink(f, 900);
+      if (fon("identify_media")) {                   // 2.35.0: caption / OCR / the AI, checked against TMDB
+        const r = await api("/api/movies/identify", { method: "POST", body: { image: url } });
+        if (r.best) { toast(`🎬 ${r.best.title}${r.best.year ? " (" + r.best.year + ")" : ""}`); input.value = r.best.title; run(); }
+        else { input.value = r.maybe[0].title; run(); toast("אולי: " + r.maybe.map((c) => c.title).join(" · ")); }
+        return;
+      }
       const r = await api("/api/movies/search-image", { method: "POST", body: { image: url } });
       input.value = r.title; run();
     } catch (e) { toast(e.message); }
@@ -1130,21 +1209,67 @@ function shrink(file, max) {
 
 /* ============================================================ genres & groups */
 async function needHome() { if (!state.home) state.home = await api("/api/movies/home"); return state.home; }
+/* 2.34.0 genre_combo: 2 to 4 genres together ("וגם"), only titles TMDB marked with every one of them */
+function comboPicker(genres) {
+  const picked = [];
+  const go = h("button", { class: "btn primary", disabled: true, onclick: () => openBrowse({ genres: picked.map((g) => g.id).join(","), title: picked.map((g) => g.name).join(" + ") }) }, "הצגה");
+  const note = h("small", { class: "note", style: "margin:0" }, "בחרו 2 עד 4 ז'אנרים");
+  const chips = h("div", { class: "chips", style: "flex-wrap:wrap" }, genres.map((g) => h("button", { class: "chip", "aria-pressed": "false", onclick: (e) => {
+    const b = e.currentTarget, i = picked.findIndex((x) => x.id === g.id);
+    if (i >= 0) picked.splice(i, 1); else if (picked.length < 4) picked.push(g); else return toast("עד 4 ז'אנרים");
+    tap(); b.setAttribute("aria-pressed", String(i < 0));
+    go.disabled = picked.length < 2; note.textContent = picked.length ? picked.map((x) => x.name).join(" + ") : "בחרו 2 עד 4 ז'אנרים";
+  } }, g.name)));
+  return h("div", { class: "bar combo" }, h("h3", { style: "margin:0;font-size:var(--t18);font-weight:800;font-stretch:85%" }, "שילוב ז'אנרים"),
+    chips, h("div", { style: "display:flex;gap:var(--s2);align-items:center;justify-content:space-between" }, note, go));
+}
+/* 20.7: the owner's Asian sections (the server answers "not found" to anyone else) */
+async function openAsia(reg) {
+  tap();
+  state.stack.push({ tab: state.tab, y: scrollY }); navPush(); syncBack();
+  const v = $("#screen"); v.replaceChildren(skeleton());
+  try {
+    const d = await api("/api/movies/asia");
+    const regs = d.regions;
+    const head = h("div", { class: "page-head" }, h("button", { class: "icon-btn", "aria-label": "חזרה", onclick: userBack }, icon("back")), h("h2", {}, "🌏 אסיה"));
+    const body = h("div");
+    const draw = (code) => {
+      const r = regs.find((x) => x.id === code) || regs[0];
+      body.replaceChildren(h("p", { class: "page-sub" }, `${fmt(r.movies)} סרטים · ${fmt(r.series)} סדרות`),
+        h("div", { class: "chips", style: "flex-wrap:wrap;padding:0 var(--s4)" },
+          h("button", { class: "chip", onclick: () => openBrowse({ region: r.id, title: r.name }) }, "הכול", h("small", {}, fmt(r.movies + r.series))),
+          r.genres.map((g) => h("button", { class: "chip", onclick: () => openBrowse({ region: r.id, genre: g.id, title: `${r.name} · ${g.name}` }) }, g.name, h("small", {}, fmt(g.count))))));
+    };
+    v.replaceChildren(h("div", { class: "fade-in" }, head, h("div", { class: "bar" }, seg(regs.map((r) => [r.id, r.name]), reg || regs[0].id, draw, "אזור")), body));
+    draw(reg || regs[0].id);
+  } catch (e) { fail(v, e, () => openAsia(reg)); }
+}
 async function viewGenres() {
   const v = $("#screen"); v.replaceChildren(skeleton());
   try {
     const d = await needHome();
+    let all = null;
+    try { all = await api("/api/movies/genres-all"); } catch { all = null; }
     const first = {}; d.rows.forEach((r) => { if (r.kind === "genre" && r.items[0]) first[r.genre] = r.items.find((x) => x.backdrop) || r.items[0]; });
-    if (!d.genres.length) return v.replaceChildren(stateBox("אין עדיין ז'אנרים", "הז'אנרים מגיעים מ-TMDB או מהכיתוב של הקבצים בקבוצות."));
+    const withTitles = all ? all.items.filter((g) => g.count) : d.genres;
+    const empty = all ? all.items.filter((g) => !g.count) : [];
+    if (!withTitles.length) return v.replaceChildren(stateBox("אין עדיין ז'אנרים", "הז'אנרים מגיעים מ-TMDB או מהכיתוב של הקבצים בקבוצות."));
+    let owner = null;
+    if (fon("asia_sections") && state.home && state.home.is_admin) { try { owner = await api("/api/movies/asia"); } catch { owner = null; } }
     v.replaceChildren(h("div", { class: "fade-in" }, h("div", { class: "page-head" }, h("h2", { style: "padding-inline-start:8px" }, "ז'אנרים")),
-      h("p", { class: "page-sub" }, `${fmt(d.genres.length)} ז'אנרים`),
-      h("div", { class: "tiles" }, d.genres.map((g) => {
+      h("p", { class: "page-sub" }, `${fmt(withTitles.length)} ז'אנרים`),
+      owner ? h("div", { class: "bar" }, h("button", { class: "asia-card", onclick: () => openAsia() }, h("b", {}, "🌏 אסיה"),
+        h("small", {}, owner.regions.map((r) => `${r.name} ${fmt(r.movies + r.series)}`).join(" · ")))) : null,
+      all && all.combo && withTitles.length > 2 ? comboPicker(withTitles) : null,
+      h("div", { class: "tiles" }, withTitles.map((g) => {
         const c = first[g.id];
         const pic = c && (c.backdrop || c.poster) ? h("img", { src: c.backdrop || c.poster, alt: "", loading: "lazy", decoding: "async" }) : art(g.name, "", true);
         if (pic.tagName === "IMG") pic.onerror = () => pic.replaceWith(art(g.name, "", true));
         return h("button", { class: "tile", onclick: () => openBrowse({ genre: g.id, title: g.name }) }, pic, h("div", { class: "shade" }),
           h("div", { class: "lbl" }, h("b", {}, g.name), h("small", {}, `${fmt(g.count)} כותרים`)));
-      }))));
+      })),
+      empty.length ? h("div", { class: "bar" }, h("h3", { style: "margin:0;font-size:var(--t16);color:var(--muted)" }, "עוד אין כותרים בז'אנרים"),
+        h("div", { class: "chips", style: "flex-wrap:wrap" }, empty.map((g) => h("span", { class: "chip", "aria-disabled": "true", style: "opacity:.6" }, g.name)))) : null));
   } catch (e) { fail(v, e, viewGenres); }
 }
 async function viewGroups() {
@@ -1203,7 +1328,11 @@ async function openItem(id) {
   if (it.rating) facts.push(h("span", { class: "fact" }, icon("star"), it.rating.toFixed(1)));
   if (it.quality) facts.push(h("span", { class: "fact" }, it.quality));
   facts.push(h("span", { class: "fact" }, it.type === "series" ? "סדרה" : "סרט"));
-  (it.genres || []).forEach((g) => facts.push(h("span", { class: "fact" }, g)));
+  (it.genres || []).forEach((g, i) => {                                 // 2.34.0: a genre opens its page
+    const gid = (it.genre_ids || [])[i];
+    facts.push(gid ? h("button", { class: "fact link", onclick: () => { userBack(); setTimeout(() => openBrowse({ genre: gid, title: g }), 60); } }, g)
+      : h("span", { class: "fact" }, g));
+  });
   const over = it.overview ? h("p", { class: "over clamp" }, it.overview) : null;
   const moreBtn = it.overview && it.overview.length > 220 ? h("button", { class: "btn quiet", onclick: (e) => { over.classList.remove("clamp"); e.currentTarget.remove(); } }, "להמשך הקריאה") : null;
 
@@ -1216,8 +1345,10 @@ async function openItem(id) {
     h("span", { class: "q" + (s.quality ? "" : " none"), "aria-hidden": s.quality ? null : "true" }, s.quality || icon(it.type === "series" ? "tv" : "film", "s16")),
     h("div", { class: "l" }, h("b", {}, s.label), h("small", {}, sep([s.size ? h("bdi", { dir: "ltr" }, s.size) : null,
       s.minutes ? `${s.minutes} דק׳` : null, s.where, ...(s.tags || [])]))),
-    fon("report_broken_file") ? h("button", { class: "icon-btn", "aria-label": "הקובץ לא עובד", title: "הקובץ לא עובד", onclick: () => reportFile(s) }, "⚠️") : null,
-    sendIcon(s));
+    h("div", { class: "acts" },
+      fon("report_broken_file") ? h("button", { class: "icon-btn", "aria-label": "הקובץ לא עובד", title: "הקובץ לא עובד", onclick: () => reportFile(s) }, "⚠️") : null,
+      fon("stream_api") && window.Player ? h("button", { class: "send watch", "aria-label": `צפייה בלי להוריד: ${s.label}`, title: "צפייה", onclick: () => watch(s.id) }, icon("play")) : null,
+      sendIcon(s)));
   let seasonBar = null;
   if (it.type === "series" && it.seasons.length) {
     const show = (n) => list.replaceChildren(...it.sources.filter((s) => s.season === n).map(fileRow));
@@ -1252,11 +1383,19 @@ async function openItem(id) {
     window.SECX && fon("content_report") ? h("div", { style: "padding:0 var(--s2) var(--s2)" }, SECX.reportButton("movie", it.id)) : null,
     h("section", { class: "d-sec" }, h("h3", {}, it.type === "series" ? "פרקים" : `קבצים זמינים (${fmt(it.sources.length)})`), seasonBar, list),
     h("p", { class: "note" }, "הקובץ נשלח לצ'אט שלכם עם הבוט, ומשם אפשר לצפות או לשמור. קובץ שעוד לא נשלח מעולם לוקח כמה שניות בפעם הראשונה."),
-    admin ? h("div", { style: "padding:var(--s3) var(--s2) 0" }, admin) : null,
+    admin || (window.Player && fon("rename_report")) ? h("div", { class: "d-admin-row", style: "padding:var(--s3) var(--s2) 0;display:flex;flex-wrap:wrap;gap:var(--s2)" }, admin,
+      window.Player && fon("rename_report") ? Player.renameButton({ api, toast, it, admin: !!(state.home && state.home.is_admin),
+        onDone: (r) => { if (r.applied) { state.home = null; openItem(it.id); } } }) : null) : null,
     state.home && state.home.is_admin ? adminPanel(it) : null]);
   if (it.genre_info && it.genre_info.guessed && state.home && state.home.is_admin) toast("הז'אנר של הכותר הזה נוחש. אפשר לאשר או לתקן בתחתית המסך.");
   moreFor(it, moreBox);
   if (!location.hash.includes("m=" + it.id)) history.replaceState(null, "", "#m=" + it.id);
+}
+/* 2.33.0 stream_api: watching without downloading, in the app's own player */
+function watch(sid) {
+  if (!window.Player) return toast("הנגן עוד נטען. נסו שוב בעוד רגע");
+  tap();
+  Player.open({ api, toast, sid, fon, onClose: () => { if (/play=/.test(location.hash)) history.replaceState(null, "", location.pathname + location.search); } });
 }
 async function doSend(s, btn, done) {
   btn.disabled = true;
@@ -1372,6 +1511,9 @@ else {
   if (link) setTimeout(() => openLink(link), 300);
   const deep = (location.hash.match(/m=(\d+)/) || [])[1];
   if (deep) openItem(Number(deep));
+  setTimeout(function syncIdx() { if (window.MovieIndex && fon("phone_catalog")) MovieIndex.sync(api); else if (!window.Features) setTimeout(syncIdx, 1500); }, 2500);   // 2.34.0
+  const play = (location.hash.match(/play=(\d+)/) || [])[1];          // "▶️ צפייה" from the bot
+  if (play) { const go = () => window.Player ? watch(Number(play)) : setTimeout(go, 120); go(); }
 }
 </script>
 </body>

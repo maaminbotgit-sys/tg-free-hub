@@ -55,6 +55,10 @@ class Hub:
         self.core.extras.append(lambda v: wave3.extras(self, v))
         self.tg = tg
         self.router = router
+        from .restrict import Restrict
+        self.restrict = Restrict(self)                   # 2.31.0: owner, 18+, minors, Asian titles, genre visibility
+        from .tguser.governor import Governor
+        self.governor = Governor(notify=self._governor_note)   # 2.31.0 tg_governor: one pace for the account
         self._hits: dict[int, deque] = defaultdict(deque)
         self.cards = Cards(self)
         self.plugins = PluginManager(self)
@@ -65,6 +69,30 @@ class Hub:
         self.movies = Movies(self)
         self.music = Music(self)
         self.apk = Factory(self)
+        from .vault import Vault
+        self.vault = Vault(self)                         # 2.31.0 vault_group: the storage group with topics
+        from .accuracy import Accuracy
+        self.acc = Accuracy(self)                        # 2.32.0 movie_accuracy: score, rules, the review queue
+        from .dups import Dups
+        self.dups = Dups(self)                           # 2.32.0 vault_duplicates: ♊ in the storage group
+        from .stream import Streamer
+        from .subs import Subs
+        from .dl_extras import DlExtras
+        self.streamer = Streamer(self)                   # 2.33.0 stream_api: watching without downloading, 🚩 / ✏️
+        self.subs = Subs(self)                           # 2.33.0 subs_sources: Wizdom, groups, OpenSubtitles, 💬
+        self.dl_extras = DlExtras(self)                  # 2.33.0: lyrics in songs, subtitles in videos from links
+        from .movies.cats import Cats
+        from .movies.mindex import MovieIndex
+        from .stickers import Stickers
+        from .vault_copy import VaultCopy
+        from .vault_posts import TitlePosts
+        self.mindex = MovieIndex(self)                   # 2.34.0 phone_catalog: the catalog's copy on the phone
+        self.cats = Cats(self)                           # 2.34.0: our own categories, genre combos, actor pages, Asia
+        self.stickers = Stickers(self)                   # 2.34.0: separator stickers (seasons, movies, parts)
+        self.vault_posts = TitlePosts(self)              # 2.34.0: title posts, the owner's group, genre groups
+        self.vault_copy = VaultCopy(self)                # 2.34.0: copying into the storage group in the background
+        from .identify import Identify
+        self.ident = Identify(self)                      # 2.35.0: which movie is this picture / video from
         self.updater = Updater(self)
         self.selfsync = SelfSync(self)
         self.router.notify = self.notify_admins
@@ -81,6 +109,8 @@ class Hub:
         self.admin = AdminX(self)                        # wave 7 B: the admin panel
         from .sources import Sources
         self.sources = Sources(self)                     # 2.30.0 content_sources: groups for movies and music
+        from .groups_v232 import Groups2
+        self.g2 = Groups2(self)                          # 2.32.0: full scans, live, counters, search, joins, scan account
         self.core.extras.append(self.admin.extras)
         self.router.budget_check = self.admin.over_budget
         from .admin_more import AdminMore
@@ -220,6 +250,13 @@ class Hub:
                 await self.tg.send_message(a, text, **({"reply_markup": {"inline_keyboard": buttons}} if buttons else {}))
             except Exception:  # noqa: BLE001 - a notification must never break the caller
                 pass
+
+    async def _governor_note(self, text: str) -> None:
+        """tg_governor: a long wait of Telegram stops the account; the admins and 📣 hear about it."""
+        await self.notify_admins(text)
+        v = getattr(self, "vault", None)
+        if v is not None and v.ready():
+            await v.news(text)
 
     async def bot_username(self) -> str:
         """The bot's @name (for t.me links). Asked from Telegram once."""

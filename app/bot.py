@@ -162,6 +162,14 @@ class Bot:
         self.avb = AdvBot(self)                           # wave 9
         _av_entries()
         self.stores = StoresUI(hub, self)
+        from .linkflow import LinkFlow
+        self.links = LinkFlow(hub, self)                  # 2.31.0: links sent without a command
+        from .restrict_ui import RestrictUI
+        self.rui = RestrictUI(hub, self)                  # 2.31.0: visible genres, 18+ (the owner)
+        from .review_ui import ReviewUI
+        self.review = ReviewUI(hub, self)                 # 2.32.0: the review queue, 🛡 filter rules
+        from .groups_v232 import GroupsUI
+        self.gx2 = GroupsUI(hub, self)                    # 2.32.0: full scans, joining and leaving, search everywhere
         self.pending: dict[int, str] = {}      # what the next plain message means (search / video / download)
         self.remote = Remote(hub, self)
         self._entry = None
@@ -177,6 +185,17 @@ class Bot:
         self._entry = None                                         # wave 9: the button / command being handled (self heal)
         self._entry_uid = None
         _t0 = time.perf_counter()
+        frm = (update.get("message") or {}).get("from") or cb.get("from") or (update.get("inline_query") or {}).get("from") or {}
+        rs = getattr(self.hub, "restrict", None)
+        if rs is not None:                                         # 2.31.0: whose view of the catalog (server side)
+            from .restrict import set_viewer
+            set_viewer(frm.get("id"))
+            rs.see_user(frm)
+        fast = getattr(self.hub, "fast", None)                     # 2.31.0 fast_replies
+        _ack = fast.begin_callback(cb.get("id"), chat) if fast is not None and cb else None
+        _typing = None
+        if fast is not None and not cb and (update.get("message") or {}).get("chat", {}).get("type") == "private":
+            _typing = fast.typing_later(chat)
         am = getattr(self.hub, "advm", None)
         if am is not None:
             am.seen("bot", ((update.get("message") or {}).get("from") or cb.get("from") or {}).get("id"))
@@ -195,7 +214,11 @@ class Bot:
                 else:
                     filelib.index_message(self.hub.db, post)
             elif "my_chat_member" in update:              # added to / removed from a channel (storage channels)
-                await self.stores.on_my_chat_member(update["my_chat_member"])
+                mcm = update["my_chat_member"]
+                if await self.hub.vault_posts.on_my_chat_member(mcm):       # 2.34.0: the owner's group / a genre group
+                    pass
+                elif not await self.hub.vault.on_my_chat_member(mcm):       # 2.31.0: the storage group
+                    await self.stores.on_my_chat_member(mcm)
             elif "message" in update:
                 await self.on_message(update["message"])
             elif "poll_answer" in update:                 # polls: a vote in a poll the admin sent
@@ -214,6 +237,10 @@ class Bot:
             self._entry = None
             await self.hub.monitor.report(e, "טיפול בהודעה/כפתור")
         finally:
+            if fast is not None:
+                fast.end_callback(cb.get("id"), _ack)
+                if _typing is not None and not _typing.done():
+                    _typing.cancel()
             ac = getattr(self.hub, "advc", None)
             if ac is not None and self._entry:
                 ac.measure(self._entry[0], (time.perf_counter() - _t0) * 1000)          # adv_ops_perf_budget
@@ -269,6 +296,39 @@ class Bot:
                                        reply_markup={"inline_keyboard": []})
                 except TGError:
                     pass
+            return
+        if data.startswith("idm:") and self.hub.is_allowed(uid):        # 2.35.0: identify a movie from a picture / video
+            return await self.hub.ident.on_callback(uid, chat, data, cb["id"])
+        if data.startswith(("vp:", "vr:")):                            # 2.34.0: title posts, the owner's group, genre groups
+            return await self.hub.vault_posts.on_callback(uid, chat, data, cb["id"], (cb.get("message") or {}).get("message_id"))
+        if data.startswith("vt:"):                                     # 2.31.0: the storage group (admins only)
+            dups = getattr(self.hub, "dups", None)
+            if dups is not None:
+                dups.remember_message(cb["id"], (cb.get("message") or {}).get("message_id"))
+            return await self.hub.vault.on_callback(uid, chat, data, cb["id"])
+        if data.startswith("lk:") and self.hub.is_allowed(uid):       # 2.31.0: a link sent without a command
+            toast = await self.links.on_callback(uid, chat, data, (cb.get("message") or {}).get("message_id"))
+            await self.tg.call("answerCallbackQuery", callback_query_id=cb["id"], text=(toast or "")[:180])
+            return
+        if data.startswith(("rv:", "fr:")) and self.hub.is_admin(uid):    # 2.32.0: review queue, filter rules
+            toast = await self.review.on_callback(uid, chat, data, (cb.get("message") or {}).get("message_id"))
+            await self.tg.call("answerCallbackQuery", callback_query_id=cb["id"], text=(toast or "")[:180])
+            return
+        if data.startswith("sbg:") and self.hub.is_admin(uid):           # 2.33.0: subtitle groups on / off
+            gid = data[4:]
+            if gid.lstrip("-").isdigit():
+                on = int(gid) not in self.hub.subs.sub_groups()
+                self.hub.subs.set_sub_group(int(gid), on)
+                await self.tg.call("answerCallbackQuery", callback_query_id=cb["id"], text="✅ נוספה" if on else "הוסרה")
+                return await self._subs_groups(chat, "", (cb.get("message") or {}).get("message_id"))
+            return await self.tg.call("answerCallbackQuery", callback_query_id=cb["id"])
+        if data.startswith("g2:") and self.hub.is_admin(uid):            # 2.32.0: groups (full scans, search, joins)
+            toast = await self.gx2.on_callback(uid, chat, data, (cb.get("message") or {}).get("message_id"))
+            await self.tg.call("answerCallbackQuery", callback_query_id=cb["id"], text=(toast or "")[:180])
+            return
+        if data.startswith("gv:"):                                     # 2.31.0: visible genres / 18+ (the owner)
+            toast = await self.rui.on_callback(uid, chat, data, (cb.get("message") or {}).get("message_id"))
+            await self.tg.call("answerCallbackQuery", callback_query_id=cb["id"], text=(toast or "")[:180])
             return
         if data.startswith("cm:") and await self.cmb.callback(uid, chat, data, cb["id"]):
             return
@@ -418,7 +478,7 @@ class Bot:
             toast = await self.model_pick(uid, chat, data[4:], (cb.get("message") or {}).get("message_id"))
             await self.tg.call("answerCallbackQuery", callback_query_id=cb["id"], text=(toast or "")[:180])
             return
-        if data.startswith(("mvq:", "mvk:", "mvc:")) and self.hub.is_allowed(uid):
+        if data.startswith(("mvq:", "mvk:", "mvc:", "mvr:")) and self.hub.is_allowed(uid):
             return await self.mv_extra.on_callback(uid, chat, data, cb["id"])
         if data.startswith(("mv:", "mvs:", "mvss:", "mvl:")) and self.hub.is_allowed(uid):
             await self.movie_callback(uid, chat, data, cb["id"])
@@ -488,6 +548,9 @@ class Bot:
                 return await self.tg.send_message(chat, "🎙 לא נשמע כלום בהקלטה.")
             await self.tg.send_message(chat, f"🎙 \"{said[:300]}\"")
             return await self.ai(uid, chat, said)
+        if (m.get("photo") or m.get("video") or m.get("animation") or m.get("document")) and not self.apk_ui.flows.get(uid) \
+                and self.hub.is_allowed(uid) and await self.hub.ident.offer(uid, chat, m):      # 2.35.0: "🔎 לבדוק איזה סרט זה?"
+            return
         if m.get("photo") and not caption and features.on("ai_image_understand") and not self.apk_ui.flows.get(uid):
             caption = "/poster"                                          # wave 8: any photo is read as a poster
         if m.get("photo") and caption.split()[:1] == ["/poster"] and (features.on("image_search_poster") or features.on("ai_image_understand")):
@@ -582,6 +645,8 @@ class Bot:
             return
         if text and await self.apk_ui.maybe_upgrade_by_name(uid, chat, text):   # "שדרג את X: ..."
             return
+        if text and self.links.wants(uid, text):                  # 2.31.0 link_ask: "⬇️ להוריד?"
+            return await self.links.ask(uid, chat, text)
         if text:
             return await self.ai(uid, chat, text)
 
@@ -689,9 +754,42 @@ class Bot:
             return await self.phone_ui.menu(chat)
         return await self.home.help(uid, chat)
 
+    async def _subs_groups(self, chat: int, rest: str, mid: int | None = None) -> None:
+        """/subsgroups: the Telegram groups the account asks "#תרגום <name>" in, picked from the account's groups
+        (buttons), or /subsgroups add|remove <id>."""
+        subs = self.hub.subs
+        act, _, arg = rest.strip().partition(" ")
+        if act in ("add", "remove", "הוסף", "הסר") and arg.strip().lstrip("-").isdigit():
+            subs.set_sub_group(int(arg.strip()), act in ("add", "הוסף"))
+        chosen = set(subs.sub_groups())
+        rows_db = self.hub.db.q("SELECT chat_id, title FROM tg_groups ORDER BY title LIMIT 40")
+        known = {r["chat_id"]: r["title"] or str(r["chat_id"]) for r in rows_db}
+        for g in chosen:
+            known.setdefault(g, str(g))
+        kb = [[{"text": ("✅ " if g in chosen else "▫️ ") + t[:40], "callback_data": f"sbg:{g}"}]
+              for g, t in sorted(known.items(), key=lambda x: (x[0] not in chosen, x[1]))][:40]
+        on = "פועל" if features.on("subs_groups") else "כבוי (אפשר להפעיל ב-/new)"
+        text = (f"💬 קבוצות כתוביות · {on}\nנבחרו: {len(chosen)}\n\n"
+                "לחיצה על קבוצה מוסיפה או מסירה אותה. כשאין כתוביות (או כשמבקשים), החשבון כותב בקבוצות שנבחרו #תרגום "
+                "עם שם הכותר, והקבצים שעונים נשמרים ב-💬.\n"
+                "קבוצה שלא ברשימה: /subsgroups add <מזהה הקבוצה>")
+        if not known:
+            text += "\n\nעוד אין קבוצות ברשימה: חברו את החשבון והוסיפו קבוצות מקור."
+        if mid:
+            try:
+                return await self.tg.call("editMessageText", chat_id=chat, message_id=mid, text=text,
+                                          reply_markup={"inline_keyboard": kb})
+            except TGError:
+                pass
+        await self._send(chat, text, reply_markup={"inline_keyboard": kb})
+
     async def pending_action(self, uid: int, chat: int, kind: str, text: str) -> None:
         if kind.startswith("nt_") and await self.acb.pending(uid, chat, kind, text):
             return
+        if kind.startswith("mv_rename:"):                                    # 2.33.0: ✏️ / 🚩 a title's name
+            return await self.mv_extra.rename_typed(uid, chat, int(kind.split(":")[1]), text)
+        if kind.startswith("rv_title:") and self.hub.is_admin(uid):          # 2.32.0: the right title for a file
+            return await self.review.typed_title(uid, chat, int(kind.split(":")[1]), text)
         if kind == "feedback":
             return await self.command(uid, chat, "/feedback " + text)
         if kind == "search":
@@ -796,6 +894,43 @@ class Bot:
                     return await self._send(chat, "יותר מדי בקשות לתכונה הזו. נסו שוב בעוד דקה.")
                 ac.step(uid, owner, "tap")
                 await self.avb.after_command(uid, chat, owner)              # adv_exp_feedback_inline (once)
+        if cmd in ("/genres", "/restricted") and self.hub.restrict.is_owner(uid):     # 2.31.0: the owner's settings
+            if cmd == "/restricted" and rest:
+                return await self.rui.command(uid, chat, rest)
+            return await self.rui.screen(uid, chat, "adult" if cmd == "/restricted" else "genres")
+        if cmd == "/review" and admin and features.on("movie_accuracy"):        # 2.32.0
+            return await self.review.screen(uid, chat, "song" if rest.strip() in ("songs", "שירים", "music") else "movie")
+        if cmd == "/filters" and admin and features.on("movie_accuracy"):
+            return await self.review.rules_screen(chat)
+        if cmd in ("/fullscan", "/autojoin", "/scanaccount", "/setscansession") and admin:
+            return await self.gx2.command(uid, chat, cmd, rest)
+        if cmd == "/subslang":                                         # 2.33.0: the subtitle language for this user
+            lang = (rest.strip().lower() or "")[:5]
+            names = {"he": "עברית", "en": "אנגלית", "ar": "ערבית", "ru": "רוסית", "fr": "צרפתית", "es": "ספרדית"}
+            if lang not in names:
+                cur = self.hub.db.meta_get(f"subs_lang:{uid}", "he") or "he"
+                return await self._send(chat, f"💬 שפת הכתוביות שלך: {names.get(cur, cur)}.\nלשינוי: /subslang en (או he, ar, ru, fr, es)")
+            self.hub.db.meta_set(f"subs_lang:{uid}", lang)
+            return await self._send(chat, f"✅ שפת הכתוביות שלך: {names[lang]}.")
+        if cmd == "/mirrors" and admin and features.on("genre_mirror"):   # 2.34.0: groups of chosen genres
+            ms = self.hub.vault_posts.mirrors()
+            if not ms:
+                return await self._send(chat, "🎭 עוד אין קבוצות של ז'אנרים.\nהוסיפו אותי כמנהל בקבוצה, ובשאלה שתגיע בחרו "
+                                              "\"🎭 קבוצה של ז'אנרים נבחרים\".")
+            for m in ms:
+                await self.hub.vault_posts.mirror_screen(chat, m["chat_id"])
+            return
+        if cmd == "/copystatus" and admin and features.on("vault_bg_copy"):   # 2.34.0: the background copy
+            vc = self.hub.vault_copy
+            w = vc.waiting()
+            return await self._send(chat, f"📥 העתקה ברקע למחסן\nהיום הועתקו {vc.used_today():,} · נשארו היום {vc.left_today():,}\n"
+                                          f"ממתינים: {w['titles']:,} כותרים · {w['songs']:,} שירים\n"
+                                          "התקרה היומית: ⚙️ ניהול ← 🧩 תכונות ← vault_bg_copy.")
+        if cmd == "/subsgroups" and admin:                             # 2.33.0 subs_groups: where to ask for subtitles
+            return await self._subs_groups(chat, rest)
+        if cmd == "/running" and admin:                                # 2.31.0 running_card
+            from .running import show
+            return await show(self.hub, chat)
         if cmd == "/my":
             return await self.my_ui.screen(uid, chat)
         if await self.cmb.command(uid, chat, cmd, rest):
@@ -1273,7 +1408,12 @@ class Bot:
                 parts = rest.split()
                 if not parts:
                     return await self._send(chat, "שימוש: /dl קישור [mp3|m4a|opus] [360|480|720|1080|best]")
-                return await self.dl_ui.ask_or_start(uid, chat, parts[0], parse_dl_args(parts[1:]))
+                args = parse_dl_args(parts[1:])
+                if not args and features.on("link_ask"):              # 2.31.0: what the link really has, music links too
+                    from .linkflow import kind_of
+                    tok = self.links._keep(uid, parts[0], kind=kind_of(parts[0]))
+                    return await self.links.on_callback(uid, chat, f"lk:y:{tok}", None)
+                return await self.dl_ui.ask_or_start(uid, chat, parts[0], args)
             elif cmd == "/clip":
                 parts = rest.split()
                 if len(parts) != 3:
@@ -1378,6 +1518,10 @@ class Bot:
             dym = sx.did_you_mean(q) if features.on("did_you_mean") else ""
             if dym:
                 rows.append([{"text": f"🔎 {dym}", "callback_data": f"mvl:q:{dym}"[:64]}])
+            if self.hub.is_admin(uid) and features.on("ondemand_search") and self.hub.tguser.configured():
+                rows.append([{"text": "📡 לחפש בכל הקבוצות שלי", "callback_data": self.gx2.search_token(uid, q)}])
+                if not dym and not features.on("search_alert"):                       # 2.32.0: the button needs a message
+                    return await self._send(chat, f"🔎 לא מצאתי \"{q}\" בקטלוג.", reply_markup={"inline_keyboard": rows})
             if features.on("search_alert"):
                 sx.alert(uid, q)
                 return await self._send(chat, f"🔎 לא מצאתי \"{q}\"." + (f" התכוונת ל{dym}?" if dym else "")
@@ -1438,7 +1582,8 @@ class Bot:
         else:
             rows = [[{"text": f"📥 {x['label']}" + (f" · {x['quality']}" if x["quality"] else "") +
                       (f" · {x['size']}" if x["size"] else ""), "callback_data": f"mvs:{x['id']}"}] for x in it["sources"][:10]]
-        kb = {"inline_keyboard": rows + self.mv_extra.item_rows(uid, it) + self.axb.title_row(it)}
+        kb = {"inline_keyboard": rows + self.mv_extra.item_rows(uid, it) + self.axb.title_row(it)
+                                + self.mv_extra.rename_row(uid, it)}
         if it["poster"]:
             try:
                 await self.tg.call("sendPhoto", chat_id=chat, photo=it["poster"].replace("/w342/", "/w500/"),
@@ -1615,6 +1760,19 @@ class Bot:
 
     async def send_backup(self, chat: int) -> None:
         data, name = await asyncio.to_thread(self.hub.perf.backup_bytes)       # backup_compress (wave 8): .db.gz
+        v = self.hub.vault
+        if v.ready() and v.topic("backups"):                  # 2.31.0: into 🗄 of the storage group, encrypted
+            from .vault import encrypt_backup
+            try:
+                await v.put_bytes(name + ".enc", encrypt_backup(self.s.secret_key, data),
+                                  "🗄 גיבוי מוצפן ב-SECRET_KEY. לשחזור: העבירו אותו לבוט עם הכיתוב /restore", topic="backups")
+                await v.news(f"🗄 גיבוי הסתיים ונשמר בנושא הגיבויים ({len(data) // 1024:,}KB).")
+                self.hub.db.dirty = False
+                self.hub.db.meta_set("last_backup", str(time.time()))
+                if chat in self.s.admin_ids and getattr(self, "_backup_quiet", False):
+                    return
+            except TGError as e:
+                log.warning("backup to vault: %s", e)
         await self.tg.send_document_bytes(
             chat, name, data, "גיבוי. מפתחות ה-API מוצפנים ב-SECRET_KEY שלך. לשחזור: שלח אותי חזרה עם הכיתוב /restore")
         self.hub.db.dirty = False
@@ -1625,6 +1783,14 @@ class Bot:
         if not media or media["size"] > 15 * 1024 * 1024:
             return await self._send(chat, "❌ קובץ גיבוי לא תקין או גדול מדי.")
         data = await self.tg.download(media["file_id"])
+        from .vault import decrypt_backup
+        try:
+            data = decrypt_backup(self.s.secret_key, data)        # 2.31.0: backups from 🗄 are encrypted
+        except ValueError as e:
+            return await self._send(chat, f"❌ {e}")
+        if data[:2] == b"\x1f\x8b":                              # backup_compress: .db.gz
+            import gzip
+            data = gzip.decompress(data)
         with tempfile.TemporaryDirectory() as d:
             path = os.path.join(d, "restore.db")
             with open(path, "wb") as f:

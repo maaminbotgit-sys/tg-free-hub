@@ -38,7 +38,7 @@ KEYS_10 = ("apk_smart_back", "apk_double_back_exit", "apk_deep_links", "apk_push
 NATIVE = {"apk_deep_links", "apk_push_fcm", "apk_local_notifs", "apk_bg_audio", "apk_pip_video", "apk_native_splash",
           "apk_statusbar_theme", "apk_keep_awake", "apk_immersive", "apk_adaptive_icon", "apk_biometric", "apk_native_share",
           "apk_clipboard_hint", "apk_network_aware", "apk_shrink", "apk_server_fallback", "apk_offline_autoretry", "apk_per_app_locale",
-          "shortcuts_home_screen", "share_target", "splash_branding"}
+          "shortcuts_home_screen", "share_target", "splash_branding", "apk_native_player"}
 BOT_PAGES = {"movies": "/movies.html", "music": "/music.html", "admin": "/index.html"}
 MAX_ERRORS = 500
 FCM_SCOPE = "https://www.googleapis.com/auth/firebase.messaging"

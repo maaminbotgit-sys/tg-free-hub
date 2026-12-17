@@ -109,7 +109,7 @@ function h(tag, attrs, ...kids) {
 }
 let tt; function toast(m) { const t = $("#toast"); t.textContent = m; t.classList.add("show"); clearTimeout(tt); tt = setTimeout(() => t.classList.remove("show"), 2800); }
 async function api(path, body, method) {
-  const headers = { "Content-Type": "application/json" };
+  const headers = { "Content-Type": "application/json", "X-Requested-With": "hub" };   // csrf_admin (on since 2.31.0)
   if (tg && tg.initData) headers["X-Init-Data"] = tg.initData; else if (token) headers["Authorization"] = "Bearer " + token;
   const r = await fetch(BASE + path, { method: method || (body ? "POST" : "GET"), headers, body: body ? JSON.stringify(body) : undefined });
   let d = {}; try { d = await r.json(); } catch {}

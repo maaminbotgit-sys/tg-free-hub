@@ -8,6 +8,7 @@ from pydantic import BaseModel
 
 from .. import features
 from .personal import MOODS, browse_where
+from . import genres as G
 
 
 class MarkReq(BaseModel):
@@ -310,13 +311,30 @@ def register(app, hub_of, current_user, admin_user) -> None:
     async def movies_browse(request: Request, q: str = "", genre: int = 0, group: str = "", type: str = "",
                             sort: str = "new", offset: int = 0, limit: int = 30, total: int = 0,
                             year_from: int = 0, year_to: int = 0, min_rating: float = 0,
-                            lang: str = "", mylist: int = 0, person: int = 0,
+                            lang: str = "", mylist: int = 0, person: int = 0, genres: str = "", region: str = "",
                             user: dict = Depends(current_user)):
         hub = hub_of(request)
         extra = browse_where(user["id"], hub.movies.personal, year_from, year_to, min_rating)
         from .search_x import extra_where                     # wave 6: language, my list only, one person
         w6 = extra_where(user["id"], lang[:8], bool(mylist), person)
         extra = (extra[0] + w6[0], list(extra[1]) + w6[1])
+        cats = hub.cats                                       # 2.34.0: genres together ("וגם"), typed or picked
+        combo = [int(x) for x in genres.split(",") if x.strip().lstrip("-").isdigit()][:4] if features.on("genre_combo") else []
+        typed = cats.parse_genres(q) if q.strip() and not combo and not genre else []
+        if typed:
+            combo, q = typed, ""
+        hidden = hub.restrict.hidden_genres(user["id"])
+        if any(g in hidden for g in combo + ([genre] if genre else [])):
+            return {"items": [], "more": False, "total": 0}
+        if combo:
+            cw = cats.combo_where(combo)
+            extra = (extra[0] + cw[0], list(extra[1]) + cw[1])
+        if region:                                            # 20.7: the owner's Asian sections; anyone else: nothing
+            try:
+                rw = cats.region_where(user["id"], region[:4])
+            except PermissionError:
+                raise HTTPException(404, "לא נמצא") from None
+            extra = (extra[0] + rw[0], list(extra[1]) + rw[1])
         out = await asyncio.to_thread(hub.movies.browse, q[:100], genre or None, group[:30], type, sort,
                                       max(offset, 0), limit, bool(total) and features.on("results_count"), extra)
         if features.on("watched_mark") or features.on("not_interested"):
@@ -325,6 +343,8 @@ def register(app, hub_of, current_user, admin_user) -> None:
             out["items"] = [dict(c, watched=marks.get(c["id"]) == "watched") for c in out["items"] if marks.get(c["id"]) != "nope"]
         if q.strip() and not offset:
             hub.admin.log_search(user["id"], q, len(out["items"]))     # wave 7: reports_panel / zero_result_searches
+        if typed:
+            out["genres_combo"] = [{"id": g, "name": G.name(g)} for g in typed]
         if q.strip() and not offset:                          # wave 6: people, "did you mean", the AI's transliteration
             sx = hub.movies.searchx
             if features.on("search_by_actor"):

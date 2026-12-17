@@ -131,7 +131,7 @@ class Personal:
     def continue_rows(self, uid: int, limit: int = 12) -> list:
         """Series the user is in the middle of: the latest one first (the next episode is on the card)."""
         rows = self.db.q("SELECT m.*, MAX(l.ts) last FROM sent_log l JOIN movies m ON m.id=l.movie_id WHERE l.user_id=? "
-                         "AND m.hidden=0 GROUP BY m.id ORDER BY last DESC LIMIT ?", (uid, limit))
+                         "AND m.hidden=0 AND rvis(m.id) GROUP BY m.id ORDER BY last DESC LIMIT ?", (uid, limit))
         return rows
 
     def stats(self, uid: int) -> dict:
@@ -176,7 +176,7 @@ class Personal:
 
     def marked(self, uid: int, kind: str, limit: int = 40) -> list:
         return self.db.q("SELECT m.* FROM user_marks u JOIN movies m ON m.id=u.movie_id WHERE u.user_id=? AND u.kind=? "
-                         "AND m.hidden=0 ORDER BY u.ts DESC LIMIT ?", (uid, kind, limit))
+                         "AND m.hidden=0 AND rvis(m.id) ORDER BY u.ts DESC LIMIT ?", (uid, kind, limit))
 
     def excluded(self, uid: int) -> set[int]:
         """Titles that leave the personal rows: not interested (and watched, dimmed elsewhere)."""
@@ -349,7 +349,7 @@ class Personal:
 
     # ------------------------------------------------------------ discovery
     def random_pick(self, uid: int, genre: int | None = None) -> int:
-        where, args = ["m.hidden=0", "m.n_sources>0"], []
+        where, args = ["m.hidden=0 AND rvis(m.id)", "m.n_sources>0"], []
         if genre:
             where.append("EXISTS (SELECT 1 FROM movie_genres g WHERE g.movie_id=m.id AND g.genre=?)")
             args.append(int(genre))
@@ -367,7 +367,7 @@ class Personal:
             return []
         gids = MOODS[mood][1]
         k, ka = self.kids_sql(uid)
-        rows = self.db.q("SELECT DISTINCT m.* FROM movies m JOIN movie_genres g ON g.movie_id=m.id WHERE m.hidden=0 AND g.genre IN "
+        rows = self.db.q("SELECT DISTINCT m.* FROM movies m JOIN movie_genres g ON g.movie_id=m.id WHERE m.hidden=0 AND rvis(m.id) AND g.genre IN "
                          f"({','.join('?' * len(gids))}) {'AND ' + k if k else ''} ORDER BY RANDOM() LIMIT ?", (*gids, *ka, limit))
         ex = self.excluded(uid)
         return [r for r in rows if r["id"] not in ex]
@@ -375,7 +375,7 @@ class Personal:
     def tonight(self, uid: int, minutes: int, mood: str, kind: str) -> list:
         """tonight_picker: free time, mood, movie or series -> a few picks, the best first."""
         gids = MOODS.get(mood, (None, []))[1]
-        where, args = ["m.hidden=0", "m.n_sources>0"], []
+        where, args = ["m.hidden=0 AND rvis(m.id)", "m.n_sources>0"], []
         if kind in ("movie", "series"):
             where.append("m.type=?")
             args.append(kind)
@@ -423,7 +423,7 @@ class Personal:
         ids = [k for k, _ in sorted(score.items(), key=lambda x: -x[1])[:limit]]
         if not ids:
             return []
-        rows = {r["id"]: r for r in self.db.q(f"SELECT * FROM movies WHERE hidden=0 AND id IN ({','.join('?' * len(ids))})", tuple(ids))}
+        rows = {r["id"]: r for r in self.db.q(f"SELECT * FROM movies WHERE hidden=0 AND rvis(id) AND id IN ({','.join('?' * len(ids))})", tuple(ids))}
         return [rows[i] for i in ids if i in rows]
 
     def seasonal(self, today: date | None = None) -> tuple[str, list[int]] | None:
@@ -435,7 +435,7 @@ class Personal:
 
     # ------------------------------------------------------------ featured (the admin's row)
     def featured(self) -> list:
-        return self.db.q("SELECT m.* FROM featured f JOIN movies m ON m.id=f.movie_id WHERE m.hidden=0 ORDER BY f.ord, f.ts DESC LIMIT 20")
+        return self.db.q("SELECT m.* FROM featured f JOIN movies m ON m.id=f.movie_id WHERE m.hidden=0 AND rvis(m.id) ORDER BY f.ord, f.ts DESC LIMIT 20")
 
     def set_featured(self, mid: int, on_: bool) -> bool:
         if on_:
@@ -483,18 +483,18 @@ class Personal:
             s = self.seasonal()
             if s:
                 title, gids = s
-                rows = self.db.q("SELECT DISTINCT m.* FROM movies m JOIN movie_genres g ON g.movie_id=m.id WHERE m.hidden=0 AND "
+                rows = self.db.q("SELECT DISTINCT m.* FROM movies m JOIN movie_genres g ON g.movie_id=m.id WHERE m.hidden=0 AND rvis(m.id) AND "
                                  f"g.genre IN ({','.join('?' * len(gids))}) ORDER BY m.rating DESC, m.added DESC LIMIT 20", tuple(gids))
                 if len(rows) >= 4:
                     out.append({"id": "season", "title": title, "kind": "seasonal", "items": self.mv.cards(rows)})
         if on("most_sent_sort"):
-            rows = self.db.q("SELECT * FROM movies WHERE hidden=0 AND send_count>0 ORDER BY send_count DESC LIMIT 20")
+            rows = self.db.q("SELECT * FROM movies WHERE hidden=0 AND rvis(id) AND send_count>0 ORDER BY send_count DESC LIMIT 20")
             if len(rows) >= 4:
                 out.append({"id": "popular", "title": "🔥 הכי מבוקשים", "kind": "popular", "items": self.mv.cards(rows)})
         if on("il_trending"):
             tr = self.trending_cached()
             if tr and tr.get("have"):
-                rows = self.db.q(f"SELECT * FROM movies WHERE hidden=0 AND id IN ({','.join('?' * len(tr['have']))})", tuple(tr["have"]))
+                rows = self.db.q(f"SELECT * FROM movies WHERE hidden=0 AND rvis(id) AND id IN ({','.join('?' * len(tr['have']))})", tuple(tr["have"]))
                 order = {i: n for n, i in enumerate(tr["have"])}
                 rows = sorted(rows, key=lambda r: order.get(r["id"], 99))
                 if rows:
@@ -525,7 +525,7 @@ class Personal:
     def list_items(self, uid: int, lid: str) -> list:
         if not self.db.one("SELECT 1 FROM shared_list_members WHERE list_id=? AND user_id=?", (lid, uid)):
             raise ValueError("אין לך גישה לרשימה הזו")
-        return self.db.q("SELECT m.* FROM shared_list_items i JOIN movies m ON m.id=i.movie_id WHERE i.list_id=? AND m.hidden=0 "
+        return self.db.q("SELECT m.* FROM shared_list_items i JOIN movies m ON m.id=i.movie_id WHERE i.list_id=? AND m.hidden=0 AND rvis(m.id) "
                          "ORDER BY i.ts DESC", (lid,))
 
     def list_toggle(self, uid: int, lid: str, mid: int, add: bool) -> None:
@@ -632,7 +632,7 @@ class Personal:
         ids = [p["id"] for p in res.get("parts", [])]
         if not ids:
             return []
-        rows = self.db.q(f"SELECT * FROM movies WHERE hidden=0 AND type='movie' AND tmdb_id IN ({','.join('?' * len(ids))}) "
+        rows = self.db.q(f"SELECT * FROM movies WHERE hidden=0 AND rvis(id) AND type='movie' AND tmdb_id IN ({','.join('?' * len(ids))}) "
                          "ORDER BY year", tuple(ids))
         return rows
 
@@ -641,12 +641,12 @@ class Personal:
         if not ids or not on("similar_titles"):
             return []
         kind = self.db.one("SELECT type FROM movies WHERE id=?", (mid,))["type"]
-        return self.db.q(f"SELECT * FROM movies WHERE hidden=0 AND type=? AND id<>? AND tmdb_id IN ({','.join('?' * len(ids))}) LIMIT 12",
+        return self.db.q(f"SELECT * FROM movies WHERE hidden=0 AND rvis(id) AND type=? AND id<>? AND tmdb_id IN ({','.join('?' * len(ids))}) LIMIT 12",
                          (kind, mid, *ids))
 
     def person(self, pid: int) -> dict:
         rows = self.db.q("SELECT DISTINCT m.*, p.name pname, p.role prole FROM movie_people p JOIN movies m ON m.id=p.movie_id "
-                         "WHERE p.person_id=? AND m.hidden=0 ORDER BY m.year DESC", (pid,))
+                         "WHERE p.person_id=? AND m.hidden=0 AND rvis(m.id) ORDER BY m.year DESC", (pid,))
         name = rows[0]["pname"] if rows else ""
         return {"id": pid, "name": name, "items": self.mv.cards(rows)}
 
@@ -673,7 +673,7 @@ class Personal:
         have, missing = [], []
         for x in res.get("results", [])[:40]:
             kind = "series" if x.get("media_type") == "tv" else "movie"
-            r = self.db.one("SELECT id FROM movies WHERE tmdb_id=? AND type=? AND hidden=0", (x.get("id"), kind))
+            r = self.db.one("SELECT id FROM movies WHERE tmdb_id=? AND type=? AND hidden=0 AND rvis(id)", (x.get("id"), kind))
             if r:
                 have.append(r["id"])
             else:

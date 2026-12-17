@@ -428,3 +428,74 @@ apk_server_fallback|כתובת שרת חלופית|אם הכתובת הראשי�
 apk_offline_autoretry|ניסיון חיבור אוטומטי|מסך "אין חיבור" מנסה שוב לבד כל 5 שניות וחוזר ברגע שיש רשת.|ב-offline.html: האזנה ל-online event וטיימר fetch עם no-cors.
 apk_per_app_locale|שפה לכל אפליקציה|האפליקציה מופיעה ברשימת שפות לכל אפליקציה בהגדרות אנדרואיד.|res/xml/locales_config.xml והפניה ב-Manifest עם עברית ואנגלית.
 apk_edge_polish|ליטוש edge-to-edge|התוכן לא נחתך על ידי חריץ המצלמה או סרגל הניווט.|שימוש ב-env(safe-area-inset-*) בכל הסרגלים הקבועים ובדיקה על 3 מכשירים.
+# v2_31|🆕 2.31.0: תיקונים ותשתית
+fast_replies|תשובות מהירות יותר|חיבור קבוע לטלגרם, מענה מיידי לכפתור איטי, "מקליד…" בתשובה ארוכה, ומדידה של עיכובים בשרת.|app/fast.py: FastAck, LoopWatch, make_client (keep-alive של 2 דקות); TG.call, Bot.handle.
+music_links_youtube|קישורי ספוטיפיי, דיזר ואפל מיוזיק|קישור מוזיקה מוגן (DRM) לא יורד משם: הבוט לוקח שם, אמן ואורך, מוצא את השיר ביוטיוב לפי האורך ומוריד משם.|app/music/resolve.py (parse, tracks_of, youtube_for), app/linkflow.py.
+failed_links_grouped|קישור שנכשל בשורה אחת|קישור שנכשל שוב ושוב מופיע ברשימת המשימות פעם אחת, עם מונה ניסיונות, השגיאה האחרונה בעברית וכפתור 🔁.|Jobs.grouped / list_frame / list ב-app/jobs.py.
+media_scan_default|סריקת קבצים בלבד כברירת מחדל|הדלקת קבוצה לסרטים קוראת רק את הקבצים שלה (טלגרם מסננת בצד שלה), ולא את כל ההיסטוריה.|Sources.set_movies → Jobs.start_media_scan → TgUser.scan_media. קריאה מלאה נשארת כאפשרות (full_history).
+scan_parallel|כמה סריקות במקביל|סריקות של קבוצות שונות רצות יחד, תחת ווסת הקצב של החשבון. המספר ניתן לשינוי בהגדרות.|Jobs.lane_size('scan') לפי cfg n (ברירת מחדל 3).
+home_rows_fix|שורות הקבוצות בלי כפילויות|שורת קבוצה ממוינת לפי מתי הקבוצה פרסמה את הקובץ, וכותר שכבר הופיע בשורה למעלה לא חוזר.|Movies._home: MAX(movie_sources.ts) לכל קבוצה ודילוג על כותרים שהוצגו.
+mtproto_telethon|קבצים עד 2GB בחלק אחד|העלאה עם Telethon וטוקן הבוט (MTProto), במקום חיתוך לחלקים של 50MB. pyrogram יצא מהקוד.|app/media/mtproto.py: client() עם סשן מוצפן במסד, send_big, iter_range.
+link_ask|קישור בלי פקודה: "להוריד?"|כל קישור שנשלח בצ'אט פרטי מקבל שאלה עם כן / לא. קישור קבוצה מציע הצטרפות כמקור, וקישור TMDB או IMDb פותח את הכותר.|app/linkflow.py: LinkFlow.wants / ask / on_callback (lk:).
+link_probe|רק האיכויות שקיימות בקישור|הבוט קורא את הקישור בלי להוריד ומציג איכויות וידאו עם גודל משוער, שמע במקור, שפות כתוביות, וכפתור 🔍 בדיקת איכויות.|app/media/probe.py (yt-dlp -J), LinkFlow._choices / _report.
+vault_group|קבוצת המחסן עם נושאים|קבוצה פרטית אחת עם נושאים: 📣 הודעות, 🎬 סרטים, 📺 סדרות, 🎵 מוזיקה, 💬 כתוביות, 🖼 תמונות, 🗄 גיבויים, 📱 APK.|app/vault.py: on_my_chat_member, setup (createForumTopic), news, put_path, ניתוב.
+vault_link_cache|מטמון קישורים במחסן|קישור שכבר הורד נשלח שוב מקבוצת המחסן מיד, בלי הורדה נוספת ובכל גודל.|טבלת link_cache, Jobs.from_cache (copyMessage).
+vault_refresh|🔄 רענון בקבוצת המחסן|כפתור בהודעת הבקרה המוצמדת: קבצים חדשים, העתקות ממתינות, פוסטים, וקבצים שנמחקו. ההתקדמות באותה הודעה.|app/vault_refresh.py; למנהלים בלבד, רענון אחד בכל פעם.
+running_card|⚙️ רץ עכשיו|כרטיס אחד עם כל מה שרץ ומה שממתין, באחוזים, קצב החשבון, ושגיאות אחרונות עם פרטים למנהל.|app/running.py: /running בבוט, GET /api/admin/running.
+restricted_content|תוכן מוגבל לבעלים|18+ רק לבעלים ולמי שהוא אישר, תוכן אסיאתי לבעלים בלבד, ותוכן עם קטינים חסום לכולם. נאכף בשרת בכל נתיב.|app/restrict.py (rvis בכל שאילתה, viewer לכל עדכון ובקשה), /restricted, /api/owner/*.
+genre_visibility|🎭 ז'אנרים גלויים|הבעלים קובע אילו ז'אנרים מופיעים למשתמשים, למנהלים ולמנהל הראשי. ז'אנר מוסתר נעלם מכל מקום.|Restrict.set_genre / hidden_genres; /genres בבוט; כרטיס בעלים באפליקציה.
+tg_governor|ווסת קצב לחשבון הטלגרם|כל בקשה של החשבון עוברת דרך קצב אחד שעולה כשטלגרם שקטה ויורד כשהיא מבקשת. מעל 5 דקות המתנה הכול נעצר והמנהל מקבל הודעה.|app/tguser/governor.py: Governor.wrap עוטף את TelegramClient._call.
+yt_gentle|פחות פניות ליוטיוב|קצב מתון מול יוטיוב, ובהגדרות: קובץ עוגיות של חשבון גוגל משני ופרוקסי (לא חובה).|net.ytdlp_base: --sleep-requests, --cookies, --proxy לפי ההגדרות.
+bug_english_errors|שגיאות באנגלית אצל המשתמש|שגיאה טכנית (למשל python failed: ERROR: [DRM]) מתורגמת למשפט ברור בעברית, והפרטים נשמרים ביומן ואצל המנהל.|app/errors_he.py: friendly / recent; Jobs._run, list_frame, home.error.
+bug_guards_heavy|שומרי הדיסק והזיכרון לא בדקו הורדות|הבדיקה תלויה בסוג המשימה (הורדה, וידאו, קטע) ולא בדגל heavy, כך שגם הורדה מקישור נעצרת כשהדיסק כמעט מלא.|Perf.admit לפי kind; Jobs.start_download (קישור שבמטמון לא צריך דיסק).
+# v2_32|🆕 2.32.0: מנועי סריקה ודיוק
+live_all_sources|האזנה חיה לכל קבוצות המקור|קובץ חדש בקבוצת סרטים או מוזיקה נכנס תוך שניות, בלי סריקה.|Groups2.on_live מתוך TgUser.enable_live; build מאוחד אחרי 8 שניות.
+doc_dedupe|קובץ אחד נבדק פעם אחת|לפי מזהה הקובץ של טלגרם: קובץ שהועבר לעשרים קבוצות נבדק פעם אחת ומתווסף כעותק.|עמודת doc_id ב-tg_messages; Movies._accurate / _attach.
+search_counters|ספירה מוקדמת של קבצים|בקשה אחת מחזירה כמה סרטונים, קבצים, שירים ותמונות יש בקבוצה. משמש לאחוזים ולדירוג הקבוצות.|TgUser.counters (GetSearchCounters), טבלת group_counts.
+ondemand_search|חיפוש בכל הקבוצות לפי דרישה|כותר שאין בקטלוג: חיפוש אחד בכל הצ'אטים של החשבון, וקובץ שנבחר נכנס לקטלוג.|TgUser.search_all, כפתור 📡 בחיפוש בלי תוצאות, GET /api/admin/search-everywhere.
+movie_accuracy|ציון ביטחון לכל קובץ|ציון 0–100 עם סיבות: 80 ומעלה לקטלוג, 50–79 לתור הבדיקה, מתחת ל-50 נדחה עם סיבה בדוח.|app/accuracy.py: signals, decide, review_queue, review_learned; /review, /filters.
+filter_rules|🛡 כללי סינון|לכל סימן בוחרים: פסול, לתור בדיקה או התעלם. אורך, רזולוציה, צורה וגודל לא פוסלים לבד.|Accuracy.rules / set_rule; /filters, PUT /api/admin/filter-rules.
+movie_ai_middle|AI רק לקבצים שבאמצע|קבצים עם ציון 50–79 נשאלים פעם אחת בנתב ה-AI. תשובה ברורה מחליטה, השאר מחכים למנהל.|Accuracy.ai_pass אחרי כל בנייה.
+group_templates|תבנית כיתוב לכל קבוצה|הבוט לומד איך כל קבוצה כותבת (למשל: שם, שנה וז'אנר מופרדים בקו) ושולף את השם מהשדה הנכון.|accuracy.Templates: learn / title_of.
+music_accuracy|דיוק לשירים|אימות מול דיזר (שם, אמן ואורך), שמות של הקלטות, אורך מינימום ומקסימום, מדף סטים ומחרוזות ותור בדיקה.|app/music/accuracy.py: classify, verify, take.
+set_check_spotify|בדיקת סטים מול ספוטיפיי|בדיקה שהשיר קיים בלבד, דרך אפליקציית מפתחים חינמית (Client ID ו-Secret בהגדרות).|MusicAccuracy.spotify_exists (client credentials).
+auto_join|הצטרפות אוטומטית|לאט, עם תקרה יומית, רק מקישורים שהמנהל אישר או שהופיעו בקבוצות המקור, ובמגבלה של טלגרם.|Groups2.collect_links / join_next / loop; /autojoin.
+auto_leave|יציאה אוטומטית מקבוצות מתות|רק מקבוצה שאין בה פוסטים חדשים כבר הרבה זמן, והבוט לא תלוי בה.|Groups2.leave_candidates / leave_dead (פעם ביום).
+scan_account|חשבון נפרד לסריקה|חשבון טלגרם שני לסריקה, להעתקה ולהצטרפות, כדי שתקלה לא תפגע בחשבון האישי.|Groups2.scan_user (סשן מוצפן), /setscansession, /scanaccount.
+quality_order|סדר לפי איכות|בכל סרט, פרק וסדרה הקבצים מסודרים מהגבוה לנמוך: 4K, 1440p, 1080p, 720p, 480p, נמוך יותר, לא ידוע.|Q_RANK, Movies.item.
+vault_duplicates|♊ באנר כפילויות במחסן|כפתור מוצמד שמראה כפילויות בקבוצות. כפול (עם אישור, עותק אחד תמיד נשאר) או לא כפילות (נשמר).|app/dups.py: groups, delete, not_dup; vt:dups.
+full_scan_groups|סריקה מההתחלה עד הסוף|בהגדרות בוחרים קבוצות לסריקה מלאה, במהירות המרבית, עם נקודת המשך ואחוזים.|Groups2.start_fullscan / _do_fullscan; /fullscan, /api/admin/fullscan.
+# v2_33|🆕 2.33.0: צפייה וכתוביות
+stream_api|צפייה בלי להוריד|קישור חתום וקצר מועד שמזרים את הקובץ מטלגרם בחלקים (HTTP Range), בלי לכתוב לדיסק, עם מגבלת הזרמות לכל משתמש.|app/stream.py Streamer, GET /api/stream/<token>, mtproto.iter_range.
+watch_button|כפתור צפייה בבוט|מתחת לכל קובץ סרט שנשלח: ▶️ צפייה בלי להוריד, שפותח את אפליקציית הסרטים ומפעיל את הקובץ.|MoviesBotExtra.after_send, movies.html#play=<id>.
+mx_intent|פתיחה ב-MX Player וב-VLC|באנדרואיד: הקובץ נפתח ב-MX Player או ב-VLC עם כתובת ההזרמה (ול-VLC גם הכתוביות).|Streamer.intents, player.js extSheet.
+format_check|בדיקת פורמט לפני צפייה|המגה-בייטים הראשונים של הקובץ נבדקים: שמע AC3 או DTS ווידאו HEVC מזוהים מראש, והנגן מציע MX במקום סרט בלי קול או תמונה.|Streamer.probe, ffprobe מ-stdin, טבלת stream_probe.
+rename_report|לא תואם או שינוי שם|מנהל משנה שם מיד, והשינוי שורד בנייה מחדש ועדכון מ-TMDB ואפשר לבטל אותו. הצעה של משתמש עוברת לתור הבדיקה.|טבלת manual_titles, Streamer.rename, kind=rename בתור הבדיקה.
+subs_sources|חיפוש כתוביות לצפייה|בנגן: חיפוש כתוביות בשפה שבוחרים, מסודרות לפי ההתאמה לגרסה של הקובץ, עם הזזה ועיצוב.|app/subs.py Subs.search ו-fetch, GET /api/subs/<id>.
+subs_wizdom|כתוביות מ-Wizdom|כתוביות בעברית לפי מזהה IMDb (מ-TMDB כשחסר).|Subs.wizdom ו-wizdom_get.
+subs_opensubtitles|כתוביות מ-OpenSubtitles בחינם|רק השימוש החינמי: מפתח API וחשבון חינמי (לא חובה). כשהמכסה נגמרת יש הודעה ומעבר למקורות האחרים.|Subs.opensubtitles, הגדרות api_key username password.
+subs_groups|בקשת כתוביות בקבוצות|החשבון כותב #תרגום עם שם הכותר בקבוצות הכתוביות שהמנהל בחר, ואוסף את הקבצים שעונים עד כ-2 דקות.|Subs.from_groups, הפקודה /subsgroups.
+subs_store|כתוביות נשמרות במחסן|כל קובץ כתוביות שנמצא נשמר בנושא 💬 בקבוצת המחסן ונשלף משם בפעם הבאה.|Subs.keep, טבלת subs_cache.
+lyrics_embed|מילים בתוך שירים שהורדו|שיר שהורד מקישור מקבל מילים מ-LRCLIB בתוך הקובץ (מסונכרנות כשיש).|app/dl_extras.py, mutagen ו-ffmpeg כגיבוי.
+lrc_file|קובץ מילים נפרד|בנוסף למילים בתוך השיר: קובץ .lrc נפרד עם המילים המסונכרנות.|DlExtras._song.
+music_link_tags|פרטי שיר נכונים בהורדה מקישור מוזיקה|שיר מספוטיפיי, דיזר או אפל מיוזיק מקבל בקובץ את השם, האמן, האלבום והעטיפה הנכונים.|DlExtras._tag, youtube.tag.
+video_subs_dl|כתוביות בהורדת וידאו|בהורדה מקישור: כתוביות בשפה שבוחרים (עברית כברירת מחדל), כקובץ נפרד או כמסלול שאפשר להדליק ולכבות. בלי צריבה.|LinkFlow lk:s ו-lk:l, DlExtras._video_subs.
+# v2_34|🆕 2.34.0: מחסן, ז'אנרים, שחקנים, טלפון
+home_groups_tab|קבוצות רק בלשונית שלהן|שורות הקבוצות עוברות מדף הבית ללשונית קבוצות, ולא מתערבבות עם הז'אנרים.|movies.html drawHome.
+custom_categories|קטגוריות שלנו|קטגוריות כמו חרדי לצד הז'אנרים: לפי קבוצות שהמנהל מסמן, מילים בכיתוב וסימון ידני. אפשר להוסיף עוד.|app/movies/cats.py, ז'אנרים מ-91000, /api/admin/categories.
+genre_combo|שילוב ז'אנרים|2 עד 4 ז'אנרים יחד (וגם): רק כותרים ש-TMDB סימן בכולם. חיפוש מוקלד כמו דרמה קומדיה מזוהה כשילוב.|Cats.parse_genres ו-combo_where, הפרמטר genres ב-/api/movies/browse.
+actor_pages|עמוד שחקן מלא|הכותרים של השחקן בקטלוג וכל הפילמוגרפיה שלו מ-TMDB. מה שאין בקטלוג מסומן לא במאגר עם כפתור בקש.|Cats.person_full, GET /api/movies/person/<id>/full.
+phone_catalog|עותק הקטלוג בטלפון|הטלפון מקבל עותק דחוס של הקטלוג ושומר אותו. הצעות בחיפוש מיידיות, והחיפוש עובד גם בלי רשת. מתעדכנים רק השינויים.|app/movies/mindex.py, GET /api/movies/index, web/core/mindex.js (IndexedDB).
+phone_direct_images|תמונות ישר מ-TMDB|פוסטרים ותמונות רקע נטענים ישר מ-TMDB לטלפון, ולא דרך השרת.|Perf.card_images.
+phone_direct_lyrics|מילים ישר מ-LRCLIB|הטלפון מביא את המילים ישר מ-LRCLIB. כשאי אפשר, הן עוברות דרך השרת עם מטמון.|music.html lyricsFor.
+vault_posts|פוסט לכל כותר במחסן|פוסטר ופרטים, הקבצים כתשובות, תוכן עניינים לחיץ, שורת עודכן, 🔄 ו-🔁 סידור מחדש. מתעדכן לבד כשמגיע קובץ.|app/vault_posts.py TitlePosts.
+separator_stickers|מדבקות מפריד|חבילת מדבקות בעיצוב הבוט: עונה 1 עד 30, סרט 1 עד 15, חלק 1 עד 6 ומיוחדים. בלעדיה: שורת טקסט.|app/stickers.py, createNewStickerSet.
+vault_collections|סדרות סרטים במחסן|סרטים מאותה סדרה (לפי TMDB) תחת פוסט אחד עם מפרידים סרט 1, סרט 2, לפי הסדר.|TitlePosts.collection_of.
+vault_bg_copy|העתקה ברקע למחסן|מה שביקשו מועתק מיד. כל השאר ברקע, מהפופולרי והחדש, עם תקרה יומית, ממשיך מאיפה שעצר, עם כרטיס התקדמות.|app/vault_copy.py VaultCopy, /copystatus.
+vault_songs|שירים במחסן|כל שיר מקבוצות המוזיקה מועתק לנושא 🎵 עם האמן והאלבום. סטים ומחרוזות בשרשור משלהם.|VaultCopy.songs.
+restricted_vault|קבוצה פרטית לתוכן מוגבל|תוכן מוגבל נשמר בקבוצה פרטית נפרדת שרק הבעלים והבוט חברים בה, ולא בקבוצת המחסן המשותפת.|TitlePosts target o, set_owner_group.
+asia_sections|מדורים אסיאתיים לבעלים|קוריאה, סין, יפן ושאר אסיה, כל אחד לפי כל הז'אנרים. רק לבעלים.|Cats.asia, GET /api/movies/asia, browse region.
+genre_mirror|קבוצה של ז'אנרים נבחרים|שולחים ז'אנרים שלמים לקבוצה שבוחרים, והיא מתעדכנת ומסודרת כמו קבוצת המחסן. תוכן מוגבל לא נשלח אליה.|TitlePosts target m, /mirrors, /api/admin/genre-mirrors.
+# v2_35|🆕 2.35.0: זיהוי ונגן מלא
+identify_media|איזה סרט זה|שולחים תמונה או סרטון קצר: הבוט מזהה מהכיתוב, משם הקובץ, מטקסט בתמונה או מ-AI, בודק מול TMDB, ומחפש במאגר. בלי זיהוי פנים.|app/identify.py, idm: בבוט, POST /api/movies/identify.
+apk_native_player|נגן מלא באפליקציית האנדרואיד|ExoPlayer עם מפענח FFmpeg: שמע AC3 ו-DTS, MKV, ערוצי שמע, כתוביות, מקודד HW או SW, ניגון ברקע ותמונה בתוך תמונה. נכנס באפליקציה אחרי בנייה מחדש.|app/apk/native.py HubPlayerPlugin ו-HubPlayerActivity, Media3 1.9.0.

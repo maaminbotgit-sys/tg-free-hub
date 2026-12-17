@@ -253,7 +253,11 @@ class Sec:
         if method in ("GET", "HEAD", "OPTIONS"):
             return None
         h = {k.lower(): v for k, v in (headers or {}).items()}
-        if on("csrf_admin") and h.get("x-requested-with", "").lower() != "hub":
+        # csrf_admin: a request another site could forge carries none of these. The app's own headers (Telegram's
+        # initData, a Bearer token) can't be sent cross-site without a CORS preflight, so they count as proof too
+        # (2.31.0: the switch is on by default, and no screen of the app may break because of it).
+        if on("csrf_admin") and h.get("x-requested-with", "").lower() != "hub" and not h.get("x-init-data") \
+                and not h.get("authorization", "").lower().startswith("bearer "):
             return 403, "הבקשה לא הגיעה מהפאנל (הגנת CSRF)."
         danger = path.startswith(DANGEROUS)
         if on("admin_2step") and danger and h.get("x-confirm", "").lower() != "yes":

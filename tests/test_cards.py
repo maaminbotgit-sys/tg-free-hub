@@ -537,6 +537,7 @@ class OwnSongs(unittest.TestCase):
         async def hide(_m):
             pass
         tgu.hide_own = hide
+        self.hub.core.reg.set_state("music_accuracy", "off", 1)      # 2.32.0: Deezer checks have tests of their own
         res = run(self.m.import_group(-100777))
         self.assertEqual((res["added"], res["skipped"]), (2, 1))
         self.assertIn(-100777, self.m.music_groups())

@@ -82,6 +82,8 @@ class Music:
         self._bridges: dict[int, asyncio.Future] = {}
         from .extras import MusicExtras
         self.x = MusicExtras(self)             # wave 5: playlists, discovery, tags, admin tools
+        from .accuracy import MusicAccuracy
+        self.acc = MusicAccuracy(self)         # 2.32.0: Deezer verification, recordings, sets, the review queue
 
     @property
     def http(self):
@@ -178,6 +180,21 @@ class Music:
         tgu = self.hub.tguser
         found = await tgu.scan_music(chat_id, progress=progress)
         added = same = skipped = 0
+        if self.acc.enabled():                                   # 2.32.0 music_accuracy
+            sets = review = 0
+            for i, f in enumerate(found, 1):
+                what, _tid = await self.acc.take(chat_id, f)
+                added += what == "added"
+                same += what == "same"
+                skipped += what == "skipped"
+                sets += what == "set"
+                review += what == "review"
+                if progress and i % 50 == 0:
+                    progress(f"בודק מול דיזר ומוסיף: {i:,}/{len(found):,}")
+            self.set_music_group(chat_id, True)
+            if added:
+                asyncio.create_task(self._covers_for_new())
+            return {"found": len(found), "added": added, "same": same, "skipped": skipped, "sets": sets, "review": review}
         for i, f in enumerate(found, 1):
             t = song_from_file(f.get("title", ""), f.get("performer", ""), f.get("duration", 0), f.get("name", ""))
             if not t:
@@ -629,14 +646,14 @@ class Music:
                                     "WHERE r.user_id=? ORDER BY r.at DESC LIMIT ?", (uid, n)), uid)
 
     def fresh(self, uid: int | None = None, n: int = 20) -> list[dict]:
-        return self.views(self.db.q("SELECT * FROM music_tracks WHERE status='ready' GROUP BY file_unique_id "
+        return self.views(self.db.q("SELECT * FROM music_tracks WHERE status='ready' AND shelf!='sets' GROUP BY file_unique_id "
                                     "ORDER BY ready_at DESC LIMIT ?", (n,)), uid)
 
     def library_search(self, q: str, uid: int | None = None, n: int = 20) -> list[dict]:
         words = [w for w in match.norm(q).split() if w][:5]
         if not words:
             return []
-        sql = "SELECT * FROM music_tracks WHERE status='ready'" + " AND (key LIKE ?)" * len(words) \
+        sql = "SELECT * FROM music_tracks WHERE status='ready' AND shelf!='sets'" + " AND (key LIKE ?)" * len(words) \
             + " GROUP BY file_unique_id ORDER BY plays DESC LIMIT ?"
         return self.views(self.db.q(sql, tuple(f"%{w}%" for w in words) + (n,)), uid)
 

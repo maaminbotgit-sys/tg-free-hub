@@ -169,7 +169,7 @@ class Dev:
             lines.append(f"hub_{name} {val}")
         g("users_total", db.one("SELECT COUNT(*) c FROM users")["c"], "users ever seen")
         g("users_active_24h", db.one("SELECT COUNT(*) c FROM users WHERE last_seen>?", (time.time() - 86400,))["c"])
-        g("titles_total", db.one("SELECT COUNT(*) c FROM movies WHERE hidden=0")["c"])
+        g("titles_total", db.one("SELECT COUNT(*) c FROM movies WHERE hidden=0 AND rvis(id)")["c"])
         g("songs_ready_total", db.one("SELECT COUNT(*) c FROM music_tracks WHERE status='ready'")["c"])
         J = getattr(self.hub, "jobs", None)
         g("jobs_running", len([j for j in J.items.values() if j.active]) if J else 0)

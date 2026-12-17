@@ -345,9 +345,9 @@ class AdminX:
     # ================================================================ review_lists, catalog_editor, music_library_panel, stores_panel
     def review(self) -> dict:
         q = lambda sql: [dict(r) for r in self.db.q(sql)]  # noqa: E731
-        return {"no_poster": q("SELECT id, title, year FROM movies WHERE hidden=0 AND (poster='' OR poster IS NULL) ORDER BY added DESC LIMIT 60"),
-                "guessed": q("SELECT m.id, m.title, m.year FROM movies m WHERE m.hidden=0 AND (m.tmdb_id IS NULL OR m.tmdb_id=0) ORDER BY m.added DESC LIMIT 60"),
-                "suspicious": [dict(r) for r in self.db.q("SELECT id, title, year FROM movies WHERE hidden=0 ORDER BY added DESC LIMIT 3000")
+        return {"no_poster": q("SELECT id, title, year FROM movies WHERE hidden=0 AND rvis(id) AND (poster='' OR poster IS NULL) ORDER BY added DESC LIMIT 60"),
+                "guessed": q("SELECT m.id, m.title, m.year FROM movies m WHERE m.hidden=0 AND rvis(m.id) AND (m.tmdb_id IS NULL OR m.tmdb_id=0) ORDER BY m.added DESC LIMIT 60"),
+                "suspicious": [dict(r) for r in self.db.q("SELECT id, title, year FROM movies WHERE hidden=0 AND rvis(id) ORDER BY added DESC LIMIT 3000")
                                if len(r["title"]) < 3 or re.fullmatch(r"[\d\W_]+", r["title"] or "") or re.search(r"\.(mkv|mp4|avi)$|www\.|@|\[|\]", r["title"], re.I)][:60]}
 
     def titles(self, q: str = "", limit: int = 40) -> list[dict]:
@@ -676,8 +676,14 @@ class AdminX:
             return False
         self.db.meta_set("backup:day", today)
         admin = sorted(self.hub.s.admin_ids)[0] if self.hub.s.admin_ids else 0
+        v = getattr(self.hub, "vault", None)
+        in_vault = bool(v is not None and v.ready() and v.topic("backups"))
         if admin:
-            await bot.send_backup(admin)
+            bot._backup_quiet = in_vault                       # 2.31.0: with a storage group the backup goes to 🗄 only
+            try:
+                await bot.send_backup(admin)
+            finally:
+                bot._backup_quiet = False
         if self.db.path != ":memory:":
             d = os.path.join(os.path.dirname(os.path.abspath(self.db.path)), "backups")
             os.makedirs(d, exist_ok=True)
@@ -690,7 +696,7 @@ class AdminX:
                     _sh.copyfileobj(src, dst)
                 os.remove(p)
             old = sorted(f for f in os.listdir(d) if f.startswith("daily-") and (f.endswith(".db") or f.endswith(".db.gz")))
-            for f in old[:-7]:
+            for f in old[:-(1 if in_vault else 7)]:            # with 🗄 only the newest stays on the server
                 try:
                     os.remove(os.path.join(d, f))
                 except OSError:

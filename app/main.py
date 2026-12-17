@@ -163,7 +163,8 @@ def create_app(settings: Settings | None = None, client: httpx.AsyncClient | Non
 
     @asynccontextmanager
     async def lifespan(app: FastAPI):
-        http = client or httpx.AsyncClient()
+        from .fast import make_client
+        http = client or make_client()                          # 2.31.0 fast_replies: long keep-alive to Telegram
         db = DB(s.db_path)
         tg = TG(s.bot_token, http)
         router = AIRouter(db, s.secret_key, http, s.ai_timeout)
@@ -173,6 +174,20 @@ def create_app(settings: Settings | None = None, client: httpx.AsyncClient | Non
             http.timeout = httpx.Timeout(30.0, connect=10.0)
         app.state.hub = hub
         app.state.bot = Bot(hub)
+        from .fast import FastAck, LoopWatch
+        hub.fast = tg.fast = FastAck(tg)                            # 2.31.0 fast_replies
+        hub.loopwatch = LoopWatch()
+        hub.loopwatch.current = lambda: ", ".join(f"{j.kind}#{j.id}" for j in hub.jobs.items.values() if j.status == "running")[:120]
+        from .media import mtproto
+        from .security import decrypt as _dec, encrypt as _enc
+
+        def _ms_get() -> str:
+            raw = db.meta_get("mtproto_bot_session", "")
+            try:
+                return _dec(s.secret_key, raw) if raw else ""
+            except ValueError:
+                return ""
+        mtproto.install(None, (_ms_get, lambda v: db.meta_set("mtproto_bot_session", _enc(s.secret_key, v))))
         await hub.selfdev.boot()
         app.state.http = http
         app.state.tasks = set()
@@ -189,13 +204,15 @@ def create_app(settings: Settings | None = None, client: httpx.AsyncClient | Non
             if delay:
                 await asyncio.sleep(delay)
             return await coro
-        bg = [asyncio.create_task(_startup_models(hub)), asyncio.create_task(later(_catalog_loop(hub))),
+        bg = [asyncio.create_task(hub.loopwatch.run()), asyncio.create_task(_startup_models(hub)), asyncio.create_task(later(_catalog_loop(hub))),
               asyncio.create_task(_apk_loop(hub)), asyncio.create_task(tmpclean.loop(hub))]
         if s.bot_token:
             bg.append(asyncio.create_task(hub.music_follow_loop()))
             bg.append(asyncio.create_task(hub.community.loop()))     # wave 6: digests, disk, daily summary, quotes, channel news
             bg.append(asyncio.create_task(hub.notifs.loop()))        # wave 6 D: scheduled messages, reminders, user digests
             bg.append(asyncio.create_task(later(hub.groups.loop())))  # wave 7 A: scheduled scans, new groups
+            bg.append(asyncio.create_task(later(hub.g2.loop())))      # 2.32.0: slow joins, dead groups
+            bg.append(asyncio.create_task(later(hub.vault_copy.loop())))   # 2.34.0: posts and copies into the storage group
             bg.append(asyncio.create_task(hub.perf.loop()))          # wave 8 B: guards, file checks, cache prune
             bg.append(asyncio.create_task(hub.more.loop()))          # wave 7 C: scheduled broadcasts
             bg.append(asyncio.create_task(hub.aix.loop()))           # wave 8 A: weekly digests, night mood tags
@@ -304,9 +321,13 @@ def create_app(settings: Settings | None = None, client: httpx.AsyncClient | Non
             if getattr(request, "method", "GET") not in ("GET", "HEAD"):
                 raise HTTPException(403, "👁 במצב צפייה כמשתמש אפשר רק להסתכל. צא מהמצב כדי לפעול.")
             hub.account.bind(target, None)
+            from .restrict import set_viewer
+            set_viewer(target)                                              # restrict: exactly what that user sees
             return {"id": target, "is_admin": False, "viewer": uid}
         hub.account.bind(uid, request.headers.get("x-profile"))              # multi_profiles (kids profile -> kids filter)
         hub.account.touch(uid)
+        from .restrict import set_viewer
+        set_viewer(uid)                                                     # 2.31.0 restrict: this request's view
         return {"id": uid, "is_admin": hub.is_admin(uid)}
 
     def _gate(request: Request, uid: int) -> None:
@@ -377,6 +398,17 @@ def create_app(settings: Settings | None = None, client: httpx.AsyncClient | Non
     from .movies.web_extra import register as _register_mv, register_admin_tools as _register_mv_admin
     _register_mv_admin(app, hub_of, current_user, editor_user)  # wave 4 B: catalog tools (editors too, wave 7 roles)
     _register_mv(app, hub_of, current_user, admin_user)        # wave 4: /api/movies/* personal, discovery, extras   # /api/ui-manifest, /api/admin/features|layouts|user-control, /api/me/prefs
+
+    from .restrict_web import register as _register_restrict
+    _register_restrict(app, hub_of, current_user)                 # 2.31.0: the owner's settings (genres, 18+)
+    from .v232_web import register as _register_232
+    _register_232(app, hub_of, admin_user)                        # 2.32.0: review queue, filter rules, full scans
+    from .v233_web import register as _register_233
+    _register_233(app, hub_of, current_user)                      # 2.33.0: watching, format check, subtitles, ✏️
+    from .v234_web import register as _register_234
+    _register_234(app, hub_of, current_user, admin_user)          # 2.34.0: categories, actors, genre combos, Asia, the phone's copy
+    from .v235_web import register as _register_235
+    _register_235(app, hub_of, current_user)                      # 2.35.0: identify a movie from a picture
 
     # ------------------------------------------------------------ public
     @app.get("/health")
@@ -483,6 +515,7 @@ def create_app(settings: Settings | None = None, client: httpx.AsyncClient | Non
                 "can_video": user["is_admin"] or not s.video_admin_only,
                 "can_apk": hub.apk.can_use(user["id"]),
                 "music": hub.music.access(user["id"]),
+                "is_owner": hub.restrict.is_owner(user["id"]),                 # 2.31.0: the owner's settings
                 "files": hub.db.one("SELECT COUNT(*) c FROM files")["c"]}
 
     @app.get("/api/search")

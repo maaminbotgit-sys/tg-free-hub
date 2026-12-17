@@ -346,3 +346,4 @@ class FixesFromTheServer(unittest.TestCase):
             self.assertIn("רק הטעינה", text)
         finally:
             shutil.rmtree(d, ignore_errors=True)
+

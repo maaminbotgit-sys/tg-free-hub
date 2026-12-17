@@ -13,6 +13,9 @@
 <script src="core/features.js"></script>
 <script src="core/apk-x.js" defer></script>
 <script src="core/sources.js" defer></script>
+<script src="core/owner.js" defer></script>
+<script src="core/review.js" defer></script>
+<script src="core/vault-x.js" defer></script>
 <script src="core/quick.js" defer></script>
 <script src="core/ux.js"></script>
 <script src="core/design.js"></script>
@@ -251,7 +254,7 @@ async function api(path, opts = {}) {
   return window.UX && btn ? UX.busy(btn, p) : p;
 }
 async function apiRaw(path, opts = {}) {
-  const headers = { "Content-Type": "application/json" };
+  const headers = { "Content-Type": "application/json", "X-Requested-With": "hub" };   // csrf_admin (on since 2.31.0)
   if (tg && tg.initData) headers["X-Init-Data"] = tg.initData;
   else if (state.token) headers["Authorization"] = "Bearer " + state.token;
   let res;
@@ -520,7 +523,11 @@ function adminShell(content) {
   const nav = prevNext(ADMIN_TABS, state.adminTab, (id) => { state.adminTab = id; loadAdmin(); }, "מעבר בין מסכי הניהול");
   const src = ["overview", "movies", "groups"].includes(state.adminTab) && window.Sources        // content_sources
     ? Sources.banner({ api, toast, kind: state.adminTab === "movies" ? "movies" : "" }) : null;
-  $("#view").replaceChildren(...[bar, src, content, nav].filter(Boolean));
+  const own = state.adminTab === "overview" && window.Owner ? Owner.banner({ api, toast, me: state.me }) : null;   // 2.31.0
+  const run = state.adminTab === "overview" && window.Running && window.Features && Features.on("running_card") ? Running.card({ api }) : null;
+  const rev = ["overview", "movies"].includes(state.adminTab) && window.Review ? Review.card({ api, toast }) : null;   // 2.32.0
+  const vx = ["overview", "movies"].includes(state.adminTab) && window.VaultX ? VaultX.card({ api, toast }) : null;   // 2.34.0
+  $("#view").replaceChildren(...[bar, own, run, rev, vx, src, content, nav].filter(Boolean));
 }
 window.onHubShare = (text, link) => { if (!link) return toast("לא נמצא קישור במה ששותף"); window.HUB_SHARED = link; setTab("make"); toast("הקישור מוכן. בחרו הורדה"); };
 async function loadAdmin() {

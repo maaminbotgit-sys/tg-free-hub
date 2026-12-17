@@ -171,7 +171,7 @@ class Perf:
 
     def card_images(self, c: dict, poster_path: str, backdrop_path: str) -> dict:
         """Cards point to our own cached copies (thumb_cache_disk), in a few widths (responsive_images)."""
-        if not on("thumb_cache_disk"):
+        if not on("thumb_cache_disk") or on("phone_direct_images"):   # 2.34.0: pictures straight from TMDB to the phone
             return {}
         out = {}
         mid = c["id"]
@@ -298,12 +298,17 @@ class Perf:
     def disk_free(self) -> tuple[float, float]:
         """(free GB, free fraction) of the data disk."""
         p = os.path.dirname(os.path.abspath(self.hub.s.db_path)) if self.hub.s.db_path not in (":memory:", "") else "."
+        while p and not os.path.exists(p) and os.path.dirname(p) != p:      # a folder not made yet: its disk
+            p = os.path.dirname(p)
         du = shutil.disk_usage(p)
         return du.free / 2**30, du.free / du.total
 
     def admit(self, kind: str, heavy: bool) -> None:
-        """Before a job starts: memory_guard, disk_guard, lite_mode_server. Raises ValueError with the reason."""
-        if not heavy or kind in ("sync", "catalog"):
+        """Before a job starts: memory_guard, disk_guard, lite_mode_server. Raises ValueError with the reason.
+
+        2.31.0: decided by the KIND of the job, not by `heavy` (a download from a link starts with heavy=False, so it
+        used to pass every guard). Scans and the catalog only read: they are never stopped here."""
+        if kind in ("sync", "catalog", "scan", "music"):
             return
         if on("memory_guard"):
             mb = self.mem_available_mb()

@@ -106,16 +106,34 @@ def ytdlp_format_args(audio_only: bool = False, quality: str = "720", fmt: str =
     return ["-f", f"bv*[height<={h}]+ba/b[height<={h}]/b", "--merge-output-format", "mp4"]
 
 
+def ytdlp_base() -> list[str]:
+    """yt-dlp and the admin's optional settings (cookies of a spare Google account, a proxy, a calm pace)."""
+    cmd = [sys.executable, "-m", "yt_dlp", "--no-playlist", "--no-warnings"]
+    try:
+        from .. import features
+        if features.on("yt_gentle"):
+            cmd += ["--sleep-requests", "1", "--retries", "3"]
+            cookies = str(features.cfg("yt_gentle", "cookies", "") or "")
+            if cookies and os.path.isfile(cookies):
+                cmd += ["--cookies", cookies]
+            proxy = str(features.cfg("yt_gentle", "proxy", "") or "")
+            if proxy:
+                cmd += ["--proxy", proxy]
+    except Exception:  # noqa: BLE001 - settings are optional
+        pass
+    return cmd
+
+
 async def download_ytdlp(url, dest_dir, max_mb, audio_only=False, quality: str = "720", fmt: str = "mp3",
-                         bitrate: int = 192) -> str:
+                         bitrate: int = 192, fmt_id: str = "") -> str:
     try:
         import yt_dlp  # noqa: F401
     except ImportError:
         raise MediaError("yt-dlp לא מותקן בשרת")
     check_url(url)
-    cmd = [sys.executable, "-m", "yt_dlp", "--no-playlist", "--no-warnings", "--max-filesize", f"{max_mb}M",
-           "-o", os.path.join(dest_dir, "%(title).80s.%(ext)s"), "--print", "after_move:filepath"]
-    cmd += ytdlp_format_args(audio_only, quality, fmt, bitrate)
+    cmd = ytdlp_base() + ["--max-filesize", f"{max_mb}M",
+                          "-o", os.path.join(dest_dir, "%(title).80s.%(ext)s"), "--print", "after_move:filepath"]
+    cmd += format_id_args(fmt_id, audio_only) if fmt_id else ytdlp_format_args(audio_only, quality, fmt, bitrate)
     out, _ = await run(cmd + [url], timeout=1500)
     lines = [l for l in out.strip().splitlines() if l.strip()]
     if not lines or not os.path.exists(lines[-1]):
@@ -123,13 +141,22 @@ async def download_ytdlp(url, dest_dir, max_mb, audio_only=False, quality: str =
     return lines[-1]
 
 
+def format_id_args(fmt_id: str, audio_only: bool) -> list[str]:
+    """A format picked from what the link really has (link_probe). Audio: kept as it is in the source (no
+    conversion: a conversion never makes it better). Video: that video stream + the best audio, in mp4."""
+    fid = re.sub(r"[^A-Za-z0-9_+\-./]", "", fmt_id or "")[:60]
+    if audio_only:
+        return ["-f", fid, "-x"]
+    return ["-f", f"{fid}+bestaudio[ext=m4a]/{fid}+bestaudio/{fid}", "--merge-output-format", "mp4"]
+
+
 async def fetch(url, dest_dir, max_mb, audio_only=False, progress=lambda d, t: None, allow_private=False,
-                quality: str = "720", fmt: str = "mp3", bitrate: int = 192) -> str:
+                quality: str = "720", fmt: str = "mp3", bitrate: int = 192, fmt_id: str = "") -> str:
     """Direct file link -> stdlib downloader. Anything else -> yt-dlp."""
     check_url(url, allow_private)
     if DIRECT_EXT.search(urllib.parse.urlparse(url).path):
         return await download_direct(url, dest_dir, max_mb, progress, allow_private)
-    return await download_ytdlp(url, dest_dir, max_mb, audio_only, quality, fmt, bitrate)
+    return await download_ytdlp(url, dest_dir, max_mb, audio_only, quality, fmt, bitrate, fmt_id)
 
 
 YT_ID = re.compile(r"(?:youtube\.com/(?:watch\?(?:.*&)?v=|shorts/|embed/|live/|v/)|youtu\.be/|music\.youtube\.com/watch\?(?:.*&)?v=)"
@@ -141,7 +168,8 @@ def is_direct(url: str) -> bool:
     return bool(DIRECT_EXT.search(urllib.parse.urlparse(url).path))
 
 
-def link_key(url: str, audio_only: bool = False, quality: str = "720", fmt: str = "mp3", bitrate: int = 192) -> str:
+def link_key(url: str, audio_only: bool = False, quality: str = "720", fmt: str = "mp3", bitrate: int = 192,
+             fmt_id: str = "", subs: dict | None = None) -> str:
     """The same video asked again (another share link, other tracking params) gets the same key, per quality.
     YouTube: by video id. Other sites: the address without tracking parameters."""
     import hashlib
@@ -158,6 +186,10 @@ def link_key(url: str, audio_only: bool = False, quality: str = "720", fmt: str 
     if is_direct(url):
         return base + ":file"
     variant = (f"a-{fmt}-{int(bitrate)}" if fmt == "mp3" else f"a-{fmt}") if audio_only else f"v{quality}"
+    if fmt_id:
+        variant = ("a" if audio_only else "v") + "-f" + re.sub(r"[^A-Za-z0-9_+\-]", "", fmt_id)[:40]
+    if subs and subs.get("lang"):
+        variant += f"-s{subs.get('mode', 'file')}-{subs['lang']}"
     return f"{base}:{variant}"
 
 

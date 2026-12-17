@@ -9,7 +9,14 @@ NAMES: dict[int, str] = {
     10762: "ילדים", 10764: "ריאליטי", 10766: "אופרת סבון", 10767: "אירוח", 10763: "חדשות",
     90001: "ישראלי", 90002: "מדובב לעברית",
     90003: "קוריאני", 90004: "טורקי", 90005: "הודי", 90006: "אנימה",
+    90018: "18+",                      # 2.31.0: the owner only (restrict)
 }
+ADULT_ID = 90018
+# 2.34.0 custom_categories: our own categories (id 91000 + n), filled by movies.cats
+CUSTOM: dict[int, str] = {}
+# every TMDB genre (movies and TV; TV-only ones are folded into their movie twins by TV_MAP), for the genres page
+ALL_TMDB = [28, 12, 16, 35, 80, 99, 18, 10751, 14, 36, 27, 10402, 9648, 10749, 878, 10770, 53, 10752, 37,
+            10762, 10763, 10764, 10766, 10767]
 # genre_extra_langs: the original language of the title adds a genre of its own
 LANG_GENRES = {"ko": 90003, "tr": 90004, "hi": 90005, "ta": 90005, "te": 90005, "ml": 90005}
 
@@ -86,4 +93,4 @@ def from_tmdb(ids: list[int], lang: str = "", countries: list[str] | None = None
 
 
 def name(gid: int) -> str:
-    return NAMES.get(int(gid), "")
+    return NAMES.get(int(gid), "") or CUSTOM.get(int(gid), "")

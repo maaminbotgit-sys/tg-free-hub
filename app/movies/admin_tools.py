@@ -191,7 +191,7 @@ class CatalogAdmin:
 
     def guessed(self, offset: int = 0, limit: int = 20) -> dict:
         """genre_review_list: titles whose genres were guessed (caption / AI) and not confirmed."""
-        where = ("m.hidden=0 AND EXISTS (SELECT 1 FROM movie_genres g WHERE g.movie_id=m.id) AND "
+        where = ("m.hidden=0 AND rvis(m.id) AND EXISTS (SELECT 1 FROM movie_genres g WHERE g.movie_id=m.id) AND "
                  "COALESCE((SELECT confirmed FROM genre_meta x WHERE x.movie_id=m.id),0)=0 AND "
                  "COALESCE((SELECT src FROM genre_meta x WHERE x.movie_id=m.id),'caption') IN ('caption','ai','')")
         total = self.db.one(f"SELECT COUNT(*) c FROM movies m WHERE {where}")["c"]
@@ -332,7 +332,7 @@ class CatalogAdmin:
                 for p in res.get("posters", [])[:30]]
 
     def missing_posters(self, limit: int = 100) -> list[dict]:
-        rows = self.db.q("SELECT * FROM movies WHERE hidden=0 AND (poster='' OR poster_is_logo=1) ORDER BY added DESC LIMIT ?", (limit,))
+        rows = self.db.q("SELECT * FROM movies WHERE hidden=0 AND rvis(id) AND (poster='' OR poster_is_logo=1) ORDER BY added DESC LIMIT ?", (limit,))
         return self.mv.cards(rows)
 
     def detect_logos(self, min_titles: int = 5) -> int:
@@ -390,4 +390,4 @@ class CatalogAdmin:
         return {"net": st.get("net", 0), "last_run": last, "rename_rules": len(self.rename_rules()), "hide_rules": len(self.hide_rules()),
                 "min_mb": self.min_bytes() // 2**20,
                 "guessed": self.guessed(0, 1)["total"] if on("genre_review_list") else None,
-                "no_poster": self.db.one("SELECT COUNT(*) c FROM movies WHERE hidden=0 AND (poster='' OR poster_is_logo=1)")["c"]}
+                "no_poster": self.db.one("SELECT COUNT(*) c FROM movies WHERE hidden=0 AND rvis(id) AND (poster='' OR poster_is_logo=1)")["c"]}

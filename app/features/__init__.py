@@ -159,7 +159,24 @@ LIVE = {"feature_flags_core", "title_clean_extra", "title_split_dual", "search_t
         # 2.29.0
         "panel_prev_next",
         # 2.30.0
-        "content_sources"}
+        "content_sources",
+        # 2.31.0: fixes and infrastructure
+        "fast_replies", "music_links_youtube", "failed_links_grouped", "media_scan_default", "scan_parallel", "home_rows_fix",
+        "mtproto_telethon", "link_ask", "link_probe", "vault_group", "vault_link_cache", "vault_refresh", "running_card",
+        "restricted_content", "genre_visibility", "tg_governor", "yt_gentle",
+        # 2.32.0: scanning and accuracy engines
+        "live_all_sources", "doc_dedupe", "search_counters", "ondemand_search", "movie_accuracy", "filter_rules",
+        "movie_ai_middle", "group_templates", "music_accuracy", "set_check_spotify", "auto_join", "auto_leave",
+        "scan_account", "quality_order", "vault_duplicates", "full_scan_groups",
+        # 2.33.0: watching and subtitles
+        "stream_api", "watch_button", "mx_intent", "format_check", "rename_report", "subs_sources", "subs_wizdom",
+        "subs_opensubtitles", "subs_groups", "subs_store", "lyrics_embed", "lrc_file", "music_link_tags", "video_subs_dl",
+        # 2.34.0: the storage group's posts, genres, actors, the phone
+        "home_groups_tab", "custom_categories", "genre_combo", "actor_pages", "phone_catalog", "phone_direct_images",
+        "phone_direct_lyrics", "vault_posts", "separator_stickers", "vault_collections", "vault_bg_copy", "vault_songs",
+        "restricted_vault", "asia_sections", "genre_mirror",
+        # 2.35.0: identifying a movie, the full player in the Android app
+        "identify_media", "apk_native_player"}
 # bugs that were fixed in the code itself (no switch needed)
 FIXED = {"bug_unused_imports", "bug_fstring_noplace",
          # 2.23.0 - wave 8 (part D): fixed in the code itself, tests, CI and developer files
@@ -167,7 +184,9 @@ FIXED = {"bug_unused_imports", "bug_fstring_noplace",
          "bug_unused_job_var", "bug_fts_special", "bug_backup_noadmin", "bug_default_secret", "bug_dirty_meta", "bug_catalog_loop_overlap",
          "bug_job_cancel_cleanup", "bug_big_message_split", "bug_callback_expired", "bug_he_digits", "bug_year_title",
          "bug_series_nospace", "bug_tmdb_ratelimit", "bug_poster_http", "bug_stale_stats", "bug_empty_catalog_home", "bug_double_send",
-         "bug_timezone", "bug_music_quota_reset", "bug_zip_slip"}
+         "bug_timezone", "bug_music_quota_reset", "bug_zip_slip",
+         # 2.31.0
+         "bug_english_errors", "bug_guards_heavy"}
 # switched on out of the box: safe fixes only. Everything that changes what users can do starts off.
 DEFAULT_ON = {"feature_flags_core", "title_clean_extra", "title_split_dual", "search_typo_tolerance", "home_cache",
               "db_weekly_vacuum", "credits_footer", "panel_prev_next", "content_sources"}
@@ -180,8 +199,8 @@ EXISTING_ON = {"repeat_shuffle", "liked_songs", "recently_played", "artist_pages
                # the presets (basic / full / kids) were already in the switches screen
                "feature_presets"}
 DEFAULT_ON |= EXISTING_ON
-from ..newdefaults import NEW_ON as _NEW_ON  # noqa: E402 - 2.30.0: waves 9 and 10 work out of the box
-DEFAULT_ON |= set(_NEW_ON)
+from ..newdefaults import NEW_ON as _NEW_ON, ALL_ON as _ALL_ON  # noqa: E402 - 2.30.0+: what works out of the box
+DEFAULT_ON |= set(_NEW_ON) | set(_ALL_ON)
 # settings of the built features (the type of the default decides how a value is read)
 CFG_DEFAULTS = {
     "adv_ops_auto_backup_on_change": {"threshold": 10},
@@ -204,6 +223,20 @@ CFG_DEFAULTS = {
     "maintenance_mode": {"text": "הבוט בתחזוקה קצרה. נחזור בקרוב 🙏"},
     "custom_welcome": {"text": ""},
     "home_cache": {"ttl": 60},
+    # 2.31.0
+    "scan_parallel": {"n": 3},
+    "vault_refresh": {"check": 60},
+    "yt_gentle": {"cookies": "", "proxy": ""},
+    # 2.32.0
+    "movie_accuracy": {"accept": 80, "reject": 50, "tiny_mb": 20},
+    "set_check_spotify": {"client_id": "", "client_secret": ""},
+    "auto_join": {"per_day": 5},
+    "auto_leave": {"dead_days": 120},
+    # 2.33.0
+    "stream_api": {"ttl_min": 360, "per_user": 2},
+    "subs_opensubtitles": {"api_key": "", "username": "", "password": ""},
+    # 2.34.0
+    "vault_bg_copy": {"per_day": 150, "per_round": 15, "per_refresh": 40, "every_min": 10, "gap": 6},
 }
 
 

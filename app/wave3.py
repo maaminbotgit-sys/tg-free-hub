@@ -42,7 +42,7 @@ def record_seen(db, uid: int, movie_id: int) -> None:
 
 def surprise(db, uid: int) -> dict | None:
     """A random visible title this user has not received. Better rated ones a little more likely."""
-    r = db.one("SELECT id, title, year FROM movies m WHERE hidden=0 AND n_sources>0 AND NOT EXISTS "
+    r = db.one("SELECT id, title, year FROM movies m WHERE hidden=0 AND rvis(id) AND n_sources>0 AND NOT EXISTS "
                "(SELECT 1 FROM movie_seen s WHERE s.user_id=? AND s.movie_id=m.id) "
                "ORDER BY (ABS(RANDOM()) % 1000) * (1.0 + MIN(rating, 9) / 10.0) DESC LIMIT 1", (uid,))
     return dict(r) if r else None
@@ -55,7 +55,7 @@ async def resolve_link(hub, url: str) -> int:
     m = TMDB_RX.search(url or "")
     if m:
         kind = "series" if m.group(1).lower() == "tv" else "movie"
-        r = db.one("SELECT id FROM movies WHERE tmdb_id=? AND type=? AND hidden=0", (int(m.group(2)), kind))
+        r = db.one("SELECT id FROM movies WHERE tmdb_id=? AND type=? AND hidden=0 AND rvis(id)", (int(m.group(2)), kind))
         return r["id"] if r else 0
     m = IMDB_RX.search(url or "")
     if m:
@@ -68,7 +68,7 @@ async def resolve_link(hub, url: str) -> int:
             return 0
         for key, kind in (("movie_results", "movie"), ("tv_results", "series")):
             for x in res.get(key) or []:
-                r = db.one("SELECT id FROM movies WHERE tmdb_id=? AND type=? AND hidden=0", (int(x.get("id") or 0), kind))
+                r = db.one("SELECT id FROM movies WHERE tmdb_id=? AND type=? AND hidden=0 AND rvis(id)", (int(x.get("id") or 0), kind))
                 if r:
                     return r["id"]
     return 0

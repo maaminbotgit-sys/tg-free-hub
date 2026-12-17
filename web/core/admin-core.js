@@ -25,7 +25,7 @@
   };
 
   async function call(path, opts = {}) {
-    const headers = { "Content-Type": "application/json" };
+    const headers = { "Content-Type": "application/json", "X-Requested-With": "hub" };   // csrf_admin (on since 2.31.0)
     if (tg && tg.initData) headers["X-Init-Data"] = tg.initData;
     else { try { const t = localStorage.getItem("hub_token"); if (t) headers["Authorization"] = "Bearer " + t; } catch {} }
     let res;

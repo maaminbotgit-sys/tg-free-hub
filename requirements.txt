@@ -5,7 +5,5 @@ cryptography==44.0.0
 Pillow==11.1.0
 yt-dlp
 edge-tts==7.0.0
-# אופציונלי: העלאת קבצים עד 2GB
-# pyrogram==2.0.106
-# tgcrypto==1.2.5
-telethon
+telethon             # the account reader, and (2.31.0) uploads of up to 2GB with the bot's own token
+mutagen==1.47.0      # 2.33.0: lyrics inside downloaded songs (USLT/SYLT, ©lyr, LYRICS); ffmpeg is the fallback

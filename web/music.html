@@ -454,7 +454,7 @@ function haptic(kind) { try { tg && tg.HapticFeedback && tg.HapticFeedback.notif
 function tap() { try { tg && tg.HapticFeedback && tg.HapticFeedback.selectionChanged(); } catch {} }
 
 async function api(path, opts = {}) {
-  const headers = { "Content-Type": "application/json" };
+  const headers = { "Content-Type": "application/json", "X-Requested-With": "hub" };   // csrf_admin (on since 2.31.0)
   if (tg && tg.initData) headers["X-Init-Data"] = tg.initData;
   else if (token) headers["Authorization"] = "Bearer " + token;
   let res;
@@ -836,12 +836,44 @@ function renderPlayer() {
 }
 /* lyrics (from the open LRCLIB database: synced lines when it has them, otherwise plain text) */
 let lyrTouch = 0;
+/* 2.34.0 phone_direct_lyrics: the phone asks LRCLIB itself (free, open, CORS); when it can't, the server does it (cache) */
+function parseLrc(text) {
+  const out = [], rx = /\[(\d{1,3}):(\d{1,2})(?:[.:](\d{1,3}))?\]/g;
+  for (const raw of String(text || "").split(/\r?\n/)) {
+    if (/^\s*\[(ar|ti|al|by|offset|length|re|ve|au):/i.test(raw)) continue;
+    const times = [...raw.matchAll(rx)];
+    if (!times.length) continue;
+    const words = raw.replace(rx, "").trim();
+    for (const m of times) out.push({ t: Math.round((+m[1] * 60 + +m[2] + (m[3] ? +m[3] / 10 ** m[3].length : 0)) * 100) / 100, text: words });
+  }
+  return out.sort((a, b) => a.t - b.t);
+}
+async function lyricsFor(t) {
+  if (fon("phone_direct_lyrics") && t.title && t.artist) {
+    const ctl = new AbortController(), timer = setTimeout(() => ctl.abort(), 8000);
+    try {
+      const q = new URLSearchParams({ track_name: t.title, artist_name: t.artist });
+      if (t.album) q.set("album_name", t.album);
+      if (t.duration) q.set("duration", String(Math.round(t.duration)));
+      const r = await fetch("https://lrclib.net/api/get?" + q, { signal: ctl.signal });
+      if (r.ok) {
+        const rec = await r.json();
+        if (rec.instrumental) return { status: "instrumental", lines: [], plain: "" };
+        const lines = parseLrc(rec.syncedLyrics || ""), plain = (rec.plainLyrics || "").trim();
+        if (lines.length) return { status: "synced", lines, plain };
+        if (plain) return { status: "plain", lines: [], plain };
+      }
+    } catch { /* blocked or offline: the server */ }
+    finally { clearTimeout(timer); }
+  }
+  return api("/api/music/lyrics/" + t.id);
+}
 function lyricsPanel(t) {
   if (!t.id) return h("div", { class: "lmsg", role: "status" }, h("span", { class: "spin" }), "טוען…");
   const have = P.lyr[t.id];
   if (!have) {
     P.lyr[t.id] = { loading: true };
-    api("/api/music/lyrics/" + t.id).then((d) => { P.lyr[t.id] = d; if (P.cur() && P.cur().id === t.id && P.lyricsOn) renderPlayer(); })
+    lyricsFor(t).then((d) => { P.lyr[t.id] = d; if (P.cur() && P.cur().id === t.id && P.lyricsOn) renderPlayer(); })
       .catch((e) => { P.lyr[t.id] = { error: e.message }; if (P.cur() && P.cur().id === t.id && P.lyricsOn) renderPlayer(); });
   }
   let d = P.lyr[t.id];
@@ -1041,7 +1073,7 @@ function karaoke() {
   document.body.append(ov);
   const draw = () => { const L = P.lyr[t.id]; const ls = (L && L.lines) || []; lines.replaceChildren(...(ls.length ? ls.map((x) => h("p", { style: "margin:0;font-size:28px;font-weight:800;line-height:1.3;opacity:.35;transition:opacity .2s,transform .2s", "data-t": String(x.t ?? "") }, x.text || "♪")) : [h("p", {}, L && L.plain ? L.plain : (L && L.loading ? "טוען מילים…" : "אין מילים לשיר הזה"))])); };
   draw();
-  if (!P.lyr[t.id] && t.id) { P.lyr[t.id] = { loading: true }; api("/api/music/lyrics/" + t.id).then((d) => { P.lyr[t.id] = d; draw(); }).catch(() => { delete P.lyr[t.id]; draw(); }); }
+  if (!P.lyr[t.id] && t.id) { P.lyr[t.id] = { loading: true }; lyricsFor(t).then((d) => { P.lyr[t.id] = d; draw(); }).catch(() => { delete P.lyr[t.id]; draw(); }); }
   const iv = setInterval(() => { if (!ov.isConnected) return clearInterval(iv); let cur = null; for (const el of lines.children) { if (el.dataset.t !== "" && Number(el.dataset.t) <= au.currentTime) cur = el; el.style.opacity = ".35"; el.style.transform = ""; } if (cur) { cur.style.opacity = "1"; cur.style.transform = "scale(1.06)"; cur.scrollIntoView({ block: "center", behavior: "smooth" }); } }, 300);
 }
 function audioGraph() {

@@ -20,7 +20,8 @@ class FeatureGZip:
         self.gz = GZipMiddleware(app, minimum_size=1024)
 
     async def __call__(self, scope, receive, send):
-        if scope.get("type") == "http" and features.on("gzip_responses"):
+        if scope.get("type") == "http" and features.on("gzip_responses") \
+                and not scope.get("path", "").startswith(("/api/stream/", "/api/movies/index")):   # Range bytes / already gzip
             return await self.gz(scope, receive, send)
         return await self.app(scope, receive, send)
 

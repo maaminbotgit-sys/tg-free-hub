@@ -79,8 +79,9 @@ class CoreApiTests(unittest.TestCase):
         st, res = self.req("PUT", "/api/me/prefs", USER, body={"key": "title_split_dual", "hidden": True, "surface": "app"})
         self.assertEqual(st, 200)
         st, res = self.req("GET", "/api/me/prefs?surface=app", USER)
-        from app.newdefaults import NEW_ON                  # 2.30.0: waves 9 and 10 are on by default
-        self.assertEqual([i["key"] for i in res["items"] if i["key"] not in features.EXISTING_ON and i["key"] not in NEW_ON], ["title_split_dual"])
+        from app.newdefaults import ALL_ON, NEW_ON          # 2.30.0+: waves 9 and 10, and 2.31.0's switches are on by default
+        self.assertEqual([i["key"] for i in res["items"] if i["key"] not in features.EXISTING_ON and i["key"] not in NEW_ON
+                          and i["key"] not in ALL_ON], ["title_split_dual"])
         st, res = self.req("GET", "/api/admin/user-control/preview?uid=2&surface=app")
         self.assertNotIn("title_split_dual", res["manifest"]["features"])
         st, res = self.req("POST", "/api/me/prefs/reset", USER)
@@ -98,13 +99,13 @@ class CoreApiTests(unittest.TestCase):
 
     def test_export_import_health(self):
         st, exp = self.req("GET", "/api/admin/features/export")
-        self.assertEqual(len(exp["states"]), 686)                 # 684 + panel_prev_next (2.29.0) + content_sources (2.30.0)
+        self.assertEqual(len(exp["states"]), 752)                 # 684 + 2 + 19 + 16 + 14 + 15 (2.34.0) + 2 (2.35.0)
         st, res = self.req("POST", "/api/admin/features/import", body={"data": exp})
         self.assertEqual(res["changed"], 0)
         st, h = self.req("GET", "/api/admin/features/health")
         self.assertTrue(h["ok"], h)
         st, a = self.req("GET", "/api/admin/features")
-        self.assertEqual(len(a["items"]), 688)                    # + panel_prev_next (2.29.0), content_sources (2.30.0)
+        self.assertEqual(len(a["items"]), 754)                    # + 2 + 19 + 16 + 14 + 15 (2.34.0) + 2 (2.35.0)
         self.assertIn("banner", a)
 
     def test_registry_rollback_switch(self):

@@ -385,6 +385,12 @@ CREATE TABLE IF NOT EXISTS live_cards(
 """
 
 
+def _sql_functions(conn) -> None:
+    """Defaults for the SQL functions of restrict (everything visible) until the hub binds the real ones."""
+    conn.create_function("rvis", 1, lambda _mid: 1)
+    conn.create_function("gvis", 1, lambda _gid: 1)
+
+
 class DB:
     """Tiny thread-safe sqlite wrapper (single connection, WAL)."""
 
@@ -395,6 +401,7 @@ class DB:
         self._lock = threading.RLock()
         self.conn = sqlite3.connect(path, check_same_thread=False)
         self.conn.row_factory = sqlite3.Row
+        _sql_functions(self.conn)                 # 2.31.0 restrict: rvis() / gvis() exist on every connection
         if path != ":memory:":
             self.conn.execute("PRAGMA journal_mode=WAL")
         self.conn.execute("PRAGMA foreign_keys=ON")
@@ -416,9 +423,13 @@ class DB:
         # file details of group messages (name, size, type, length) - needed by the movie catalog
         have = {r["name"] for r in self.conn.execute("PRAGMA table_info(tg_messages)")}
         for col, ddl in (("file_name", "TEXT NOT NULL DEFAULT ''"), ("size", "INTEGER NOT NULL DEFAULT 0"),
-                         ("mime", "TEXT NOT NULL DEFAULT ''"), ("duration", "INTEGER NOT NULL DEFAULT 0")):
+                         ("mime", "TEXT NOT NULL DEFAULT ''"), ("duration", "INTEGER NOT NULL DEFAULT 0"),
+                         # 2.32.0: the file's own id (duplicates), albums, the video's size
+                         ("doc_id", "INTEGER NOT NULL DEFAULT 0"), ("grouped_id", "INTEGER NOT NULL DEFAULT 0"),
+                         ("width", "INTEGER NOT NULL DEFAULT 0"), ("height", "INTEGER NOT NULL DEFAULT 0")):
             if col not in have:
                 self.conn.execute(f"ALTER TABLE tg_messages ADD COLUMN {col} {ddl}")
+        self.conn.execute("CREATE INDEX IF NOT EXISTS idx_tgm_doc ON tg_messages(doc_id)")
         have = {r["name"] for r in self.conn.execute("PRAGMA table_info(music_tracks)")}
         if "src" not in have:                      # 2.5.0: songs from the storage channel and from music groups
             self.conn.execute("ALTER TABLE music_tracks ADD COLUMN src TEXT NOT NULL DEFAULT ''")
@@ -429,6 +440,7 @@ class DB:
         self.conn.commit()
 
     on_query = None            # fn(sql, seconds) - slow_query_log (wave 8)
+    on_reader = None           # fn(conn) - a new reader connection (2.31.0: the restrict functions)
 
     read_split = False         # bug_thread_lock (wave 8): reads on their own connection per thread (WAL), not behind the write lock
 
@@ -439,6 +451,9 @@ class DB:
             c = sqlite3.connect(self.path, check_same_thread=False, timeout=10)
             c.row_factory = sqlite3.Row
             c.execute("PRAGMA query_only=ON")
+            _sql_functions(c)
+            if self.on_reader is not None:
+                self.on_reader(c)
             local.conn = c
         return c
 

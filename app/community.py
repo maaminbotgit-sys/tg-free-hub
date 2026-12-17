@@ -328,7 +328,7 @@ class Community:
             raise ValueError("הרשימה לא נמצאה")
         self.db.x("UPDATE public_lists SET views=views+1 WHERE token=?", (token,), mark_dirty=False)
         ids = json.loads(r["items"])
-        rows = {m["id"]: m for m in self.db.q(f"SELECT * FROM movies WHERE hidden=0 AND id IN ({','.join('?' * len(ids))})", tuple(ids))} if ids else {}
+        rows = {m["id"]: m for m in self.db.q(f"SELECT * FROM movies WHERE hidden=0 AND rvis(id) AND id IN ({','.join('?' * len(ids))})", tuple(ids))} if ids else {}
         cards = self.hub.movies.cards([rows[i] for i in ids if i in rows])
         return {"title": r["title"], "by": self.display(r["owner"]), "items": cards, "views": r["views"] + 1}
 
@@ -341,7 +341,7 @@ class Community:
         if not ON("watch_together"):
             raise ValueError("התכונה כבויה כרגע")
         import secrets
-        if not self.db.one("SELECT 1 FROM movies WHERE id=? AND hidden=0", (movie_id,)):
+        if not self.db.one("SELECT 1 FROM movies WHERE id=? AND hidden=0 AND rvis(id)", (movie_id,)):
             raise ValueError("הכותר לא נמצא")
         tok = secrets.token_urlsafe(6).replace("-", "x").replace("_", "y")
         self.db.x("INSERT INTO watch_invites(token,movie_id,host,ts) VALUES(?,?,?,?)", (tok, movie_id, uid, time.time()))
@@ -544,7 +544,7 @@ class Community:
 
     # ================================================================ the daily loop
     def new_titles_since(self, ts: float, limit: int = 30) -> list[dict]:
-        return [dict(r) for r in self.db.q("SELECT id, title, year, type FROM movies WHERE hidden=0 AND added>? ORDER BY added DESC LIMIT ?",
+        return [dict(r) for r in self.db.q("SELECT id, title, year, type FROM movies WHERE hidden=0 AND rvis(id) AND added>? ORDER BY added DESC LIMIT ?",
                                            (ts, limit))]
 
     async def daily(self) -> None:

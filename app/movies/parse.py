@@ -24,7 +24,7 @@ _EP_HE = re.compile(r"פרק\s*(\d{1,3})")
 _SEASON_EN = re.compile(r"\bseason\s*(\d{1,2})\b", re.I)
 _EP_EN = re.compile(r"\b(?:episode|ep)\s*(\d{1,3})\b", re.I)
 _PART = re.compile(r"(?:\bpart|\bcd|\bpt|חלק)\s*[._-]?\s*(\d)\b", re.I)
-_QUALITY = re.compile(r"(?<![a-z0-9])(2160p|4k|uhd|1080p|1080i|720p|576p|480p|360p)(?![a-z0-9])", re.I)
+_QUALITY = re.compile(r"(?<![a-z0-9])(2160p|4k|uhd|1440p|2k|1080p|1080i|720p|576p|480p|360p|240p)(?![a-z0-9])", re.I)
 # everything after the first of these tokens is release junk, not title
 _JUNK = re.compile(
     r"(?<![a-z0-9])(2160p|4k|uhd|1080p|1080i|720p|576p|480p|360p|web[ ._-]?dl|web[ ._-]?rip|webrip|hdtv|hdrip|brrip|"
@@ -154,7 +154,7 @@ def quality(*texts: str) -> str:
         m = _QUALITY.search(t or "")
         if m:
             q = m.group(1).lower()
-            return {"4k": "4K", "uhd": "4K", "2160p": "4K"}.get(q, q)
+            return {"4k": "4K", "uhd": "4K", "2160p": "4K", "2k": "1440p"}.get(q, q)
     return ""
 
 

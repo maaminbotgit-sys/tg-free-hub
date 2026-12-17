@@ -41,7 +41,7 @@ class SecurityASGI:
         hd = {k.decode("latin-1").lower(): v.decode("latin-1") for k, v in scope.get("headers") or []}
         ip = (hd.get("x-forwarded-for") or hd.get("cf-connecting-ip") or "").split(",")[0].strip() or (scope.get("client") or ["", 0])[0]
         if path.startswith("/api/"):
-            if features.on("anti_scrape") and ip:                 # one address, hundreds of requests a minute: a 5 minute pause
+            if features.on("anti_scrape") and ip and not path.startswith("/api/stream/"):   # 2.33: a player seeks a lot                 # one address, hundreds of requests a minute: a 5 minute pause
                 if not sec.ip.hit("ip:" + ip, int(features.cfg("anti_scrape", "per_min", 300) or 300), 60, 300):
                     for m in _json(429, "יותר מדי בקשות מהכתובת הזו. נסו שוב בעוד כמה דקות."):
                         await send(m)

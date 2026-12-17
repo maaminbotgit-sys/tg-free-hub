@@ -233,6 +233,7 @@ class PerfTests(unittest.TestCase):
         self.assertEqual(self.db.one("SELECT dead FROM movie_sources WHERE id=?", (ids[1],))["dead"], 1)
 
     def test_card_images(self):
+        self.hub.core.reg.set_many(["phone_direct_images"], "off", 1)        # 2.34.0: on = straight from TMDB to the phone
         mid = self.db.x("INSERT INTO movies(key,type,title,poster,backdrop,added) VALUES('movie:a','movie','א','/p.jpg','/b.jpg',?)", (time.time(),))
         c = self.hub.movies.cards([self.db.one("SELECT * FROM movies WHERE id=?", (mid,))])[0]
         self.assertTrue(c["poster"].startswith(f"/api/img/{mid}/p?t="))

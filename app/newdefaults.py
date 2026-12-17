@@ -55,7 +55,41 @@ KEEP_OFF = {
 }
 NEW_ON = [k for k in W9 + W10 + RECENT if k not in KEEP_OFF]
 
+# ---------------------------------------------------------------------------------------------- 2.31.0 and on
+# Each version: the ideas that are switched on ONCE in an existing install (never over an admin's own choice).
+V231_SWITCHES = ("real_seasons genre_tmdb_only directors_page sample_filter min_file_size exclude_podcasts year_filter "
+                 "rating_filter group_ranking scan_report group_pause group_blacklist group_last_info store_health_check "
+                 "disk_guard memory_guard tmp_cleanup_often daily_auto_backup backup_compress dead_file_check "
+                 "auto_source_fallback security_headers csrf_admin rate_limit_api secret_scan_logs encrypt_secrets_db "
+                 "block_executables hide_stack_traces my_list continue_watching next_episode_btn report_broken_file "
+                 "notify_disk_low notify_scan_done notify_error_burst").split()
+V231_NEW = ("fast_replies music_links_youtube failed_links_grouped media_scan_default scan_parallel home_rows_fix "
+            "mtproto_telethon link_ask link_probe vault_group vault_link_cache vault_refresh running_card restricted_content "
+            "genre_visibility tg_governor yt_gentle").split()
+V232_NEW = ("live_all_sources doc_dedupe search_counters ondemand_search movie_accuracy filter_rules movie_ai_middle "
+            "group_templates music_accuracy set_check_spotify auto_join scan_account quality_order vault_duplicates "
+            "full_scan_groups").split()
+V232_OFF = {"auto_leave": "יוצא מקבוצות לבד; כדאי להפעיל אחרי שמוודאים שהמחסן שומר את הקבצים"}
+KEEP_OFF.update(V232_OFF)
+V233_NEW = ("stream_api watch_button mx_intent format_check rename_report subs_sources subs_wizdom subs_opensubtitles "
+            "subs_groups subs_store lyrics_embed music_link_tags video_subs_dl").split()
+V233_OFF = {"lrc_file": "קובץ נוסף ליד כל שיר; המילים כבר בתוך הקובץ"}
+KEEP_OFF.update(V233_OFF)
+V234_NEW = ("home_groups_tab custom_categories genre_combo actor_pages phone_catalog phone_direct_images phone_direct_lyrics "
+            "vault_posts separator_stickers vault_collections vault_bg_copy vault_songs restricted_vault asia_sections "
+            "genre_mirror").split()
+V235_NEW = ["identify_media", "apk_native_player"]
+STEPS: list[tuple[str, list[str]]] = [("defaults:2.31.0", V231_SWITCHES + V231_NEW), ("defaults:2.32.0", V232_NEW),
+                                      ("defaults:2.33.0", V233_NEW), ("defaults:2.34.0", V234_NEW), ("defaults:2.35.0", V235_NEW)]
+ALL_ON = [k for _m, keys in STEPS for k in keys]
+
 GROUPS = [
+    ("v235", "🆕 2.35.0: זיהוי ונגן מלא", "איזה סרט זה (תמונה או סרטון), הנגן המלא באפליקציית האנדרואיד", V235_NEW),
+    ("v234", "🆕 2.34.0: מחסן, ז'אנרים, שחקנים", "פוסטים במחסן, מדבקות, העתקה ברקע, קטגוריות, שילוב ז'אנרים, עמוד שחקן, עותק בטלפון", V234_NEW),
+    ("v233", "🆕 2.33.0: צפייה וכתוביות", "צפייה בלי להוריד, נגן, MX, כתוביות, מילים בשירים, שינוי שם", V233_NEW + list(V233_OFF)),
+    ("v232", "🆕 2.32.0: סריקה ודיוק", "ציון ביטחון, תור בדיקה, כללי סינון, שירים מול דיזר, סריקה מלאה, הצטרפות", V232_NEW + list(V232_OFF)),
+    ("v231", "🆕 2.31.0: תיקונים ותשתית", "קישורים, מחסן, 2GB, ווסת קצב, תוכן מוגבל, ז'אנרים גלויים", V231_NEW),
+    ("v231s", "✅ הודלקו ב-2.31.0", "מתגים קיימים שעובדים עכשיו כברירת מחדל", V231_SWITCHES),
     ("recent", "🆕 נוסף לאחרונה", "בחירת קבוצות, כפתורי הקודם / הבא", RECENT),
     ("w10", "📱 האפליקציות לאנדרואיד", "החלקים המובנים נכנסים באפליקציה רק אחרי בנייה מחדש", W10),
     ("w9", "🛰 כלים מתקדמים לניהול", "צילומי מצב, סצנות, תזמון, ניסויים, פריסות ועוד", W9),
@@ -63,13 +97,20 @@ GROUPS = [
 
 
 def apply(hub) -> dict:
-    """Once per install: switch on the new defaults that no admin switched by hand. -> {on: [...]} ."""
+    """Once per install and per version: switch on the new defaults that no admin switched by hand. -> {on: [...]}"""
+    out = _apply_one(hub, MARK, NEW_ON)
+    for mark, keys in STEPS:
+        out["on"] += _apply_one(hub, mark, keys)["on"]
+    return out
+
+
+def _apply_one(hub, mark: str, keys: list[str]) -> dict:
     db = hub.db
-    if db.meta_get(MARK, ""):
+    if db.meta_get(mark, ""):
         return {"on": []}
     reg = hub.core.reg
     touched = {r["key"] for r in db.q("SELECT DISTINCT key FROM audit_log WHERE by_uid!=0 AND kind LIKE 'state%'")}
-    want = [k for k in NEW_ON if reg.has(k) and reg.get(k)["state"] == "off" and k not in touched
+    want = [k for k in keys if reg.has(k) and reg.get(k)["state"] == "off" and k not in touched
             and not (reg.get(k).get("updated_by") or 0)]
     done: list[str] = []
     late = [k for k in want if k == "adv_adapt_whatsnew_gen"]           # last: so it drafts nothing for the rest
@@ -87,9 +128,9 @@ def apply(hub) -> dict:
                     done.append(k)
                 except Exception:  # noqa: BLE001
                     pass
-    db.meta_set(MARK, "1")
+    db.meta_set(mark, "1")
     if done:
-        log.info("2.30.0 defaults: %d ideas switched on", len(done))
+        log.info("%s: %d ideas switched on", mark, len(done))
     return {"on": done}
 
 

@@ -12,6 +12,7 @@ from .tguser.manager import TgUserError
 class SourceReq(BaseModel):
     movies: bool | None = None
     music: bool | None = None
+    full_history: bool = False          # 2.31.0: read every message of the group, not only its files
 
 
 def register(app, hub_of, admin_user) -> None:
@@ -36,12 +37,18 @@ def register(app, hub_of, admin_user) -> None:
         out = {}
         try:
             if body.movies is not None:
-                out["movies"] = await hub.sources.set_movies(user["id"], chat_id, body.movies)
+                out["movies"] = await hub.sources.set_movies(user["id"], chat_id, body.movies, body.full_history)
             if body.music is not None:
                 out["music"] = await hub.sources.set_music(user["id"], chat_id, body.music)
         except (SourcesError, JobError, TgUserError) as e:
             bad(e)
         return out
+
+    @app.get("/api/admin/running")
+    async def running(request: Request, user: dict = Depends(admin_user)):
+        """2.31.0 running_card: everything that runs and waits, with percents."""
+        from .running import snapshot
+        return snapshot(hub_of(request))
 
     @app.get("/api/admin/quick-features")
     async def quick_features(request: Request, user: dict = Depends(admin_user)):

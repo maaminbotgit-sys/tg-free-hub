@@ -43,8 +43,13 @@ class TG:
         self.nav = PanelNav()        # 2.29.0 panel_prev_next: "⬅️ הקודם" / "הבא ➡️" under every panel
 
     perf = None                    # wave 8: telegram_flood_guard, tg_send_queue
+    fast = None                    # 2.31.0 fast_replies: early answers to slow buttons
 
     async def call(self, method: str, http_timeout: float = 30, **params):
+        if method == "answerCallbackQuery" and self.fast is not None:
+            handled, res = await self.fast.intercept(params)
+            if handled:
+                return res
         from .botstyle import apply as _style            # wave 6: bot_message_style, bot_button_icons
         params = _style(method, params)
         nav = getattr(self, "nav", None)

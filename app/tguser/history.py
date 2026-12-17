@@ -42,6 +42,10 @@ class GroupMessage:
     size: int = 0
     mime: str = ""
     duration: int = 0
+    doc_id: int = 0                # 2.32.0: Telegram's id of the file itself (the same file forwarded = the same id)
+    grouped_id: int = 0            # an album: messages sent together
+    width: int = 0                 # a video's size (portrait / low resolution signals)
+    height: int = 0
 
     def to_dict(self) -> dict:
         return asdict(self)
@@ -136,6 +140,25 @@ def _file_info(m) -> tuple[str, int, str, int]:
         return "", 0, "", 0
 
 
+def _doc_info(m) -> tuple[int, int, int]:
+    """(document id, width, height) of a video or file. 0s when unknown."""
+    doc = getattr(m, "document", None) or getattr(getattr(m, "media", None), "document", None)
+    did = 0
+    try:
+        did = int(getattr(doc, "id", 0) or 0)
+    except (TypeError, ValueError):
+        did = 0
+    w = h = 0
+    for a in getattr(doc, "attributes", None) or []:
+        if getattr(a, "w", None) and getattr(a, "h", None):
+            try:
+                w, h = int(a.w), int(a.h)
+            except (TypeError, ValueError):
+                pass
+            break
+    return did, w, h
+
+
 def normalize_message(m, chat_id: int = 0) -> GroupMessage:
     d = m.date
     if d.tzinfo is None:
@@ -146,11 +169,16 @@ def normalize_message(m, chat_id: int = 0) -> GroupMessage:
         text = getattr(m, "text", "") or ""
     kind = _kind(m)
     fname, size, mime, dur = _file_info(m) if kind in ("video", "file", "audio", "other") else ("", 0, "", 0)
+    did, w, h = _doc_info(m) if kind in ("video", "file", "audio", "other") else (0, 0, 0)
+    try:
+        gid = int(getattr(m, "grouped_id", 0) or 0)
+    except (TypeError, ValueError):
+        gid = 0
     return GroupMessage(
         id=int(m.id), date=d.isoformat(), ts=d.timestamp(),
         sender_id=getattr(m, "sender_id", None), sender_name=_name(getattr(m, "sender", None)),
         text=text, reply_to=getattr(m, "reply_to_msg_id", None), kind=kind, chat_id=chat_id,
-        file_name=fname, size=size, mime=mime, duration=dur)
+        file_name=fname, size=size, mime=mime, duration=dur, doc_id=did, grouped_id=gid, width=w, height=h)
 
 
 # ---------------------------------------------------------------------- the scan

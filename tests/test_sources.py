@@ -52,6 +52,7 @@ class SourcesTests(unittest.TestCase):
                     {"id": -1003, "title": "סתם קבוצה", "channel": False, "username": "", "members": 3}]
         tgu.list_groups = list_groups
         self.hub.jobs.start_sync = lambda uid, ref: (self.calls.append(("sync", ref)), FakeJob(7))[1]
+        self.hub.jobs.start_media_scan = lambda uid, cid, title="": (self.calls.append(("scan", cid)), FakeJob(7))[1]
         self.hub.jobs.start_music_import = lambda uid, cid: (self.calls.append(("music", cid)), FakeJob(8))[1]
 
     def test_state_lists_and_filters(self):
@@ -104,12 +105,12 @@ class SourcesTests(unittest.TestCase):
         self.s._rebuild = lambda: asyncio.sleep(0)
         r = run(self.s.set_movies(1, -1001, True))
         self.assertNotIn(-1001, self.s.movies_off())
-        self.assertIn(("sync", "-1001"), self.calls)
+        self.assertIn(("scan", -1001), self.calls)            # 2.31.0: only the files of the group, not all its history
         self.assertIn("חזרה", r["text"])
 
     def test_new_group_starts_sync(self):
         r = run(self.s.set_movies(1, -1003, True))
-        self.assertEqual(self.calls, [("sync", "-1003")])
+        self.assertEqual(self.calls, [("scan", -1003)])
         self.assertEqual(r["job"], 7)
 
     def test_music_needs_store_then_on_and_off(self):
@@ -213,7 +214,7 @@ class NewDefaultsTests(unittest.TestCase):
     def test_quick(self):
         hub = make_hub()
         q = newdefaults.quick(hub)
-        self.assertEqual([g["id"] for g in q["groups"]], ["recent", "w10", "w9"])
+        self.assertEqual([g["id"] for g in q["groups"]], ["v235", "v234", "v233", "v232", "v231", "v231s", "recent", "w10", "w9"])
         items = {i["key"]: i for g in q["groups"] for i in g["items"]}
         self.assertEqual(items["apk_shrink"]["state"], "off")
         self.assertTrue(items["apk_shrink"]["off_reason"])
@@ -246,6 +247,7 @@ class WebTests(unittest.TestCase):
         self.assertEqual(st, 200)
         self.assertIn("totals", res)
         self.hub.jobs.start_sync = lambda uid, ref: FakeJob(3)
+        self.hub.jobs.start_media_scan = lambda uid, cid, title="": FakeJob(3)
         st, res = self.req("POST", "/api/admin/sources/-1005", body={"movies": True})
         self.assertEqual(st, 200)
         self.assertEqual(res["movies"]["job"], 3)
@@ -259,7 +261,7 @@ class WebTests(unittest.TestCase):
     def test_quick_route(self):
         st, res = self.req("GET", "/api/admin/quick-features")
         self.assertEqual(st, 200)
-        self.assertEqual(len(res["groups"]), 3)
+        self.assertEqual(len(res["groups"]), 9)
 
 
 if __name__ == "__main__":

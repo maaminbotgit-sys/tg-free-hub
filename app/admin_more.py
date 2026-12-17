@@ -100,7 +100,7 @@ class AdminMore:
                 add("broken", r["id"], r["title"] or f"#{r['movie_id']}", r["note"], r["ts"], f"movies.html#m={r['movie_id']}")
         if self._has("genre_meta"):
             for r in self.db.q("SELECT m.id, m.title, m.added FROM genre_meta g JOIN movies m ON m.id=g.movie_id WHERE g.src IN ('caption','ai') "
-                               "AND COALESCE(g.confirmed,0)=0 AND m.hidden=0 ORDER BY m.added DESC LIMIT 30"):
+                               "AND COALESCE(g.confirmed,0)=0 AND m.hidden=0 AND rvis(m.id) ORDER BY m.added DESC LIMIT 30"):
                 add("genre", r["id"], r["title"], "", r["added"], f"movies.html#m={r['id']}")
         if self._has("feedback"):
             for r in self.db.q("SELECT id, text, user_id, ts FROM feedback WHERE status='new' ORDER BY ts DESC LIMIT 30"):
@@ -140,7 +140,7 @@ class AdminMore:
         cards.append({"key": "jobs", "icon": "⚙️", "title": "משימות רצות", "value": len(jobs), "level": "ok", "go": "jobs"})
         broken = self.db.one("SELECT COUNT(*) c FROM broken_reports WHERE status='open'")["c"] if self._has("broken_reports") else 0
         cards.append({"key": "broken", "icon": "🛠", "title": "קבצים שדווחו כשבורים", "value": broken, "level": "warn" if broken else "ok", "go": "todo"})
-        added = self.db.one("SELECT COUNT(*) c FROM movies WHERE added>? AND hidden=0", (now - 86400,))["c"]
+        added = self.db.one("SELECT COUNT(*) c FROM movies WHERE added>? AND hidden=0 AND rvis(id)", (now - 86400,))["c"]
         cards.append({"key": "added", "icon": "🎬", "title": "כותרים חדשים ב-24 שעות", "value": added, "level": "ok", "go": "content"})
         try:
             over = self.hub.admin.over_budget()
@@ -313,7 +313,7 @@ class AdminMore:
 
     # ================================================================ catalog_diff
     def visible_ids(self) -> set[int]:
-        return {r["id"] for r in self.db.q("SELECT id FROM movies WHERE hidden=0")}
+        return {r["id"] for r in self.db.q("SELECT id FROM movies WHERE hidden=0 AND rvis(id)")}
 
     def record_diff(self, before: set[int], after: set[int]) -> None:
         added, removed = sorted(after - before), sorted(before - after)
@@ -406,7 +406,7 @@ class AdminMore:
     # ================================================================ link_health_scan
     def links(self) -> list[tuple[str, str, int]]:
         out = []
-        for r in self.db.q("SELECT id, poster, backdrop FROM movies WHERE hidden=0 AND (poster LIKE 'http%' OR backdrop LIKE 'http%')"):
+        for r in self.db.q("SELECT id, poster, backdrop FROM movies WHERE hidden=0 AND rvis(id) AND (poster LIKE 'http%' OR backdrop LIKE 'http%')"):
             for k in ("poster", "backdrop"):
                 if (r[k] or "").startswith("http"):
                     out.append((r[k], "movie", r["id"]))

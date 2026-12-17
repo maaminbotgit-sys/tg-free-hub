@@ -123,7 +123,7 @@ class AIX:
         return [G.name(r["genre"]) for r in self.db.q("SELECT genre FROM movie_genres WHERE movie_id=?", (mid,)) if G.name(r["genre"])]
 
     def card(self, mid: int) -> dict | None:
-        r = self.db.one("SELECT id, title, year, type, poster, rating, quality FROM movies WHERE id=? AND hidden=0", (mid,))
+        r = self.db.one("SELECT id, title, year, type, poster, rating, quality FROM movies WHERE id=? AND hidden=0 AND rvis(id)", (mid,))
         return dict(r, genres=self.genres_of(mid)) if r else None
 
     # ================================================================ prefs: ai_persona, ai_context_length, ai_safe_mode
@@ -231,7 +231,7 @@ class AIX:
             kids = self.hub.movies.personal.kids_max_age(uid)
         except Exception:  # noqa: BLE001
             pass
-        where, args = ["m.hidden=0"], []
+        where, args = ["m.hidden=0 AND rvis(m.id)"], []
         if gids:
             where.append(f"m.id IN (SELECT movie_id FROM movie_genres WHERE genre IN ({','.join('?' * len(gids))}))")
             args += gids
@@ -453,7 +453,7 @@ class AIX:
         if not top:
             return []
         rows = self.db.q(f"SELECT m.id, COUNT(g.genre) hits, m.rating FROM movies m JOIN movie_genres g ON g.movie_id=m.id "
-                         f"WHERE m.hidden=0 AND g.genre IN ({','.join('?' * len(top))}) GROUP BY m.id ORDER BY hits DESC, m.rating DESC, m.added DESC LIMIT 200",
+                         f"WHERE m.hidden=0 AND rvis(m.id) AND g.genre IN ({','.join('?' * len(top))}) GROUP BY m.id ORDER BY hits DESC, m.rating DESC, m.added DESC LIMIT 200",
                          tuple(top))
         out = []
         for r in rows:
@@ -582,7 +582,7 @@ class AIX:
                 names.append(x.get("title") or x.get("name") or "")
         found = []
         if ids:
-            for row in self.db.q(f"SELECT id FROM movies WHERE hidden=0 AND tmdb_id IN ({','.join('?' * len(ids))})", tuple(ids)):
+            for row in self.db.q(f"SELECT id FROM movies WHERE hidden=0 AND rvis(id) AND tmdb_id IN ({','.join('?' * len(ids))})", tuple(ids)):
                 c = self.card(row["id"])
                 if c:
                     found.append(c)
@@ -599,7 +599,7 @@ class AIX:
         f = jparse(await self.ask(q, sysmsg, max_tokens=200, task="fast")) or {}
         if not isinstance(f, dict):
             f = {}
-        where, args = ["m.hidden=0"], []
+        where, args = ["m.hidden=0 AND rvis(m.id)"], []
         gids = [GENRES_HE[g] for g in (f.get("genres") or []) if g in GENRES_HE][:3]
         for g in gids:
             where.append("m.id IN (SELECT movie_id FROM movie_genres WHERE genre=?)")
@@ -661,7 +661,7 @@ class AIX:
     async def trivia(self, uid: int) -> dict:
         if not on("ai_trivia"):
             raise ValueError("התכונה כבויה כרגע")
-        rows = self.db.q("SELECT id, title, year, overview, type FROM movies WHERE hidden=0 AND overview!='' ORDER BY RANDOM() LIMIT 4")
+        rows = self.db.q("SELECT id, title, year, overview, type FROM movies WHERE hidden=0 AND rvis(id) AND overview!='' ORDER BY RANDOM() LIMIT 4")
         if len(rows) < 4:
             raise ValueError("צריך עוד כותרים בספרייה בשביל חידון")
         right = rows[0]
@@ -749,7 +749,7 @@ class AIX:
         if not on("ai_genre_fixer"):
             raise ValueError("התכונה כבויה כרגע")
         from .movies import genres as G
-        rows = self.db.q("SELECT m.id, m.title, m.year, m.type FROM movies m WHERE m.hidden=0 AND (m.tmdb_id=0 OR m.tmdb_id IS NULL) AND NOT EXISTS "
+        rows = self.db.q("SELECT m.id, m.title, m.year, m.type FROM movies m WHERE m.hidden=0 AND rvis(m.id) AND (m.tmdb_id=0 OR m.tmdb_id IS NULL) AND NOT EXISTS "
                          "(SELECT 1 FROM movie_genres g WHERE g.movie_id=m.id) AND m.id NOT IN (SELECT ref FROM ai_suggest WHERE kind='genre') "
                          "ORDER BY m.added DESC LIMIT ?", (limit,))
         if not rows:
@@ -773,7 +773,7 @@ class AIX:
         """ai_kids_classify: the AI (with the age rating when TMDB gave one) suggests which titles are for kids; the admin approves."""
         if not on("ai_kids_classify"):
             raise ValueError("התכונה כבויה כרגע")
-        rows = self.db.q("SELECT id, title, year, type, age, overview FROM movies WHERE hidden=0 AND COALESCE(age,-1)<0 AND id NOT IN "
+        rows = self.db.q("SELECT id, title, year, type, age, overview FROM movies WHERE hidden=0 AND rvis(id) AND COALESCE(age,-1)<0 AND id NOT IN "
                          "(SELECT ref FROM ai_suggest WHERE kind='kids') ORDER BY added DESC LIMIT ?", (limit,))
         if not rows:
             return 0
@@ -815,7 +815,7 @@ class AIX:
         """ai_mood_tags: titles (and songs) get mood tags. Runs at night in small batches."""
         if not on("ai_mood_tags"):
             return 0
-        rows = self.db.q("SELECT id, title, year, overview FROM movies WHERE hidden=0 AND id NOT IN (SELECT ref FROM mood_tags WHERE kind='movie') "
+        rows = self.db.q("SELECT id, title, year, overview FROM movies WHERE hidden=0 AND rvis(id) AND id NOT IN (SELECT ref FROM mood_tags WHERE kind='movie') "
                          "ORDER BY send_count DESC, added DESC LIMIT ?", (limit,)) if self._has("movies") else []
         n = 0
         if rows:
@@ -958,9 +958,9 @@ class AIX:
         return tips[sum(map(ord, day)) % len(tips)]
 
     def digest_text(self) -> str:
-        rows = self.db.q("SELECT id, title, type, year FROM movies WHERE hidden=0 AND added>? ORDER BY rating DESC, added DESC LIMIT 12",
+        rows = self.db.q("SELECT id, title, type, year FROM movies WHERE hidden=0 AND rvis(id) AND added>? ORDER BY rating DESC, added DESC LIMIT 12",
                          (time.time() - 7 * 86400,))
-        n = self.db.one("SELECT COUNT(*) c FROM movies WHERE hidden=0 AND added>?", (time.time() - 7 * 86400,))["c"]
+        n = self.db.one("SELECT COUNT(*) c FROM movies WHERE hidden=0 AND rvis(id) AND added>?", (time.time() - 7 * 86400,))["c"]
         songs = self.db.one("SELECT COUNT(*) c FROM music_tracks WHERE status='ready' AND ready_at>?", (time.time() - 7 * 86400,))["c"]
         if not n and not songs:
             return ""

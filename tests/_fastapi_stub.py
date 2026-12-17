@@ -76,6 +76,9 @@ class FastAPI:
     def put(self, path, **_):
         return self._add("PUT", path)
 
+    def head(self, path, **_):
+        return self._add("HEAD", path)
+
     def patch(self, path, **_):
         return self._add("PATCH", path)
 

@@ -119,7 +119,7 @@ class SearchX:
         with self._lock:
             if sig == self._sig:
                 return self._idx
-            rows = self.db.q("SELECT id, type, title, title_en, orig_title, overview, rating, send_count FROM movies WHERE hidden=0")
+            rows = self.db.q("SELECT id, type, title, title_en, orig_title, overview, rating, send_count FROM movies WHERE hidden=0 AND rvis(id)")
             keys: dict[int, list[str]] = {}
             try:
                 for k in self.db.q("SELECT movie_id, name FROM movie_keys"):
@@ -179,7 +179,7 @@ class SearchX:
                 if hit >= max(2, int(len(content) * 0.6 + 0.5)):
                     scores[it["id"]] = max(scores.get(it["id"], 0), 1 + hit / len(content))
         ids = sorted(scores, key=lambda i: -scores[i])
-        live = {r["id"] for r in self.db.q(f"SELECT id FROM movies WHERE hidden=0 AND id IN ({','.join('?' * len(ids))})", tuple(ids))} if ids else set()
+        live = {r["id"] for r in self.db.q(f"SELECT id FROM movies WHERE hidden=0 AND rvis(id) AND id IN ({','.join('?' * len(ids))})", tuple(ids))} if ids else set()
         return [i for i in ids if i in live][:limit]
 
     def people(self, q: str, limit: int = 6) -> list[dict]:

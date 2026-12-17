@@ -827,6 +827,12 @@ class Factory(MiniAppMixin):
                 data = await self.gh(uid).asset(b["repo"], b["asset_id"])
                 await self.hub.tg.send_document_bytes(uid, naming.file_name(b["name"], b["version"]), data, caption,
                                                       reply_markup=kb)
+                v = getattr(self.hub, "vault", None)
+                if v is not None and v.ready() and v.topic("apk"):          # 2.31.0: a copy in 📱 of the storage group
+                    try:
+                        await v.put_bytes(naming.file_name(b["name"], b["version"]), data, caption.split("\n")[0], topic="apk")
+                    except Exception as e:  # noqa: BLE001
+                        log.info("apk to vault: %s", e)
                 return
             except (GitHubError, ApkError) as e:
                 caption += f"\n⚠️ לא הצלחתי לצרף את הקובץ ({getattr(e, 'he', str(e))[:120]}). הורד מהקישור."

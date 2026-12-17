@@ -29,9 +29,9 @@ def insert_batch(db: DB, chat_id: int, batch: list[GroupMessage]) -> int:
     with db._lock:
         db.conn.executemany(
             "INSERT OR IGNORE INTO tg_messages(chat_id,msg_id,ts,date,sender_id,sender_name,text,reply_to,kind,"
-            "file_name,size,mime,duration) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)",
+            "file_name,size,mime,duration,doc_id,grouped_id,width,height) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
             [(chat_id, m.id, m.ts, m.date, m.sender_id, m.sender_name, m.text, m.reply_to, m.kind,
-              m.file_name, m.size, m.mime, m.duration) for m in batch])
+              m.file_name, m.size, m.mime, m.duration, m.doc_id, m.grouped_id, m.width, m.height) for m in batch])
         db.conn.commit()
     after = db.one("SELECT COUNT(*) c FROM tg_messages WHERE chat_id=?", (chat_id,))["c"]
     top = max(m.id for m in batch)
@@ -49,15 +49,15 @@ def upsert_media(db: DB, chat_id: int, batch: list[GroupMessage]) -> int:
     with db._lock:
         cur = db.conn.executemany(
             "INSERT OR IGNORE INTO tg_messages(chat_id,msg_id,ts,date,sender_id,sender_name,text,reply_to,kind,"
-            "file_name,size,mime,duration) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)",
+            "file_name,size,mime,duration,doc_id,grouped_id,width,height) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
             [(chat_id, m.id, m.ts, m.date, m.sender_id, m.sender_name, m.text, m.reply_to, m.kind,
-              m.file_name, m.size, m.mime, m.duration) for m in batch])
+              m.file_name, m.size, m.mime, m.duration, m.doc_id, m.grouped_id, m.width, m.height) for m in batch])
         added = cur.rowcount if cur.rowcount and cur.rowcount > 0 else 0
         cur = db.conn.executemany(
-            "UPDATE tg_messages SET file_name=?, size=?, mime=?, duration=?, kind=? WHERE chat_id=? AND msg_id=? "
-            "AND (file_name!=? OR size!=? OR mime!=? OR duration!=?)",
-            [(m.file_name, m.size, m.mime, m.duration, m.kind, chat_id, m.id, m.file_name, m.size, m.mime, m.duration)
-             for m in batch])
+            "UPDATE tg_messages SET file_name=?, size=?, mime=?, duration=?, kind=?, doc_id=?, grouped_id=?, width=?, height=? "
+            "WHERE chat_id=? AND msg_id=? AND (file_name!=? OR size!=? OR mime!=? OR duration!=? OR doc_id!=? OR width!=?)",
+            [(m.file_name, m.size, m.mime, m.duration, m.kind, m.doc_id, m.grouped_id, m.width, m.height, chat_id, m.id,
+              m.file_name, m.size, m.mime, m.duration, m.doc_id, m.width) for m in batch])
         changed = cur.rowcount if cur.rowcount and cur.rowcount > 0 else 0
         db.conn.commit()
     if added:

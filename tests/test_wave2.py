@@ -131,8 +131,8 @@ class Wave2Tests(unittest.TestCase):
         self.assertEqual(r["personal"], [])                 # kids: everything locked
         self.assertEqual(self.hub.db.q("SELECT * FROM user_tags WHERE user_id=-1"), [])   # nothing left behind
         from app import features
-        from app.newdefaults import NEW_ON                  # 2.30.0: waves 9 and 10 are on by default
-        self.assertEqual(len([i for i in self.x.preview(0, "app")["personal"] if (i.get("key") if isinstance(i, dict) else i) not in features.EXISTING_ON | set(NEW_ON)]), 2)
+        from app.newdefaults import ALL_ON, NEW_ON          # 2.30.0+: waves 9 and 10, and 2.31.0's switches are on by default
+        self.assertEqual(len([i for i in self.x.preview(0, "app")["personal"] if (i.get("key") if isinstance(i, dict) else i) not in features.EXISTING_ON | set(NEW_ON) | set(ALL_ON)]), 2)
 
     def test_report_is_anonymous(self):
         self.on("adv_uc_usage_report")
