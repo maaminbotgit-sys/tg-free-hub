@@ -345,11 +345,27 @@ class Restrict:
 
 # ---------------------------------------------------------------------------------------------- SQL function
 def _make(r: "Restrict | None"):
+    # 2.35.1 bug_rvis_per_row: SQLite calls rvis/gvis once per ROW. blocked()/hidden_genres() read settings
+    # from the DB on every call, so a query over the whole catalog ran tens of thousands of small queries on
+    # the event loop and froze the bot for minutes (Telegram then times out the webhook and delays updates).
+    # Now each viewer's sets are worked out once and reused for 2 seconds (and at once after changed()).
+    memo: dict = {}
+
+    def _sets(kind: str, fn):
+        key = (kind, viewer(), r._rev)
+        now = time.monotonic()
+        hit = memo.get(key)
+        if hit is None or now - hit[0] > 2.0:
+            if len(memo) > 256:
+                memo.clear()
+            hit = memo[key] = (now, fn())
+        return hit[1]
+
     def rvis(mid) -> int:
         if r is None or mid is None:
             return 1
         try:
-            return 0 if int(mid) in r.blocked() else 1
+            return 0 if int(mid) in _sets("b", r.blocked) else 1
         except Exception:  # noqa: BLE001 - never break a query; the careful answer is "not visible"
             return 0
 
@@ -357,7 +373,7 @@ def _make(r: "Restrict | None"):
         if r is None or gid is None:
             return 1
         try:
-            return 0 if int(gid) in r.hidden_genres() else 1
+            return 0 if int(gid) in _sets("g", r.hidden_genres) else 1
         except Exception:  # noqa: BLE001
             return 0
     return rvis, gvis
