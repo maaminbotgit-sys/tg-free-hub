@@ -164,6 +164,8 @@ class Bot:
         self.stores = StoresUI(hub, self)
         from .linkflow import LinkFlow
         self.links = LinkFlow(hub, self)                  # 2.31.0: links sent without a command
+        from .keypaste import KeyPaste
+        self.keypaste = KeyPaste(self)                    # 2.36.0: an AI key pasted alone (Groq, Cloudflare + Account ID...)
         from .restrict_ui import RestrictUI
         self.rui = RestrictUI(hub, self)                  # 2.31.0: visible genres, 18+ (the owner)
         from .review_ui import ReviewUI
@@ -622,6 +624,10 @@ class Bot:
             await self.tg.send_message(chat, f"✅ נוסף לאינדקס: {added['name']} ({filelib.human_size(added['size'])})"
                                        if added else "ℹ️ הקובץ כבר קיים באינדקס.")
             return
+
+        # 2.36.0: an AI key pasted alone (gsk_ ... / Cloudflare cfut_ ... and its Account ID in a separate message)
+        if self.hub.is_admin(uid) and text and self.keypaste.wants(uid, text):
+            return await self.keypaste.handle(uid, chat, text, m["message_id"])
 
         if text in LABELS:
             self.pending.pop(uid, None)
@@ -1490,21 +1496,52 @@ class Bot:
             rows.append([{"text": "🛠 עדכון הקטלוג", "callback_data": "ad:cat"}])
         return rows
 
-    async def movies_home(self, uid: int, chat: int) -> None:
-        mv = self.hub.movies
-        st = mv.stats()
-        admin = self.hub.is_admin(uid)
+    def _movies_text(self, st: dict | None, g: list | None, admin: bool, loading: bool) -> str:
+        if st is None:
+            return "🎬 הסרטים שלי\n\n⏳ טוען את מספר הסרטים והסדרות…\n\nכתוב /movies ושם הסרט לחיפוש מהיר."
         if not st["titles"]:
             text = "🎬 הקטלוג עדיין ריק."
             if admin:
                 text += ("\n\nהקטלוג נבנה מהקבוצות שסרקת ומהקבצים ששלחת לבוט. לחץ על 🛠 עדכון הקטלוג "
                          "(או /catalog), ואם יש לך מפתח TMDB: /settmdb המפתח לפוסטרים וז'אנרים.")
-            return await self._send(chat, text, reply_markup={"inline_keyboard": self._movies_kb_head(admin)})
-        g = mv.genre_counts()[:6]
-        text = (f"🎬 הסרטים שלי\n\n{st['movies']:,} סרטים · {st['series']:,} סדרות · {st['groups']} מקורות"
+            return text
+        g = (g or [])[:6]
+        return (f"🎬 הסרטים שלי\n\n{st['movies']:,} סרטים · {st['series']:,} סדרות · {st['groups']} מקורות"
                 + ("\nז'אנרים מובילים: " + ", ".join(f"{x['name']} ({x['count']:,})" for x in g) if g else "")
+                + ("\n⏳ מתעדכן…" if loading else "")
                 + "\n\nכתוב /movies ושם הסרט לחיפוש מהיר.")
-        await self._send(chat, text, reply_markup={"inline_keyboard": self._movies_kb_head(admin)})
+
+    async def movies_home(self, uid: int, chat: int) -> None:
+        """2.36.0: answers at once (the numbers seen last, or "טוען"), and the numbers are worked out in the background:
+        the message is updated every 5 seconds until they are ready, and for a minute after (a catalog being built)."""
+        from .cards import Frame
+        mv = self.hub.movies
+        admin = self.hub.is_admin(uid)
+        rows = self._movies_kb_head(admin)
+        known = mv.stats_known()
+        g_known = self.__dict__.setdefault("_mv_genres", {}).get(uid)
+        mid = await self._send(chat, self._movies_text(known, g_known, admin, True), reply_markup={"inline_keyboard": rows})
+        if not mid:
+            return
+        state = {"task": asyncio.create_task(mv.stats_fresh()), "rounds": 0, "st": known, "g": g_known}
+
+        async def render():
+            t = state["task"]
+            state["rounds"] += 1
+            if t.done():
+                try:
+                    state["st"], state["g"] = t.result()
+                    self._mv_genres[uid] = state["g"]
+                except Exception as e:  # noqa: BLE001 - the numbers are a bonus; the buttons work anyway
+                    log.warning("movies stats: %s", e)
+                done = state["rounds"] >= 12                              # about a minute of live numbers
+                if not done:
+                    state["task"] = asyncio.create_task(mv.stats_fresh())
+                return Frame(self._movies_text(state["st"], state["g"], admin, False), rows, done)
+            return Frame(self._movies_text(state["st"], state["g"], admin, True), rows, state["rounds"] >= 60)
+
+        self.hub.cards.live(chat, mid, render, key=f"movies:{chat}", every=5, title="🎬 הסרטים שלי")
+        state["task"].add_done_callback(lambda _t: self.hub.cards.poke(f"movies:{chat}"))   # the numbers as soon as ready
 
     async def movies_search(self, uid: int, chat: int, q: str) -> None:
         found = self.hub.movies.search(q, 10)
@@ -1727,6 +1764,10 @@ class Bot:
             return await self._send(chat, "שימוש: /addkey ספק מפתח [שם]\nלדוגמה: /addkey groq gsk_xxx")
         name, key, label = parts[0].lower(), parts[1], " ".join(parts[2:])
         router = self.hub.router
+        if PRESETS.get(name, {}).get("needs_account") and ":" not in key:      # 2.36.0: Cloudflare, the Account ID next
+            uid = getattr(self, "_from", {}).get("id") or 0
+            if uid:
+                return await self.keypaste.handle(uid, chat, key, 0)
         try:
             row = self.hub.db.one("SELECT id FROM providers WHERE name=?", (name,))
             if row:

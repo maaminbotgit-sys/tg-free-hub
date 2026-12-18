@@ -122,6 +122,17 @@ class AIRouter:
             (name.strip(), type_, base_url.strip().rstrip("/"), model.strip(), priority, int(vision)),
         )
 
+    @staticmethod
+    def endpoint(p, key: str) -> tuple[str, str]:
+        """2.36.0: (base address, key to send). A provider whose address holds {account_id} (Cloudflare) keeps its keys
+        as "ACCOUNT_ID:TOKEN": the account goes into the address and only the token is sent."""
+        base = (p["base_url"] or "").rstrip("/")
+        if "{account_id}" in base:
+            acct, _, tok = (key or "").partition(":")
+            if tok:
+                return base.replace("{account_id}", acct.strip()), tok.strip()
+        return base, key
+
     def add_from_preset(self, preset: str, key: str | None = None, label: str = "") -> int:
         p = PRESETS.get(preset)
         if not p or preset == "custom":
@@ -208,7 +219,8 @@ class AIRouter:
             except ValueError as e:
                 if "already exists" in str(e):
                     raise
-        hint = f"{key[:4]}…{key[-4:]}"
+        shown = key.rsplit(":", 1)[-1] if ":" in key else key          # Cloudflare: the token, not the account
+        hint = f"{shown[:4]}…{shown[-4:]}"
         return self.db.x(
             "INSERT INTO api_keys(provider_id,label,key_enc,hint) VALUES(?,?,?,?)",
             (pid, label.strip(), encrypt(self.secret, key), hint),
@@ -463,7 +475,8 @@ class AIRouter:
                     "messages": ([{"role": "system", "content": system}] if system else []) + list(messages)}
             t0 = time.time()
             text, last = "", 0.0
-            async with self.client.stream("POST", p["base_url"].rstrip("/") + "/chat/completions",
+            base, key = self.endpoint(p, key)
+            async with self.client.stream("POST", base + "/chat/completions",
                                           headers={"Authorization": f"Bearer {key}"}, json=body, timeout=self._t()) as r:
                 if r.status_code != 200:
                     raise ProviderError(r.status_code, "stream refused")
@@ -737,6 +750,7 @@ class AIRouter:
     async def _openai(self, p, key, messages, system, max_tokens, images=None):
         msgs = ([{"role": "system", "content": system}] if system else []) + self._with_images_openai(messages, images)
         model = p["model"]
+        base, key = self.endpoint(p, key)
         quirks = self._quirks.setdefault(p["id"], set())
         if "api.openai.com" in (p["base_url"] or ""):
             quirks |= {"mct", "notemp"}
@@ -752,7 +766,7 @@ class AIRouter:
             if "notemp" in quirks:
                 body.pop("temperature", None)
             r = await self.client.post(
-                p["base_url"].rstrip("/") + "/chat/completions",
+                base + "/chat/completions",
                 headers={"Authorization": f"Bearer {key}"}, json=body, timeout=self._t(),
             )
             if r.status_code == 400:                       # learn what this endpoint refuses, then retry once per quirk
@@ -875,6 +889,14 @@ class AIRouter:
             base = p["base_url"] or "https://api.anthropic.com"
             r = await self.client.get(f"{base.rstrip('/')}/v1/models?limit=100",
                                       headers={"x-api-key": key, "anthropic-version": "2023-06-01"}, timeout=20)
+        elif "{account_id}" in (p["base_url"] or ""):              # Cloudflare: the account's text models
+            base, tok = self.endpoint(p, key)
+            r = await self.client.get(base.rsplit("/ai/v1", 1)[0] + "/ai/models/search",
+                                      params={"task": "Text Generation", "per_page": 200},
+                                      headers={"Authorization": f"Bearer {tok}"}, timeout=20)
+            if r.status_code != 200:
+                self._fail(r)
+            return sorted(m["name"] for m in (r.json().get("result") or []) if m.get("name"))
         else:
             r = await self.client.get(p["base_url"].rstrip("/") + "/models",
                                       headers={"Authorization": f"Bearer {key}"}, timeout=20)

@@ -823,7 +823,8 @@ def create_app(settings: Settings | None = None, client: httpx.AsyncClient | Non
     async def movies_status(request: Request, user: dict = Depends(admin_user)):
         hub: Hub = hub_of(request)
         job = hub.jobs.active("catalog")
-        return {**hub.movies.stats(), "job": job.public() if job else None, "tg_connected": hub.tguser.configured()}
+        st = await asyncio.to_thread(hub.movies.stats)            # 2.36.0: off the bot's loop
+        return {**st, "job": job.public() if job else None, "tg_connected": hub.tguser.configured()}
 
     @app.post("/api/admin/movies/rebuild")
     async def movies_rebuild(body: CatalogReq, request: Request, user: dict = Depends(admin_user)):

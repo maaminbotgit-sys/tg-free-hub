@@ -124,8 +124,8 @@ class HomeUI:
     def _numbers(self) -> list[str]:
         out = []
         try:
-            st = self.hub.movies.stats()
-            if st["titles"]:
+            st = self.hub.movies.stats_soon()                 # 2.36.0: never waits for a big catalog
+            if st and st["titles"]:
                 out.append(f"🎬 {st['movies']:,} סרטים · {st['series']:,} סדרות")
         except Exception:  # noqa: BLE001 - the home card shows what it can
             pass

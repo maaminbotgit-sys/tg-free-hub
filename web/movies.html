@@ -16,6 +16,7 @@
 <script src="core/owner.js" defer></script>
 <script src="core/player.js" defer></script>
 <script src="core/mindex.js" defer></script>
+<script src="core/mcache.js"></script>
 <script src="core/ux.js"></script>
 <script src="core/design.js"></script>
 <script src="core/profile.js"></script>
@@ -963,6 +964,17 @@ function pager(grid, params, onTotal, onFirst) {
     if (loading || done) return; loading = true; spinner.classList.remove("hidden");
     try {
       const q = new URLSearchParams({ ...params(), offset, limit: 30, ...(onTotal && !offset ? { total: 1 } : {}) });
+      // 2.36.0: the first page opens at once from what this phone saw last time; the server's copy replaces it below
+      const ck = !offset && !params().q && window.MCache ? "br:" + q : "";
+      let kept = null;
+      if (ck) {
+        kept = await MCache.get(ck);
+        if (kept && kept.items && kept.items.length && !grid.children.length) {
+          kept.items.forEach((c) => grid.append(card(c)));
+          if (onTotal) onTotal(kept.total || 0);
+          if (onFirst) onFirst(kept);
+        } else kept = null;
+      }
       let r;
       try { r = await api("/api/movies/browse?" + q); }
       catch (e) {                                   // 2.34.0 phone_catalog: no network -> the copy on the phone
@@ -971,11 +983,14 @@ function pager(grid, params, onTotal, onFirst) {
         r = { items: MovieIndex.search(p0.q || "", p0), more: false, total: 0, local: true };
         toast("אין רשת: התוצאות מהעותק שבטלפון");
       }
+      if (ck && !r.local) MCache.put(ck, r);
       if (onTotal && !offset) onTotal(r.total || 0);
       const first = !offset;
-      r.items.forEach((c) => grid.append(card(c)));
+      if (kept) {                                   // shown already: replaced only when the server's copy is different
+        if (JSON.stringify(kept.items) !== JSON.stringify(r.items)) grid.replaceChildren(...r.items.map(card));
+      } else r.items.forEach((c) => grid.append(card(c)));
       offset += r.items.length; done = !r.more;
-      if (first && onFirst) onFirst(r);
+      if (first && onFirst && !(kept && JSON.stringify(kept.items) === JSON.stringify(r.items))) onFirst(r);
       if (!offset && grid.isConnected) grid.replaceWith(stateBox("לא נמצאו כותרים", "נסו מילה אחרת, באנגלית או בעברית."));
     } catch (e) { toast(e.message); done = true; }
     finally { loading = false; spinner.classList.add("hidden"); }
@@ -1316,12 +1331,36 @@ $("#meBtn").addEventListener("click", openMe);
 if (window.Features) Features.subscribe(syncMeBtn);
 document.addEventListener("keydown", (e) => { if (e.key === "Escape") userBack(); });
 
+/* 2.36.0: a title opens at once from what this phone saw last time, and the server's copy replaces it when it is
+   different (the place on the page is kept). */
+let ITEM_OPEN = 0;
 async function openItem(id) {
   tap();
+  const ticket = ++ITEM_OPEN;
   openSheet([h("div", { class: "d-art sk" }), h("div", { style: "padding:var(--s4)" }, h("div", { class: "sk sk-line", style: "width:60%;height:28px" }), h("div", { class: "sk sk-line", style: "width:40%" }), h("div", { class: "sk sk-line" }), h("div", { class: "sk sk-line" }))]);
+  const ck = "it:" + id;
+  const kept = window.MCache ? await MCache.get(ck) : null;
+  if (ticket !== ITEM_OPEN) return;                               // another title was opened meanwhile
+  if (kept && !kept.age_gate) drawItem(kept, id);
   let it;
   try { it = await api("/api/movies/item/" + id); }
-  catch (e) { return openSheet([h("button", { class: "d-close", "aria-label": "סגירה", onclick: userBack }, icon("x")), stateBox("לא הצלחנו לטעון", e.message)]); }
+  catch (e) {
+    if (kept && !kept.age_gate) return;                           // the kept copy stays on the screen
+    return openSheet([h("button", { class: "d-close", "aria-label": "סגירה", onclick: userBack }, icon("x")), stateBox("לא הצלחנו לטעון", e.message)]);
+  }
+  if (ticket !== ITEM_OPEN) return;
+  if (!it.age_gate && window.MCache) MCache.put(ck, it);
+  if (kept && !kept.age_gate) {
+    if (JSON.stringify(kept) === JSON.stringify(it)) return;
+    if (!$("#sheet").classList.contains("open")) return;          // closed meanwhile: nothing to redraw
+    const panel = $("#panel"), y = panel.scrollTop;
+    drawItem(it, id);
+    panel.scrollTop = y;
+    return;
+  }
+  drawItem(it, id);
+}
+function drawItem(it, id = it.id) {
   if (it.age_gate) { userBack(); if (window.SECX) SECX.ageGate(() => openItem(id)); return; }      // age_gate (wave 8)
   const facts = [];
   if (it.year) facts.push(h("span", { class: "fact" }, String(it.year)));

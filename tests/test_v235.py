@@ -253,7 +253,7 @@ class SwitchTests(unittest.TestCase):
         cl = (ROOT / "CHANGELOG_HE.md").read_text(encoding="utf-8")
         for v in ("2.31.0", "2.32.0", "2.33.0", "2.34.0", "2.35.0"):
             self.assertIn(f"## {v}", cl)
-        self.assertTrue(APP_VERSION.startswith("2.35."))
+        self.assertGreaterEqual(tuple(map(int, APP_VERSION.split("."))), (2, 35, 0))
         self.assertIn("tesseract-ocr-heb", (ROOT / "Dockerfile").read_text())
 
 

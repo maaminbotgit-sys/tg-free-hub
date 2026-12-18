@@ -175,10 +175,10 @@ class DupsTests(unittest.TestCase):
         self.assertEqual(len(gs), 2)
         heat = next(g for g in gs if "Heat" in (g[0]["title"] or ""))
         ids = [x["id"] for x in heat]
-        self.assertEqual(d.delete(ids, 1), 1)
+        self.assertEqual(len(d.delete(ids, 1)), 1)
         left = hub.db.q(f"SELECT size FROM movie_sources WHERE id IN ({','.join('?' * len(ids))})", tuple(ids))
         self.assertEqual([r["size"] for r in left], [2 * 2**30])               # the better copy stays
-        self.assertEqual(d.delete([ids[0]], 1), 0)                             # never the last copy
+        self.assertEqual(d.delete([ids[0]], 1), [])                            # never the last copy
         alien = [x["id"] for x in next(g for g in d.groups())]
         d.not_dup(alien)
         self.assertEqual(d.groups(), [])                                       # not shown again

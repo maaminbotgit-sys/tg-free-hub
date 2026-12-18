@@ -57,6 +57,25 @@ PRESETS: dict[str, dict] = {
             {"id": "qwen-3.8-27b", "label": "Qwen 3.8 27B (Cerebras)", "tier": "fast", "price": (0, 0), "free": True},
         ],
     },
+    # 2.36.0: Cloudflare Workers AI. A key is the API token (cfut_ / cfat_) together with the Account ID: kept as
+    # "ACCOUNT_ID:TOKEN", and the router puts the Account ID into the address ({account_id}).
+    "cloudflare": {
+        "title": "Cloudflare Workers AI",
+        "type": "openai",
+        "base_url": "https://api.cloudflare.com/client/v4/accounts/{account_id}/ai/v1",
+        "model": "@cf/meta/llama-3.3-70b-instruct-fp8-fast",
+        "priority": 35,
+        "tier": "balanced",
+        "keys_url": "https://dash.cloudflare.com/profile/api-tokens",
+        "key_prefix": "cfut_",
+        "key_prefixes": ("cfut_", "cfat_"),
+        "needs_account": True,
+        "models": [
+            {"id": "@cf/meta/llama-3.3-70b-instruct-fp8-fast", "label": "Llama 3.3 70B (Cloudflare)", "tier": "balanced", "price": (0, 0), "free": True},
+            {"id": "@cf/openai/gpt-oss-120b", "label": "GPT-OSS 120B (Cloudflare)", "tier": "balanced", "price": (0, 0), "free": True},
+            {"id": "@cf/openai/gpt-oss-20b", "label": "GPT-OSS 20B (Cloudflare)", "tier": "fast", "price": (0, 0), "free": True},
+        ],
+    },
     "openrouter": {
         "title": "OpenRouter",
         "type": "openai",
@@ -217,9 +236,34 @@ def model_info(preset_key: str | None, model: str) -> dict | None:
     return None
 
 
+def split_account(key: str) -> tuple[str, str]:
+    """2.36.0: "ACCOUNT_ID:TOKEN" -> (account id, token). A key without an account -> ("", key)."""
+    acct, sep, tok = (key or "").partition(":")
+    return (acct.strip(), tok.strip()) if sep and acct.strip() and tok.strip() else ("", key)
+
+
+def detect_preset(key: str) -> str | None:
+    """2.36.0: which ready provider a pasted key belongs to, by its prefix (the longest match wins). None when the
+    prefix is shared (sk- is OpenAI and DeepSeek both) or unknown."""
+    best, best_len = None, 0
+    for name, p in PRESETS.items():
+        for pre in p.get("key_prefixes") or ((p.get("key_prefix"),) if p.get("key_prefix") else ()):
+            if key.startswith(pre) and len(pre) > best_len:
+                best, best_len = name, len(pre)
+    if best and PRESETS[best].get("key_prefix") == "sk-":
+        return None
+    return best
+
+
 def key_problem(preset_key: str, key: str) -> str:
     """'' when the key looks right for the provider, otherwise a Hebrew explanation (never blocks: formats change)."""
     p = PRESETS.get(preset_key) or {}
+    if p.get("needs_account"):
+        acct, key = split_account(key)
+        if not acct:
+            return "ל-Cloudflare צריך גם את ה-Account ID: שלחו אותו בהודעה נפרדת, או /addkey cloudflare ACCOUNT_ID:המפתח"
+        if any(key.startswith(x) for x in p.get("key_prefixes") or ()):
+            return ""
     want = p.get("key_prefix") or ""
     # the other provider whose (longer) prefix matches best, e.g. sk-ant- is not an OpenAI key even though it starts with sk-
     best, best_len = None, len(want) if want and key.startswith(want) else 0

@@ -670,6 +670,7 @@ function addSheet(host) {
   const url = h("input", { class: "field", placeholder: "כתובת בסיס, למשל https://api.example.com/v1", dir: "ltr" });
   const model = h("input", { class: "field", placeholder: "שם המודל", dir: "ltr" });
   const key = h("input", { class: "field", placeholder: "מפתח API", dir: "ltr", type: "password", autocomplete: "off" });
+  const acct = h("input", { class: "field hidden", placeholder: "Account ID (32 תווים, מהלוח של Cloudflare)", dir: "ltr", autocomplete: "off" });   // 2.36.0
   const link = h("a", { target: "_blank", rel: "noopener" }, "לקבלת מפתח");
   const custom = h("div", { class: "sheet", style: "padding:0;border:0;margin:0" }, name, type, url);
   const sync = () => {
@@ -677,6 +678,7 @@ function addSheet(host) {
     custom.classList.toggle("hidden", !isCustom);
     model.value = p.model; type.value = p.type; url.value = p.base_url;
     link.classList.toggle("hidden", !p.keys_url); link.href = p.keys_url || "#";
+    acct.classList.toggle("hidden", !p.needs_account);
   };
   sel.onchange = sync; sync();
   const save = h("button", { class: "btn" }, "שמור");
@@ -685,7 +687,8 @@ function addSheet(host) {
     try {
       const body = sel.value === "custom"
         ? { name: name.value, type: type.value, base_url: url.value, model: model.value, key: key.value || null }
-        : { preset: sel.value, model: model.value || null, key: key.value || null };
+        : { preset: sel.value, model: model.value || null,
+            key: key.value ? ((presets[sel.value].needs_account && acct.value.trim() && !key.value.includes(":")) ? acct.value.trim() + ":" + key.value.trim() : key.value) : null };
       await api("/api/admin/providers", { method: "POST", body });
       toast("נשמר"); loadAdmin();
     } catch (e) { toast(e.message); } finally { save.disabled = false; }
@@ -693,7 +696,7 @@ function addSheet(host) {
   return h("div", { class: "sheet" },
     h("label", {}, "ספק"), sel, custom,
     h("label", {}, "מודל"), model,
-    h("label", {}, "מפתח API (אפשר להוסיף אחר כך)"), key, link,
+    h("label", {}, "מפתח API (אפשר להוסיף אחר כך)"), key, acct, link,
     h("div", { class: "row" }, save, h("button", { class: "btn ghost", onclick: () => host.replaceChildren() }, "ביטול")));
 }
 
@@ -701,7 +704,7 @@ function provCard(p) {
   const act = async (fn, okMsg) => { try { await fn(); if (okMsg) toast(okMsg); loadAdmin(); } catch (e) { toast(e.message); } };
   const modelIn = h("input", { class: "field", value: p.model, dir: "ltr", list: "ml" + p.id, "aria-label": "מודל" });
   const dl = h("datalist", { id: "ml" + p.id });
-  const keyIn = h("input", { class: "field", placeholder: "הדבק מפתח נוסף", dir: "ltr", type: "password", autocomplete: "off", style: "flex:1;min-width:0" });
+  const keyIn = h("input", { class: "field", placeholder: (p.base_url || "").includes("{account_id}") ? "Account ID:המפתח" : "הדבק מפתח נוסף", dir: "ltr", type: "password", autocomplete: "off", style: "flex:1;min-width:0" });
   const testOut = h("span", { class: "hint" });
   const tier = h("select", { class: "field", style: "width:auto", "aria-label": "רמת המודל" }, Object.entries(TIER_HE).map(([k, v]) => h("option", { value: k, selected: k === p.tier }, v)));
   const pin = h("input", { class: "field", type: "number", step: "any", min: "0", value: p.price_in, dir: "ltr", style: "width:84px", "aria-label": "מחיר קלט" });

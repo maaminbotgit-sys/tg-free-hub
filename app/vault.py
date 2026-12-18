@@ -243,7 +243,7 @@ class Vault:
     async def control_message(self, pin: bool = False, extra: str = "") -> int | None:
         info = self.info()
         cid, thread = self.chat_id(), self.topic("news")
-        if not cid or not thread:
+        if not cid:
             return None
         mid = int(info.get("control") or 0)
         text, kb = self.control_text(extra), {"inline_keyboard": self.control_rows()}
@@ -255,9 +255,12 @@ class Vault:
                 if "not modified" in e.description:
                     return mid
                 mid = 0
-        r = await self.call("sendMessage", chat_id=cid, message_thread_id=thread, text=text, reply_markup=kb)
+                pin = True                                   # 2.36.0: a banner that was deleted comes back pinned
+        r = await self.call("sendMessage", chat_id=cid, text=text, reply_markup=kb,
+                            **({"message_thread_id": thread} if thread else {}))
         mid = int(r["message_id"])
         info["control"] = mid
+        info["control_rows"] = len(kb["inline_keyboard"])
         self._save(info)
         if pin:
             try:
@@ -265,6 +268,22 @@ class Vault:
             except TGError as e:
                 log.info("pin control: %s", e)
         return mid
+
+    async def ensure_control(self) -> int | None:
+        """2.36.0: the pinned banner is always there, with all of its buttons (♊ הראה לי כפילויות): sent and pinned when
+        missing, its buttons updated when a version added one."""
+        info = self.info()
+        if not self.chat_id():
+            return None
+        if not info.get("control"):
+            return await self.control_message(pin=True)
+        if int(info.get("control_rows") or 0) != len(self.control_rows()):
+            mid = await self.control_message()
+            info = self.info()
+            info["control_rows"] = len(self.control_rows())
+            self._save(info)
+            return mid
+        return int(info["control"])
 
     def stats(self) -> dict:
         f = self.db.one("SELECT COUNT(*) c FROM vault_files")["c"]

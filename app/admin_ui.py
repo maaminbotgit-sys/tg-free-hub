@@ -67,8 +67,8 @@ class AdminUI:
             active = sum(1 for j in hub.jobs.items.values() if j.active)
             users = len(set(hub.s.allowed_ids) | set(hub.s.admin_ids) | set(self.bot.remote._dyn_users()))
             lines.append(f"👥 {users:,} משתמשים מורשים" + (f" · ⏳ {active} משימות רצות" if active else " · אין משימות רצות"))
-            st, songs = hub.movies.stats(), hub.music.stats()["songs"]
-            lines.append(f"🎬 {st['movies']:,} סרטים · {st['series']:,} סדרות · 🎵 {songs:,} שירים")
+            st, songs = hub.movies.stats_soon(), hub.music.stats()["songs"]       # 2.36.0: never waits
+            lines.append((f"🎬 {st['movies']:,} סרטים · {st['series']:,} סדרות" if st else "🎬 ⏳ טוען…") + f" · 🎵 {songs:,} שירים")
         except Exception:  # noqa: BLE001 - the numbers are a bonus
             pass
         lines.append("\nבחרו נושא:")
@@ -545,7 +545,8 @@ class AdminUI:
 
     async def a_movies(self, uid, chat, arg):
         mv = self.hub.movies
-        st = mv.stats()
+        import asyncio
+        st = await asyncio.to_thread(mv.stats)                     # 2.36.0: a big catalog never stops the bot
         job = self.hub.jobs.active("catalog")
         lines = ["🎬 קטלוג הסרטים", "",
                  f"{st['movies']:,} סרטים · {st['series']:,} סדרות · {st['sources']:,} קבצים · {st['groups']} מקורות",

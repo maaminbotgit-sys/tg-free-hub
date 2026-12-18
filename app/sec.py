@@ -50,7 +50,7 @@ DANGEROUS = ("/api/admin/restore", "/api/admin/settings/import", "/api/admin/res
 TWO_ADMIN = ("/api/admin/restore", "/api/admin/settings/import", "/api/admin/sec/rotate", "/api/admin/rollback")
 REPORT_REASONS = {"adult": "תוכן למבוגרים", "violence": "אלימות קשה", "hate": "שנאה / הסתה", "spam": "ספאם / פרסום",
                   "illegal": "לא חוקי", "wrong": "תוכן שגוי / מטעה", "other": "אחר"}
-SECRET_RX = re.compile(r"(bot\d{6,}:[\w-]{30,})|(\b(?:sk|gsk|csk|hf|ghp|github_pat|xox[bp])[-_][\w-]{16,})|(\bAIza[\w-]{30,})|"
+SECRET_RX = re.compile(r"(bot\d{6,}:[\w-]{30,})|(\b(?:sk|gsk|csk|hf|ghp|github_pat|xox[bp]|cfut|cfat|cfk)[-_][\w-]{16,})|(\bAIza[\w-]{30,})|"
                        r"((?:token|key|secret|password|session|hash)\s*[=:]\s*)[^\s&\"',]{6,}", re.I)
 BIDI_RX = re.compile("[‪-‮⁦-⁩​‎‏﻿]")
 CTRL_RX = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]")

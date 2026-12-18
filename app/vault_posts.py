@@ -61,7 +61,16 @@ CREATE TABLE IF NOT EXISTS genre_mirrors(
 );
 """
 OWNER_META = "owner_vault"
-Q_RANK = {"4K": 8, "2160p": 8, "1440p": 7, "1080p": 6, "720p": 5, "576p": 4, "480p": 3, "360p": 2, "240p": 2}
+Q_RANK = {"4K": 8, "2160p": 8, "1440p": 7, "1080p": 6, "1080i": 6, "720p": 5, "576p": 4, "480p": 3, "360p": 2, "240p": 2}
+_Q_LOWER = {k.lower(): v for k, v in Q_RANK.items()} | {"uhd": 8, "4k uhd": 8, "fhd": 6, "fullhd": 6, "hd": 5, "sd": 3}
+
+
+def q_rank(q) -> int:
+    """2.36.0: how good a quality is (4K first). Unknown text: above "no quality", below every known one."""
+    s = (q or "").strip()
+    if not s:
+        return 0
+    return Q_RANK.get(s) or _Q_LOWER.get(s.lower()) or 1
 
 
 def esc(s) -> str:
@@ -308,7 +317,7 @@ class TitlePosts:
         rows = self.db.q(f"SELECT * FROM movie_sources WHERE movie_id IN ({','.join('?' * len(mids))})", tuple(mids))
         out = [dict(r) for r in rows if not ("dead" in r.keys() and r["dead"])]
         order = {m: i for i, m in enumerate(mids)}
-        out.sort(key=lambda s: (order.get(s["movie_id"], 0), s["season"], s["episode"], s["part"], -Q_RANK.get(s["quality"], 1 if s["quality"] else 0)))
+        out.sort(key=lambda s: (order.get(s["movie_id"], 0), s["season"], s["episode"], s["part"], -q_rank(s["quality"]), s["id"]))
         return out
 
     def label_of(self, pid: int, member_index: int, s: dict, kind: str) -> str:
@@ -330,7 +339,14 @@ class TitlePosts:
         coll = self.collection_of(mid) if tkey != "o" else None
         pid = -int(coll["id"]) if coll else mid
         async with self._lock_for(tkey, pid):
-            return await self._place(t, pid, coll, bridge)
+            n = await self._place(t, pid, coll, bridge)
+        # 2.36.0 quality_order: a better copy that came later goes up (4K first, then lower): the title is sent again in order
+        if n and features.on("quality_order") and self.out_of_order(tkey, pid):
+            try:
+                await self.reorder(tkey, pid)
+            except TGError as e:
+                log.info("reorder after place %s: %s", pid, e)
+        return n
 
     async def _place(self, t: dict, pid: int, coll: dict | None, bridge: bool) -> int:
         tkey, chat = t["key"], t["chat_id"]
@@ -519,7 +535,7 @@ class TitlePosts:
         seps = {r["label"]: r["msg_id"] for r in self.db.q("SELECT label, msg_id FROM vp_seps WHERE tkey=? AND movie_id=?", (tkey, pid))}
         order = {m["id"]: i for i, m in enumerate(mem)}
         rows = sorted(rows, key=lambda r: (order.get(r["movie_id"], 0), r["season"], r["episode"], r["part"],
-                                           -Q_RANK.get(r["quality"], 1 if r["quality"] else 0)))
+                                           -q_rank(r["quality"])))
         lines = [f"📑 <b>תוכן עניינים</b> · {len(rows)} קבצים"]
         groups: dict[str, list] = {}
         for r in rows:
@@ -619,12 +635,16 @@ class TitlePosts:
         return {"added": added, "reordered": reordered}
 
     def out_of_order(self, tkey: str, pid: int) -> bool:
+        """True when the files in the group are not in order: by movie / season / episode / part, and inside each of
+        them the best quality first (4K, then lower). Two copies of the same quality never count as out of order."""
         t = self.target(tkey)
         mem = self.members(t, pid) if t else []
-        want = [s["id"] for s in self.sources([m["id"] for m in mem])]
+        srcs = {s["id"]: s for s in self.sources([m["id"] for m in mem])}
+        order = {m["id"]: i for i, m in enumerate(mem)}
         have = [r["source_id"] for r in self.db.q("SELECT source_id FROM vp_files WHERE tkey=? AND post=? ORDER BY msg_id", (tkey, pid))]
-        want = [x for x in want if x in set(have)]
-        return want != have
+        keys = [(order.get(s["movie_id"], 0), s["season"], s["episode"], s["part"], -q_rank(s["quality"]))
+                for s in (srcs.get(x) for x in have) if s is not None]
+        return any(a > b for a, b in zip(keys, keys[1:]))
 
     async def reorder(self, tkey: str, pid: int) -> dict:
         """🔁: the title is sent again in the right order (copied from the group itself), then the old messages go."""
@@ -682,6 +702,42 @@ class TitlePosts:
                     log.info("reorder delete: %s", e)
             return {"moved": moved}
 
+    # ================================================================== 2.36.0: posts already out of quality order
+    SWEEP_META = "vp:qsort_done"
+
+    def _unsorted(self, limit: int) -> list[tuple[str, int]]:
+        """Posts whose files are not in order (4K first). Runs in a thread: it reads every post."""
+        out = []
+        for t in self.targets():
+            for r in self.db.q("SELECT movie_id FROM vp_posts WHERE tkey=? ORDER BY updated", (t["key"],)):
+                try:
+                    if self.out_of_order(t["key"], r["movie_id"]):
+                        out.append((t["key"], r["movie_id"]))
+                except Exception as e:  # noqa: BLE001 - one bad title never stops the sweep
+                    log.info("unsorted check %s: %s", r["movie_id"], e)
+                if len(out) >= limit:
+                    return out
+        return out
+
+    async def quality_sweep(self, per_round: int = 5) -> int:
+        """Puts in order a few posts that were placed before 2.36.0 (or got a better copy later). -> how many."""
+        if not features.on("quality_order") or self.db.meta_get(self.SWEEP_META, "") == "1":
+            return 0
+        todo = await asyncio.to_thread(self._unsorted, per_round)
+        if not todo:
+            self.db.meta_set(self.SWEEP_META, "1")
+            return 0
+        n = 0
+        for tkey, pid in todo:
+            if self._lock_for(tkey, pid).locked():
+                continue
+            try:
+                await self.reorder(tkey, pid)
+                n += 1
+            except Exception as e:  # noqa: BLE001
+                log.info("quality sweep %s: %s", pid, e)
+        return n
+
     async def refresh_all(self, progress=None) -> int:
         """🔄 of the whole storage (vault_refresh step 3): new files into their posts, every post and table of contents."""
         n = 0
@@ -700,6 +756,12 @@ class TitlePosts:
                     continue
                 if placed:
                     n += 1
+                elif mid in have and features.on("quality_order") and self.out_of_order(t["key"], mid):
+                    try:
+                        await self.reorder(t["key"], mid)          # 2.36.0: 4K first, then lower
+                        n += 1
+                    except TGError as e:
+                        log.info("refresh_all reorder %s: %s", mid, e)
                 elif mid in have:
                     mem = self.members(t, mid)
                     if mem and await self._update_post(t, mid, mem, None, self.thread_for(

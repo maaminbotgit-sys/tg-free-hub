@@ -161,9 +161,17 @@ class VaultCopy:
 
     async def round(self) -> int:
         """One background round: changed titles in every group, then the next files for the storage group."""
+        try:                                                             # 2.36.0: the pinned banner is always there
+            await self.hub.vault.ensure_control()
+        except Exception as e:  # noqa: BLE001
+            log.info("vault banner: %s", e)
         posts = getattr(self.hub, "vault_posts", None)
         if posts is None or not features.on("vault_posts"):
             return 0
+        try:                                                             # 2.36.0: old posts put in quality order, a few a round
+            await posts.quality_sweep()
+        except Exception as e:  # noqa: BLE001
+            log.info("quality sweep: %s", e)
         if not (features.on("vault_bg_copy") and posts.target("v") is not None):
             r = await posts.run_queue(limit=30, bridge=False)            # only what the bot can already copy
             return r["files"]

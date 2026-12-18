@@ -388,8 +388,18 @@ class Movies:
             st["accepted"] = st.get("accepted", 0) + 1
         return mid
 
+    @staticmethod
+    def _gone(cur, ref) -> bool:
+        """2.36.0: a copy that was deleted as a duplicate never comes back with a rebuild."""
+        try:
+            return bool(cur.execute("SELECT 1 FROM dup_gone WHERE ref=?", (ref,)).fetchone())
+        except Exception:  # noqa: BLE001 - no table yet
+            return False
+
     def _attach(self, cur, mid: int, p: dict, src: dict) -> int:
         """Another copy of a title that is already in the catalog."""
+        if self._gone(cur, src["ref"]):
+            return mid
         cur.execute(
             "INSERT INTO movie_sources(movie_id,ref,src,chat_id,msg_id,file_row,name,size,duration,quality,season,episode,"
             "part,ts,flags) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(ref) DO UPDATE SET movie_id=excluded.movie_id",
@@ -428,7 +438,7 @@ class Movies:
 
     def _upsert(self, cur, p: dict, genre_ids: list[int], src: dict) -> int:
         keys = self._keys(p)
-        if not keys:
+        if not keys or self._gone(cur, src["ref"]):
             return 0
         mid = None
         for k in keys:
@@ -717,7 +727,40 @@ class Movies:
         if len(cc) > 32:
             cc.clear()
         cc[vk] = (time.time(), out)
+        last = self.__dict__.setdefault("_stats_last", {})
+        if len(last) > 32:
+            last.clear()
+        last[vk] = out
         return dict(out)
+
+    def stats_known(self) -> dict | None:
+        """2.36.0: never waits. The numbers this view saw last (kept even after the 20 seconds), or None the first time.
+        The caller asks for fresh ones in the background (stats_fresh)."""
+        try:
+            vk = self._vkey()
+        except Exception:  # noqa: BLE001
+            return None
+        hit = self.__dict__.get("_stats_last", {}).get(vk)
+        return dict(hit) if hit else None
+
+    def stats_soon(self) -> dict | None:
+        """2.36.0: stats_known(), and fresh numbers are asked for in the background for the next time."""
+        known = self.stats_known()
+        try:
+            import asyncio
+            t = self.__dict__.get("_stats_bg")
+            if t is None or t.done():
+                self._stats_bg = asyncio.get_running_loop().create_task(self.stats_fresh())
+        except RuntimeError:                       # no running loop (tests, scripts): the old way
+            return self.stats()
+        return known
+
+    async def stats_fresh(self) -> tuple[dict, list[dict]]:
+        """2.36.0: the numbers and the top genres, worked out in a thread (a big catalog never stops the bot)."""
+        import asyncio
+        st = await asyncio.to_thread(self.stats)
+        g = await asyncio.to_thread(self.genre_counts) if st.get("titles") else []
+        return st, g
 
     def _vkey(self):
         """The viewer's view of the catalog (restrict): titles and genres it may see. Caches are kept per view."""

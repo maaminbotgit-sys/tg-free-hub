@@ -205,7 +205,9 @@ class PostsTests(Fast, unittest.TestCase):
         self.db.x("INSERT INTO movie_sources(movie_id,ref,src,chat_id,msg_id,file_row,name,size,quality,season,episode,ts) "
                   "VALUES(?,?,?,?,?,?,?,?,?,?,?,?)", (mid, "g:-1001:998", "grp", -1001, 998, fr, "Show.S1E1.mkv", 1, "720p", 1, 1, 1))
         run(self.vp.place_title("v", mid))
-        self.assertTrue(self.vp.out_of_order("v", mid))                                   # episode 1 arrived after 2
+        # 2.36.0: episode 1 arrived after 2 -> the title was sent again in order at once
+        self.assertFalse(self.vp.out_of_order("v", mid))
+        self.assertTrue(self.tg.of("deleteMessages"))
         old = [r["msg_id"] for r in self.db.q("SELECT msg_id FROM vp_files")]
         r = run(self.vp.reorder("v", mid))
         self.assertEqual(r["moved"], 2)

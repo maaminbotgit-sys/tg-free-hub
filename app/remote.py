@@ -61,6 +61,7 @@ SECRET_PATTERNS = [
     re.compile(r"\b\d{6,12}:[A-Za-z0-9_-]{30,}\b"),            # bot tokens
     re.compile(r"\bsk-[A-Za-z0-9_-]{12,}"),                    # OpenAI / LiteLLM style
     re.compile(r"\bgsk_[A-Za-z0-9]{12,}"),                     # Groq
+    re.compile(r"\bcf(?:ut|at|k)_[A-Za-z0-9]{20,}"),            # Cloudflare (2.36.0)
     re.compile(r"\bAIza[0-9A-Za-z_-]{20,}"),                   # Google
     re.compile(r"\bxai-[A-Za-z0-9]{12,}"),                     # xAI
     re.compile(r"\b(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{20,}"),     # GitHub tokens
