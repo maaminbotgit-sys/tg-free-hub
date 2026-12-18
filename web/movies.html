@@ -321,6 +321,148 @@ main{outline:none}
 .fade-in{animation:fadein .22s var(--ease)}
 @keyframes fadein{from{opacity:0}to{opacity:1}}
 
+
+/* ===================================================================================================================
+   2.37.0 — the METFLIX look: the same dark cinema, one hot gradient (pink → orange → gold), a banner that fills the
+   screen under a see-through header, rows with a colored mark, posters with soft light, the title page as a full screen.
+   Loaded last: everything above still works the same; a color picked in the design settings (design.js) still wins. */
+@font-face{font-family:"Assistant";src:url(fonts/Assistant.ttf) format("truetype");font-weight:200 800;font-display:swap}
+:root{
+  --bg:#08060C; --surface:#14111C; --raised:#1C1827; --line:rgba(255,255,255,.08); --line-2:rgba(255,255,255,.14);
+  --text:#F5F2FA; --muted:#A79FB8; --faint:#857D98;
+  --primary:#FF2E63; --primary-ink:#FFFFFF; --primary-soft:rgba(255,46,99,.15);
+  --success:#34D399; --danger:#FF5A6E; --scrim:rgba(5,4,8,.66); --shade:8,6,12;
+  --grad:linear-gradient(120deg,var(--primary),color-mix(in srgb,var(--primary) 30%,#FF7A45) 55%,color-mix(in srgb,var(--primary) 10%,#FFC14D));
+  --r-sm:12px; --r-md:14px; --r-lg:20px; --r-xl:26px; --poster-w:118px;
+}
+:root[data-theme=light]{
+  --bg:#F7F4FA; --surface:#FFFFFF; --raised:#F1ECF6; --line:rgba(20,14,30,.09); --line-2:rgba(20,14,30,.16);
+  --text:#17121F; --muted:#5C5468; --faint:#6B6378; --primary:#D1124A; --primary-ink:#FFFFFF; --primary-soft:rgba(209,18,74,.1);
+  --shade:247,244,250;
+}
+body{font-family:"Assistant","Hall",system-ui,-apple-system,"Segoe UI",Arial,sans-serif;letter-spacing:-.003em}
+.slide-title,.row-head h2,.finder h2,.d-head h2,.page-head h2,.tile .lbl b,.gcard h3,.state h3,.art b,.poster .ov{font-stretch:100%}
+::selection{background:rgba(255,46,99,.35)}
+
+/* the header: see-through over the banner, glass once the page moves */
+.top{background:linear-gradient(180deg,rgba(var(--shade),.88),rgba(var(--shade),0));backdrop-filter:none;-webkit-backdrop-filter:none;border-bottom:0;transition:background .3s,backdrop-filter .3s}
+.top.stuck{background:color-mix(in srgb,var(--bg) 90%,transparent);backdrop-filter:saturate(1.4) blur(16px);-webkit-backdrop-filter:saturate(1.4) blur(16px);box-shadow:0 1px 0 var(--line)}
+.switch{background:rgba(0,0,0,.35);border-color:var(--line-2);backdrop-filter:blur(10px);-webkit-backdrop-filter:blur(10px)}
+.switch a{font-weight:800}
+.switch a[aria-current=page]{background:var(--grad);color:#fff;box-shadow:0 6px 18px -8px var(--primary)}
+:root[data-theme=light] .switch{background:rgba(255,255,255,.7)}
+.icon-btn{color:var(--text)}
+
+/* the banner: the whole first screen, the newest title first */
+.hero.under{margin-top:calc(-1 * var(--top-h,60px))}
+.slide{aspect-ratio:auto;height:min(76vh,640px);min-height:470px;max-height:none}
+@media (min-width:640px){.slide{aspect-ratio:auto;height:min(72vh,620px)}}
+.slide-bg>img{transition:transform 9s linear}
+.slide-shade{background:linear-gradient(to top,rgba(var(--shade),1) 0%,rgba(var(--shade),.9) 18%,rgba(var(--shade),.25) 52%,rgba(var(--shade),.15) 72%,rgba(var(--shade),.6) 100%),
+  radial-gradient(90% 60% at 100% 100%,color-mix(in srgb,var(--primary) 22%,transparent),transparent 70%)}
+.slide-body{padding:var(--s5) var(--s4) 46px;gap:10px}
+.pill{background:rgba(0,0,0,.45);color:#fff;border:0;padding:5px 12px 5px 10px;font-size:12.5px;font-weight:800;letter-spacing:.02em;backdrop-filter:blur(8px);-webkit-backdrop-filter:blur(8px)}
+.pill::before{content:"";width:7px;height:7px;border-radius:50%;background:var(--primary);box-shadow:0 0 10px var(--primary)}
+.slide.fresh .pill{background:var(--grad);box-shadow:0 8px 22px -8px var(--primary)}
+.slide.fresh .pill::before{background:#fff;box-shadow:none;animation:freshDot 1.4s ease-in-out infinite}
+@keyframes freshDot{50%{opacity:.35}}
+.slide-title{font-size:clamp(32px,9.5vw,46px);font-weight:800;line-height:1.02;letter-spacing:-.02em;text-shadow:0 2px 24px rgba(0,0,0,.45)}
+.slide-meta{display:flex;flex-wrap:wrap;align-items:center;gap:6px 10px;color:#E9E3F2;font-weight:600}
+.slide-meta .st{display:inline-flex;align-items:center;gap:3px;color:#FFC14D;font-weight:800}
+.slide-meta .st svg{width:14px;height:14px;fill:#FFC14D;stroke:none}
+.slide-meta .dot{width:4px;height:4px;border-radius:50%;background:rgba(255,255,255,.4)}
+.slide-over{color:#D9D2E6}
+.hero-btns{display:flex;gap:10px;margin-top:4px}
+.btn.white{background:#fff;color:#120E18;box-shadow:0 10px 26px -12px rgba(0,0,0,.8)}
+.btn.glass{background:rgba(255,255,255,.14);color:#fff;border:1px solid rgba(255,255,255,.18);backdrop-filter:blur(10px);-webkit-backdrop-filter:blur(10px)}
+:root[data-theme=light] .slide-meta,:root[data-theme=light] .slide-over{color:var(--text)}
+:root[data-theme=light] .btn.glass{background:rgba(0,0,0,.06);color:var(--text);border-color:var(--line-2)}
+.strip{justify-content:center;bottom:16px;gap:6px}
+.strip span{flex:none;width:6px;height:6px;border-radius:99px;background:rgba(255,255,255,.35);transition:width .3s var(--ease),background .3s}
+.strip span i{display:none}
+.strip span.on{width:22px;background:var(--grad)}
+
+/* buttons */
+.btn{border-radius:14px;font-weight:800}
+.btn.primary{background:var(--grad);color:#fff;box-shadow:0 12px 26px -12px var(--primary)}
+.btn.ghost{background:color-mix(in srgb,var(--text) 9%,transparent)}
+
+/* "what do we watch tonight" */
+.finder{position:relative;margin:var(--s2) var(--s4) var(--s6);border-radius:var(--r-lg);background:linear-gradient(180deg,#17131F,#100D16);border:1px solid var(--line);box-shadow:inset 0 1px 0 rgba(255,255,255,.05)}
+.finder::before{content:"";position:absolute;inset:-1px;border-radius:inherit;padding:1px;background:linear-gradient(135deg,color-mix(in srgb,var(--primary) 55%,transparent),transparent 40%);-webkit-mask:linear-gradient(#000 0 0) content-box,linear-gradient(#000 0 0);-webkit-mask-composite:xor;mask-composite:exclude;pointer-events:none}
+:root[data-theme=light] .finder{background:var(--surface)}
+.finder h2{font-size:24px;letter-spacing:-.01em}
+.finder-field{border-radius:14px;background:var(--raised)}
+.chip{border-color:var(--line-2);font-weight:700}
+.chip[aria-pressed=true]{background:var(--grad);color:#fff;border-color:transparent}
+
+/* the rows: a colored mark before the name, posters with a soft light */
+.row-head h2{font-size:21px;letter-spacing:-.01em}
+.row-head h2::before{content:"";flex:none;width:4px;height:20px;border-radius:3px;background:var(--grad)}
+.row:nth-of-type(3n+2) .row-head h2::before{background:linear-gradient(180deg,#FF7A45,#FFC14D)}
+.row:nth-of-type(3n) .row-head h2::before{background:linear-gradient(180deg,#22D3EE,#818CF8)}
+.link{color:color-mix(in srgb,var(--primary) 70%,#fff)}
+.rail{gap:10px}
+.poster{border-radius:14px;box-shadow:0 10px 24px -14px rgba(0,0,0,.9),inset 0 0 0 1px rgba(255,255,255,.06)}
+.card:active .poster{transform:scale(.96)}
+.tag{top:7px;border-radius:999px;padding:2px 8px;font-weight:800;background:rgba(8,6,12,.7)}
+.tag.new{background:var(--grad);color:#fff;box-shadow:0 4px 12px -4px var(--primary)}
+.tag.alt{color:#FFC14D}
+.card-title{font-weight:700}
+.card-meta svg{color:#FFC14D;fill:#FFC14D}
+/* the top-rated row: big outlined numbers, like METFLIX */
+.rail.ranked .card{position:relative;flex-basis:calc(var(--poster-w) + 34px);padding-inline-start:34px}
+.rk{position:absolute;inset-inline-start:-2px;bottom:34px;z-index:1;font-size:92px;font-weight:800;line-height:.8;color:var(--bg);
+  -webkit-text-stroke:2px rgba(255,255,255,.55);letter-spacing:-.06em;pointer-events:none;font-variant-numeric:tabular-nums}
+:root[data-theme=light] .rk{-webkit-text-stroke-color:rgba(0,0,0,.35)}
+.art{background:radial-gradient(120% 70% at 100% 0%,rgba(255,255,255,.16),transparent 60%),linear-gradient(165deg,hsl(var(--h) 55% 32%),hsl(calc(var(--h) + 40) 50% 13%))}
+
+/* the bottom bar: the open tab in a soft pill */
+.tabs{background:rgba(12,10,18,.94);backdrop-filter:blur(16px);-webkit-backdrop-filter:blur(16px);border-top:1px solid var(--line)}
+:root[data-theme=light] .tabs{background:rgba(255,255,255,.94)}
+.tabs button{color:var(--faint);font-size:11.5px;font-weight:700;gap:3px}
+.tabs button svg{box-sizing:content-box;padding:5px 13px;border-radius:99px;transition:background .25s}
+.tabs button[aria-selected=true]{color:var(--text)}
+.tabs button[aria-selected=true] svg{color:#FFB089;background:linear-gradient(120deg,color-mix(in srgb,var(--primary) 30%,transparent),rgba(255,122,69,.22))}
+@media (min-width:760px){.tabs{inset-inline:auto;left:50%;transform:translateX(-50%);bottom:14px;width:480px;border-radius:24px;border:1px solid var(--line-2);height:var(--nav-h);padding-bottom:0}}
+
+/* search, genres, groups */
+.searchbox{background:transparent}
+.searchbox label{border-radius:16px;background:var(--raised)}
+.tile{border-radius:18px;box-shadow:0 12px 26px -16px rgba(0,0,0,.9)}
+.tile .shade{background:linear-gradient(to top,rgba(8,6,12,.9),rgba(8,6,12,.1) 70%),radial-gradient(90% 70% at 100% 100%,color-mix(in srgb,var(--primary) 30%,transparent),transparent 70%)}
+.gcard{border-radius:20px;background:linear-gradient(180deg,#15121c,#100e16);box-shadow:inset 0 1px 0 rgba(255,255,255,.05)}
+:root[data-theme=light] .gcard{background:var(--surface)}
+.seg{border-radius:16px}.seg button{border-radius:12px}
+.seg button[aria-pressed=true]{background:var(--grad);color:#fff}
+
+/* the title: a full screen with the picture on top (like METFLIX's title page) */
+.panel{background:var(--bg)}
+@media (max-width:759px){
+  .panel{max-height:100dvh;height:100dvh;border-radius:0}
+  .d-art{border-radius:0}
+}
+.d-art{aspect-ratio:auto;height:min(52vh,420px);min-height:260px}
+.d-art .shade{background:linear-gradient(to top,var(--bg) 3%,rgba(var(--shade),.55) 45%,rgba(var(--shade),.15) 75%,rgba(var(--shade),.55) 100%)}
+.d-close{top:calc(var(--s3) + var(--safe-t));background:rgba(0,0,0,.45);color:#fff;backdrop-filter:blur(8px);-webkit-backdrop-filter:blur(8px)}
+.d-head{grid-template-columns:104px 1fr;margin-top:-96px}
+.d-head .poster{box-shadow:0 16px 36px -12px rgba(0,0,0,.9),0 0 0 1px rgba(255,255,255,.08)}
+.d-head h2{font-size:clamp(28px,8vw,38px);letter-spacing:-.02em;line-height:1.05;text-shadow:0 2px 20px rgba(0,0,0,.5)}
+.fact{border-radius:999px;background:var(--raised);border:1px solid var(--line)}
+.fact svg{fill:#FFC14D}
+.d-cta .btn.primary,.d-cta .send{min-height:52px}
+.d-sec h3{display:flex;align-items:center;gap:8px;font-size:19px}
+.d-sec h3::before{content:"";width:4px;height:18px;border-radius:3px;background:var(--grad)}
+.file{border-radius:16px;background:var(--surface)}
+.q{background:var(--primary-soft);color:color-mix(in srgb,var(--primary) 70%,#fff);border-radius:8px}
+:root[data-theme=light] .q{color:var(--primary)}
+.send{border-radius:14px;background:var(--grad);color:#fff;box-shadow:0 8px 20px -10px var(--primary)}
+.send.watch{background:var(--primary-soft);color:color-mix(in srgb,var(--primary) 70%,#fff);box-shadow:none}
+.grab{display:none}
+.d-blur{opacity:.22}
+#toast{border-radius:16px;background:#fff;color:#120E18;font-weight:700;box-shadow:0 16px 40px -14px rgba(0,0,0,.8)}
+.state h3{font-size:22px}
+
 @media (hover:hover){
   .chip:hover,.btn.ghost:hover,.gcard:hover{background:var(--raised)}
   .link:hover{text-decoration:underline}
@@ -491,7 +633,7 @@ function itemActions(it) {
   if (fon("copy_link_btn")) b.push(h("button", { class: "chip", onclick: () => copyLink(it), "aria-label": "העתקת קישור לכותר" }, "🔗 העתק קישור"));
   if (fon("quick_forward")) b.push(h("button", { class: "chip", onclick: () => shareTitle(it), "aria-label": "שיתוף הכותר" }, "↗️ שיתוף"));
   if (fon("friends_recs")) b.push(h("button", { class: "chip", onclick: () => recommend(it), "aria-label": "המלצה לחבר" }, "💌 להמליץ לחבר"));
-  if (fon("watch_together")) b.push(h("button", { class: "chip", onclick: () => watchTogether(it), "aria-label": "צפייה עם חבר" }, "🍿 צפייה עם חבר"));
+  // 2.37.0: no "watch with a friend" here (the movies app stays simple, like asked)
   if (fon("tts_read") && it.overview) b.push(h("button", { class: "chip", "aria-pressed": "false", onclick: (e) => speak(`${it.title}. ${it.overview}`, e.currentTarget), "aria-label": "הקראת התקציר" }, "🔊 הקראה"));
   return b.length ? h("div", { class: "chips", style: "flex-wrap:wrap;padding:0 var(--s2) var(--s3)" }, b) : null;
 }
@@ -791,7 +933,7 @@ function card(c) {
   const tags = [];
   if (c.quality) tags.push(h("span", { class: "tag" }, c.quality));
   if (c.type === "series") tags.push(h("span", { class: "tag alt" }, "סדרה"));
-  if (fon("new_badge") && c.added && Date.now() / 1000 - c.added < 7 * 86400) tags.push(h("span", { class: "tag" }, "חדש"));
+  if (fon("new_badge") && c.added && Date.now() / 1000 - c.added < 7 * 86400) tags.push(h("span", { class: "tag new" }, "חדש"));
   (c.flags || []).slice(0, 1).forEach((f) => tags.push(h("span", { class: "tag alt" }, { dub: "מדובב", sub: "מתורגם", hard: "כתוביות" }[f] || f)));
   const el = h("button", { class: "card", "aria-label": `${c.title}${c.year ? " " + c.year : ""}`, onclick: () => openItem(c.id) },
     h("div", { class: "poster" }, picture(c), tags),
@@ -815,15 +957,22 @@ function hero(slides) {
   const wrap = h("div", { class: "slides", "aria-roledescription": "קרוסלה", "aria-label": "באנרים" });
   const strip = h("div", { class: "strip", "aria-hidden": "true" });
   slides.forEach((c, i) => {
-    const s = h("article", { class: "slide", role: "group", "aria-roledescription": "שקופית", "aria-label": `${i + 1} מתוך ${slides.length}` },
+    // 2.37.0: METFLIX's banner — a label with a light, the big name, the rating in gold, two buttons
+    const meta = [];
+    if (c.rating) meta.push(h("span", { class: "st" }, icon("star"), c.rating.toFixed(1)));
+    [c.year || "", ...(c.genres || []).slice(0, 2), c.type === "series" ? "סדרה" : "", c.quality].filter(Boolean)
+      .forEach((x) => { if (meta.length) meta.push(h("span", { class: "dot", "aria-hidden": "true" })); meta.push(h("span", {}, String(x))); });
+    const s = h("article", { class: "slide" + (c.badge === "עלה עכשיו" ? " fresh" : ""), role: "group", "aria-roledescription": "שקופית", "aria-label": `${i + 1} מתוך ${slides.length}` },
       h("div", { class: "slide-bg" }, picture(c, "wide")),
       h("div", { class: "slide-shade" }),
       h("div", { class: "slide-body" },
         c.badge ? h("span", { class: "pill" }, c.badge) : null,
         h("h2", { class: "slide-title" }, c.title),
-        h("p", { class: "slide-meta" }, [c.year || "", ...(c.genres || []).slice(0, 2), c.rating ? "★ " + c.rating.toFixed(1) : "", c.quality].filter(Boolean).join(" · ")),
+        h("p", { class: "slide-meta" }, meta),
         c.overview ? h("p", { class: "slide-over" }, c.overview) : null,
-        h("div", {}, h("button", { class: "btn primary", onclick: () => openItem(c.id) }, "לפרטים ולשליחה"))));
+        h("div", { class: "hero-btns" },
+          h("button", { class: "btn white", onclick: () => openItem(c.id) }, icon("play"), "צפייה"),
+          h("button", { class: "btn glass", onclick: () => openItem(c.id) }, "פרטים"))));
     wrap.append(s);
     strip.append(h("span", {}, h("i")));
   });
@@ -847,7 +996,7 @@ function hero(slides) {
     }, 6500);
   }
   requestAnimationFrame(() => mark(0));
-  return h("section", { class: "hero" }, wrap, slides.length > 1 ? strip : null);
+  return h("section", { class: "hero under" }, wrap, slides.length > 1 ? strip : null);
 }
 function finder(d) {
   const sug = d.suggest || [];
@@ -870,7 +1019,11 @@ function rowEl(r) {
     r.count ? h("span", { class: "n" }, fmt(r.count)) : null);
   return h("section", { class: "row" },
     h("div", { class: "row-head" }, head, h("button", { class: "link", onclick: () => openBrowse(params), "aria-label": `הכול: ${r.title}` }, "הכול", icon("chevron", "s16"))),
-    h("div", { class: "rail" }, r.items.map(card)));
+    h("div", { class: "rail" + (r.kind === "top" ? " ranked" : "") }, r.items.map((c, i) => {
+      const el = card(c);
+      if (r.kind === "top" && i < 10) el.prepend(h("span", { class: "rk", "aria-hidden": "true" }, String(i + 1)));   // 2.37.0: like METFLIX
+      return el;
+    })));
 }
 /* The home screen opens at once from the copy saved on the phone, and the fresh one from the server replaces it
    when it arrives (only if something changed). First open ever: the skeleton. */
@@ -937,6 +1090,15 @@ function drawHome(v, d) {
       d.is_admin && !d.stats.tmdb ? h("p", { class: "note" }, "אין עדיין פוסטרים ותקצירים. מפתח TMDB חינמי מוסיף אותם: שלחו בבוט \u2066/settmdb\u2069 והמפתח.") : null,
       d.is_admin && !d.can_send_groups ? h("p", { class: "note" }, "החשבון שלכם לא מחובר, ולכן סרטים מהקבוצות לא יישלחו. שלחו בבוט \u2066/login\u2069.") : null,
       h("p", { class: "note", style: "text-align:center;padding-bottom:var(--s5)" }, "נבנה על ידי ×××× ××××")].filter(Boolean));
+    // 2.37.0: the banner goes under the see-through header only when it is the first thing on the page (an empty slot
+    // above it, like the owner's banner for everyone else, does not count; when one fills, the banner steps down)
+    const hb = v.querySelector(".hero");
+    if (hb) {
+      const before = []; for (let x = hb.previousElementSibling; x; x = x.previousElementSibling) before.push(x);
+      const fit = () => hb.classList.toggle("under", before.every((x) => !x.offsetHeight));
+      fit();
+      if (window.ResizeObserver && before.length) { const ro = new ResizeObserver(fit); before.forEach((x) => ro.observe(x)); }
+    }
   }
 }
 async function rebuild(ev) {
@@ -1494,6 +1656,11 @@ function setTab(tab, focus, restoring) {
 }
 $("#adminLink").append(icon("sliders"));
 addEventListener("scroll", () => $("#top").classList.toggle("stuck", scrollY > 8), { passive: true });
+// 2.37.0: the banner goes up under the see-through header (its height, whatever the phone's top bar adds)
+(function topHeight() {
+  const set = () => document.documentElement.style.setProperty("--top-h", $("#top").offsetHeight + "px");
+  set(); if (window.ResizeObserver) new ResizeObserver(set).observe($("#top")); else addEventListener("resize", set);
+})();
 if (tg && tg.BackButton) tg.BackButton.onClick(back);
 
 async function openChat() {

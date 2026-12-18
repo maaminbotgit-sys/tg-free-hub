@@ -1027,6 +1027,11 @@ class Movies:
                 hero.append(c)
 
         art = db.q("SELECT * FROM movies WHERE hidden=0 AND rvis(id) AND backdrop!='' ORDER BY added DESC LIMIT 60")
+        # 2.37.0: like METFLIX — the first banner is always the newest title in the library (also without a backdrop:
+        # its poster fills the banner), then the newest with art
+        newest = db.one("SELECT * FROM movies WHERE hidden=0 AND rvis(id) AND (backdrop!='' OR poster!='') ORDER BY added DESC LIMIT 1")
+        if newest:
+            pick(newest, "עלה עכשיו")
         for r in art[:2]:
             pick(r, "חדש בספרייה")
         good = [r for r in art if r["rating"] >= 7.3]
