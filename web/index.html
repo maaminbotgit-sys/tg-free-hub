@@ -640,7 +640,7 @@ async function viewOverview() {
     h("div", { class: "row", style: "margin-top:14px" },
       h("a", { class: "btn small", href: "phone.html", style: "text-decoration:none" }, "📱 לוח שליטה בטלפון"),
       h("button", { class: "btn ghost small", onclick: loadAdmin }, "🔄 רענן"),
-      h("button", { class: "btn ghost small", onclick: async () => { try { await api("/api/admin/backup", { method: "POST" }); toast("הגיבוי נשלח אליך בטלגרם"); } catch (e) { toast(e.message); } } }, "💾 שלח לי גיבוי")),
+      h("button", { class: "btn ghost small", onclick: async () => { try { const r = await api("/api/admin/backup", { method: "POST" }); toast((r && r.message) || "💾 הגיבוי מתחיל — הוא יגיע אליך בטלגרם"); } catch (e) { toast(e.message); } } }, "💾 שלח לי גיבוי")),
     h("p", { class: "hint", id: "credits", style: "margin-top:18px;text-align:center" }, "💙 תודה מיוחדת למר ✖️✖️✖️✖️ ולYy15Aa26"));
 }
 async function viewModels() {

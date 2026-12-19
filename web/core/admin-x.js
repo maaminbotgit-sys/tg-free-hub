@@ -487,7 +487,7 @@
           const data = await new Promise((res, rej) => { const r = new FileReader(); r.onload = () => res(r.result); r.onerror = rej; r.readAsDataURL(f); });
           await api("/api/admin/restore", { method: "POST", body: { data } }); toast("✅ שוחזר"); loadAdmin();
         }, false),
-        d.on.daily_auto_backup ? btn("💾 גיבוי עכשיו לטלגרם", async () => { await api("/api/admin/backup", { method: "POST" }); toast("נשלח אליך בטלגרם"); }) : null)));
+        btn("💾 גיבוי עכשיו לטלגרם", async () => { const r = await api("/api/admin/backup", { method: "POST" }); toast((r && r.message) || "💾 הגיבוי מתחיל — הוא יגיע אליך בטלגרם"); }))));
     }
     if (d.on.db_browser && d.owner) {
       const box = h("div", {});

@@ -1799,30 +1799,22 @@ class Bot:
     async def backup(self, chat: int) -> None:
         await self.send_backup(chat)
 
-    async def send_backup(self, chat: int) -> None:
-        data, name = await asyncio.to_thread(self.hub.perf.backup_bytes)       # backup_compress (wave 8): .db.gz
-        v = self.hub.vault
-        if v.ready() and v.topic("backups"):                  # 2.31.0: into 🗄 of the storage group, encrypted
-            from .vault import encrypt_backup
-            try:
-                await v.put_bytes(name + ".enc", encrypt_backup(self.s.secret_key, data),
-                                  "🗄 גיבוי מוצפן ב-SECRET_KEY. לשחזור: העבירו אותו לבוט עם הכיתוב /restore", topic="backups")
-                await v.news(f"🗄 גיבוי הסתיים ונשמר בנושא הגיבויים ({len(data) // 1024:,}KB).")
-                self.hub.db.dirty = False
-                self.hub.db.meta_set("last_backup", str(time.time()))
-                if chat in self.s.admin_ids and getattr(self, "_backup_quiet", False):
-                    return
-            except TGError as e:
-                log.warning("backup to vault: %s", e)
-        await self.tg.send_document_bytes(
-            chat, name, data, "גיבוי. מפתחות ה-API מוצפנים ב-SECRET_KEY שלך. לשחזור: שלח אותי חזרה עם הכיתוב /restore")
-        self.hub.db.dirty = False
-        self.hub.db.meta_set("last_backup", str(time.time()))
+    async def send_backup(self, chat: int) -> bool:
+        """2.38.0: the whole database, compressed, to this chat in Telegram (tgbackup.py) — in the background, with its
+        progress in one message. Nothing is kept on the server. False when a backup is already being sent."""
+        if self.hub.tgbackup.start(chat, "לפי בקשה"):
+            return True
+        await self._send(chat, "⏳ גיבוי כבר נשלח עכשיו. הוא יגיע בעוד רגע.")
+        return False
 
     async def restore(self, chat: int, m: dict) -> None:
         media = filelib.extract_media(m)
-        if not media or media["size"] > 15 * 1024 * 1024:
-            return await self._send(chat, "❌ קובץ גיבוי לא תקין או גדול מדי.")
+        if not media:
+            return await self._send(chat, "❌ קובץ גיבוי לא תקין.")
+        if media["size"] > 15 * 1024 * 1024:            # 2.38.0: a big backup is restored on the server
+            return await self._send(chat, "📦 הגיבוי גדול מכדי לשחזר דרך הבוט. משחזרים בשרת:\n"
+                                          "1. מעלים את הקובץ (או את כל החלקים שלו) לתיקייה /root\n"
+                                          "2. bash /root/tg-free-hub/deploy/restore.sh /root/<שם הקובץ>")
         data = await self.tg.download(media["file_id"])
         from .vault import decrypt_backup
         try:

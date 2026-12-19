@@ -43,8 +43,7 @@ class Hub:
         self.features = features.Flags(db)
         features.install(self.features)
         from .registry import Core
-        from pathlib import Path as _P
-        bdir = None if db.path == ":memory:" else str(_P(db.path).resolve().parent / "backups")
+        bdir = None          # 2.38.0: no copies on the server (the one-time pre-registry copy too); backups go to Telegram
         self.core = Core(db, live=features.LIVE | features.FIXED, backup_dir=bdir, flags=self.features)
         self.features.registry = self.core.reg
         self._seed_existing_on(db)                  # before the listeners: no menu refresh from inside __init__
@@ -119,6 +118,8 @@ class Hub:
         self.aix = AIX(self)                             # wave 8 A: AI and smarts
         from .perf import Perf
         self.perf = Perf(self)                           # wave 8 B: performance and infrastructure
+        from .tgbackup import TgBackup
+        self.tgbackup = TgBackup(self)                   # 2.38.0: the backup goes to Telegram only, nothing kept here
         from .sec import Sec
         self.sec = Sec(self)                             # wave 8 C: security and privacy
         from .devtools import Dev, apply_logging, migrate

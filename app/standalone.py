@@ -21,14 +21,7 @@ log = logging.getLogger("standalone")
 
 
 async def backup_loop(hub: Hub, bot: Bot) -> None:
-    admin = sorted(hub.s.admin_ids)[0]
-    while True:
-        await asyncio.sleep(3600)
-        try:
-            if hub.db.dirty:
-                await bot.send_backup(admin)
-        except Exception as e:  # noqa: BLE001
-            log.warning("auto-backup failed: %s", e)
+    await hub.tgbackup.loop()          # 2.38.0: daily at 00:00 to Telegram (tgbackup.py), nothing kept on the server
 
 
 async def main() -> None:

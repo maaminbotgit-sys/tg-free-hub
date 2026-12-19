@@ -7,6 +7,31 @@ set -e
 say(){ printf '%s\n' "$*"; }
 mask(){ sed -E 's/[0-9]{6,}:[A-Za-z0-9_-]{30,}/<TOKEN>/g; s/(ghp|github_pat)_[A-Za-z0-9_]{20,}/<GITHUB_TOKEN>/g'; }
 
+# 2.38.0: the backup goes to Telegram only. The running bot is asked for one (the file .backup-now next to the
+# database); it sends it to the first admin and writes how it went into .backup-result. Nothing is kept on the server.
+BACKUP_OK=""
+ask_backup(){
+  local D="$1" WHY="$2" R="$1/.backup-result" last="" i=0 l=""
+  rm -f "$R"; : > "$D/.backup-now"
+  say "💾 שולח גיבוי לטלגרם $WHY (המסד גדול: זה יכול לקחת כמה דקות)…"
+  say "   מקום פנוי בשרת: $(df -h --output=avail "$D" 2>/dev/null | tail -1 | tr -d ' ') · המסד: $(du -sh "$D/hub.db" 2>/dev/null | cut -f1) (צריך פנוי בערך פי 1.3 מהמסד ועוד 1G)"
+  while [ $i -lt 360 ]; do
+    sleep 5; i=$((i+1))
+    if [ ! -f "$R" ]; then
+      if [ $i -eq 8 ] && [ -f "$D/.backup-now" ]; then say "⚠️ הבוט לא לקח את הבקשה (גרסה לפני 2.38.0, או שהוא לא רץ)."; break; fi
+      continue
+    fi
+    l="$(cat "$R" 2>/dev/null || true)"
+    case "$l" in
+      ok*)      say "✅ הגיבוי נשלח לטלגרם: ${l#ok }"; rm -f "$R"; BACKUP_OK=1; return 0 ;;
+      fail*)    say "❌ הגיבוי לא נשלח: ${l#fail }"; rm -f "$R"; break ;;
+      running*) [ "$l" != "$last" ] && say "   ${l#running }"; last="$l" ;;
+    esac
+  done
+  rm -f "$R" "$D/.backup-now"   # an old bot that never took it must not find it later
+  return 1
+}
+
 # 1) checks: this container and this folder only, and they must belong to each other
 docker inspect "$C" >/dev/null 2>&1 || { say "❌ אין קונטיינר בשם $C"; exit 1; }
 for f in app/hub.py app/version.py app/tguser/manager.py web/movies.html Dockerfile; do
@@ -34,14 +59,17 @@ say "   לא אגע בשום קונטיינר, תיקייה או אתר אחר."
 read -r -p "להמשיך? כתוב כן: " ANS < /dev/tty
 [ "$ANS" = "כן" ] || [ "$ANS" = "yes" ] || [ "$ANS" = "y" ] || { say "בוטל. לא שיניתי כלום."; exit 0; }
 
-# 2) backup: database + the current image (for going back)
-STAMP=$(date +%Y%m%d-%H%M%S); BK="/root/$C-backups/$STAMP"; mkdir -p "$BK"
-[ -f "$DIR/data/hub.db" ] && python3 -c "import sqlite3,sys; s=sqlite3.connect(sys.argv[1]); d=sqlite3.connect(sys.argv[2]); s.backup(d)" "$DIR/data/hub.db" "$BK/hub.db" && say "💾 גיבוי המסד: $BK/hub.db"
+# 2) backup: to Telegram (nothing is kept on the server), and the current image for going back (only the last one)
+STAMP=$(date +%Y%m%d-%H%M%S); BK="$(mktemp -d)"; trap 'rm -rf "$BK"' EXIT
+if [ -f "$DIR/data/hub.db" ] && ! ask_backup "$DIR/data" "לפני העדכון"; then
+  read -r -p "להמשיך בעדכון בלי גיבוי עכשיו? (אחרי העדכון הבוט החדש ישלח אחד) כתוב כן: " ANS < /dev/tty
+  [ "$ANS" = "כן" ] || [ "$ANS" = "yes" ] || [ "$ANS" = "y" ] || { say "בוטל. לא שיניתי כלום."; exit 0; }
+fi
 docker tag "$(docker inspect -f '{{.Image}}' "$C")" "$C:before-$STAMP"
+docker images "$C" --format '{{.Tag}}' | grep '^before-' | sort -r | tail -n +2 | while read -r t; do docker rmi "$C:$t" >/dev/null 2>&1 || true; done
 docker inspect -f '{{range .Config.Env}}{{println .}}{{end}}' "$C" \
   | grep -vE '^(PATH|LANG|GPG_KEY|HOME|HOSTNAME|PYTHON_[A-Z_]+|PYTHONUNBUFFERED|WORK_DIR|PORT|PUBLIC_URL)=|^$' > "$BK/env" || true
 printf 'PUBLIC_URL=https://%s\nPORT=8000\n' "$D" >> "$BK/env"; chmod 600 "$BK/env"
-ls -1dt /root/"$C"-backups/* 2>/dev/null | tail -n +6 | xargs -r rm -rf          # keep the last 5 backups
 
 # 3) build the new version (the running bot keeps working meanwhile)
 say "🔨 בונה את הגרסה החדשה (כמה דקות)…"
@@ -71,4 +99,13 @@ fi
 docker rm "$C-old-$STAMP" >/dev/null
 say "✅ $(curl -s "http://127.0.0.1:$PORT/health")"
 curl -fsS -m 10 "https://$D/health" >/dev/null 2>&1 && say "✅ https://$D עובד" || say "⏳ בדוק בעוד דקה: https://$D/health"
-say "↩️ לחזרה לגרסה הקודמת: docker rm -f $C && docker run -d --name $C --restart unless-stopped --env-file $BK/env -p 127.0.0.1:$PORT:8000 -v $DIR/data:/srv/data $C:before-$STAMP"
+say "↩️ לחזרה לגרסה הקודמת: docker rm -f $C && docker run -d --init --name $C --restart unless-stopped --env-file $DIR/.env.docker -p 127.0.0.1:$PORT:8000 -v $DIR/data:/srv/data $C:before-$STAMP"
+
+# 6) 2.38.0: no backup was sent before (an older version ran): the new version sends one now. Once one reached
+# Telegram, the copies older versions kept on the server are deleted (the server keeps no backups any more).
+[ -n "$BACKUP_OK" ] || ask_backup "$DIR/data" "מהגרסה החדשה" || say "⚠️ הגיבוי לא נשלח. אפשר לשלוח אחד מהפאנל: 💾 גיבוי עכשיו"
+if [ -n "$BACKUP_OK" ]; then
+  FREED=$(du -sch /root/"$C"-backups "$DIR/data/backups" 2>/dev/null | tail -1 | cut -f1)
+  rm -rf /root/"$C"-backups "$DIR/data/backups"
+  say "🧹 גיבויים ישנים שנשמרו בשרת נמחקו ($FREED). מעכשיו הגיבויים רק בטלגרם: כל יום ב-00:00, ומהפאנל מתי שרוצים."
+fi

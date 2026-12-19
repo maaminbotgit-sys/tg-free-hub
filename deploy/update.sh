@@ -5,6 +5,32 @@
 # מה הוא עושה: מאתר את ההתקנה (שירות systemd שמריץ app.main / app.standalone, או /root/tg-free-hub),
 # שומר גיבוי של הקוד ושל המסד, מחליף את הקוד, מתקין חבילות חסרות, מפעיל מחדש ובודק שהשרת עלה.
 set -euo pipefail
+say(){ printf '%s\n' "$*"; }
+
+# 2.38.0: the backup goes to Telegram only. The running bot is asked for one (the file .backup-now next to the
+# database); it sends it to the first admin and writes how it went into .backup-result. Nothing is kept on the server.
+BACKUP_OK=""
+ask_backup(){
+  local D="$1" WHY="$2" R="$1/.backup-result" last="" i=0 l=""
+  rm -f "$R"; : > "$D/.backup-now"
+  say "💾 שולח גיבוי לטלגרם $WHY (המסד גדול: זה יכול לקחת כמה דקות)…"
+  say "   מקום פנוי בשרת: $(df -h --output=avail "$D" 2>/dev/null | tail -1 | tr -d ' ') · המסד: $(du -sh "$D/hub.db" 2>/dev/null | cut -f1) (צריך פנוי בערך פי 1.3 מהמסד ועוד 1G)"
+  while [ $i -lt 360 ]; do
+    sleep 5; i=$((i+1))
+    if [ ! -f "$R" ]; then
+      if [ $i -eq 8 ] && [ -f "$D/.backup-now" ]; then say "⚠️ הבוט לא לקח את הבקשה (גרסה לפני 2.38.0, או שהוא לא רץ)."; break; fi
+      continue
+    fi
+    l="$(cat "$R" 2>/dev/null || true)"
+    case "$l" in
+      ok*)      say "✅ הגיבוי נשלח לטלגרם: ${l#ok }"; rm -f "$R"; BACKUP_OK=1; return 0 ;;
+      fail*)    say "❌ הגיבוי לא נשלח: ${l#fail }"; rm -f "$R"; break ;;
+      running*) [ "$l" != "$last" ] && say "   ${l#running }"; last="$l" ;;
+    esac
+  done
+  rm -f "$R" "$D/.backup-now"   # an old bot that never took it must not find it later
+  return 1
+}
 
 ZIP="${1:-}"
 [ -z "$ZIP" ] && ZIP="$(ls -1t /root/tg-free-hub*full*.zip 2>/dev/null | head -1 || true)"
@@ -50,19 +76,13 @@ SRC="$TMP/tg-free-hub"; [ -d "$SRC/app" ] || SRC="$TMP"
 [ -d "$SRC/app" ] || { echo "❌ הזיפ לא נראה כמו tg-free-hub"; exit 1; }
 NEWV="$(sed -n 's/^APP_VERSION = "\(.*\)"/\1/p' "$SRC/app/version.py" 2>/dev/null || true)"
 
-# ---- backup: code + database
-STAMP="$(date +%Y%m%d-%H%M%S)"
-BK="/root/tg-free-hub-backups/$STAMP"; mkdir -p "$BK"
-tar czf "$BK/code.tgz" -C "$DIR" app web requirements.txt 2>/dev/null || true
+# ---- backup: to Telegram only (2.38.0) — nothing is kept on the server
 DBP="$(grep -E '^DATABASE_PATH=' "$DIR/.env" 2>/dev/null | tail -1 | cut -d= -f2- || true)"
 DBP="${DBP:-data/hub.db}"; case "$DBP" in /*) ;; *) DBP="$DIR/$DBP";; esac
-if [ -f "$DBP" ]; then
-  python3 - "$DBP" "$BK/hub.db" <<'PYEOF' && echo "💾 גיבוי המסד: $BK/hub.db"
-import sqlite3, sys
-src = sqlite3.connect(sys.argv[1]); dst = sqlite3.connect(sys.argv[2]); src.backup(dst); dst.close(); src.close()
-PYEOF
+if [ -f "$DBP" ] && ! ask_backup "$(dirname "$DBP")" "לפני העדכון"; then
+  read -r -p "להמשיך בעדכון בלי גיבוי עכשיו? (אחרי העדכון הבוט החדש ישלח אחד) כתוב כן: " ANS < /dev/tty
+  [ "$ANS" = "כן" ] || [ "$ANS" = "yes" ] || [ "$ANS" = "y" ] || { echo "בוטל. לא שיניתי כלום."; exit 0; }
 fi
-ls -1dt /root/tg-free-hub-backups/* 2>/dev/null | tail -n +6 | xargs -r rm -rf    # keep the last 5
 
 # ---- replace the code (keeps .env, data/, and a customized web/config.js)
 KEEP_CFG=""; [ -f "$DIR/web/config.js" ] && KEEP_CFG="$(cat "$DIR/web/config.js")"
@@ -105,5 +125,12 @@ if [ -n "$SVC" ]; then
 else
   echo "ℹ️ אין שירות systemd: הפעל את הבוט מחדש בעצמך (או /restart בבוט)."
 fi
-echo "🎉 עודכן לגרסה ${NEWV:-חדשה}. גיבוי: $BK"
+if [ -n "$SVC" ] && [ -f "$DBP" ]; then
+  [ -n "$BACKUP_OK" ] || ask_backup "$(dirname "$DBP")" "מהגרסה החדשה" || echo "⚠️ הגיבוי לא נשלח. אפשר לשלוח אחד מהפאנל: 💾 גיבוי עכשיו"
+fi
+if [ -n "$BACKUP_OK" ]; then
+  rm -rf /root/tg-free-hub-backups "$(dirname "$DBP")/backups"
+  echo "🧹 גיבויים ישנים שנשמרו בשרת נמחקו. מעכשיו הגיבויים רק בטלגרם: כל יום ב-00:00, ומהפאנל מתי שרוצים."
+fi
+echo "🎉 עודכן לגרסה ${NEWV:-חדשה}."
 echo "   בבוט: /catalog כדי לבנות את קטלוג הסרטים, ו-/settmdb המפתח לפוסטרים."

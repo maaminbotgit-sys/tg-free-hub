@@ -493,7 +493,7 @@ class DB:
         r = self.one("SELECT v FROM meta WHERE k=?", (k,))
         return r["v"] if r else default
 
-    VOLATILE = ("seed", "perf:", "dlcount:", "last_backup", "backup:", "aix:", "groups:new_check", "purge:", "links:state", "snooze:",
+    VOLATILE = ("seed", "perf:", "dlcount:", "last_backup", "backup:", "tgbackup:", "aix:", "groups:new_check", "purge:", "links:state", "snooze:",
                 "movies_rowid", "movies_file", "demo:", "sec:dup_warned", "store_health", "translit", "catalog_updating")
 
     def meta_set(self, k: str, v: str):

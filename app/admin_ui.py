@@ -623,8 +623,7 @@ class AdminUI:
         await self.say(chat, await run_doctor(self.hub.s, self.hub.tg, online=True), [BACK])
 
     async def a_backup(self, uid, chat, arg):
-        await self.bot.send_backup(chat)
-        return "נשלח"
+        return "💾 הגיבוי מתחיל — הוא יגיע לכאן" if await self.bot.send_backup(chat) else "⏳ גיבוי כבר רץ"
 
     async def a_check(self, uid, chat, arg):
         await self.hub.selfdev.cmd_check(chat, quick=True)

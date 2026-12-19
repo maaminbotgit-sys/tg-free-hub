@@ -645,8 +645,8 @@ class AdminMore:
         if action == "backup":
             if not bot:
                 raise ValueError("הבוט לא זמין")
-            await bot.send_backup(uid)
-            return "הגיבוי נשלח אליך בטלגרם"
+            ok = await bot.send_backup(uid)
+            return "💾 הגיבוי מתחיל — הוא יגיע אליך בטלגרם" if ok else "⏳ גיבוי כבר נשלח עכשיו"
         if action == "cache":
             from . import tmpclean
             self.hub.movies._home_hit = None

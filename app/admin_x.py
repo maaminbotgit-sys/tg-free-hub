@@ -668,40 +668,9 @@ class AdminX:
         return items[-limit:]
 
     async def daily_backup(self, bot) -> bool:
-        """daily_auto_backup: once a day a backup to the first admin, and the last 7 kept in data/backups."""
-        if not on("daily_auto_backup"):
-            return False
-        today = features.today()
-        if self.db.meta_get("backup:day", "") == today:
-            return False
-        self.db.meta_set("backup:day", today)
-        admin = sorted(self.hub.s.admin_ids)[0] if self.hub.s.admin_ids else 0
-        v = getattr(self.hub, "vault", None)
-        in_vault = bool(v is not None and v.ready() and v.topic("backups"))
-        if admin:
-            bot._backup_quiet = in_vault                       # 2.31.0: with a storage group the backup goes to 🗄 only
-            try:
-                await bot.send_backup(admin)
-            finally:
-                bot._backup_quiet = False
-        if self.db.path != ":memory:":
-            d = os.path.join(os.path.dirname(os.path.abspath(self.db.path)), "backups")
-            os.makedirs(d, exist_ok=True)
-            p = os.path.join(d, f"daily-{today}.db")
-            self.db.snapshot(p)
-            if on("backup_compress"):                         # wave 8: kept gzipped
-                import gzip
-                import shutil as _sh
-                with open(p, "rb") as src, gzip.open(p + ".gz", "wb", 6) as dst:
-                    _sh.copyfileobj(src, dst)
-                os.remove(p)
-            old = sorted(f for f in os.listdir(d) if f.startswith("daily-") and (f.endswith(".db") or f.endswith(".db.gz")))
-            for f in old[:-(1 if in_vault else 7)]:            # with 🗄 only the newest stays on the server
-                try:
-                    os.remove(os.path.join(d, f))
-                except OSError:
-                    pass
-        return True
+        """2.38.0: the daily backup moved to tgbackup.py (00:00, to Telegram only). Nothing is kept on the server any
+        more, so this makes no copy in data/backups — it stays for old callers and says it did nothing."""
+        return False
 
     # ================================================================ helpers
     def _has(self, t: str) -> bool:

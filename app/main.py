@@ -234,7 +234,7 @@ def create_app(settings: Settings | None = None, client: httpx.AsyncClient | Non
             bg.append(asyncio.create_task(_setup_commands(tg, s.admin_ids, s.apk_access == "users", core=hub.core)))
             bg.append(asyncio.create_task(poll_loop(app.state.bot, tg)))
         if s.bot_token and s.admin_ids:
-            bg.append(asyncio.create_task(_backup_loop(app)))
+            bg.append(asyncio.create_task(hub.tgbackup.loop()))     # 2.38.0: daily at 00:00 to Telegram, nothing kept here
         if features.on("config_schema"):                              # wave 8: settings that cannot work, said at start
             from .devtools import validate_settings
             issues = [i for i in validate_settings(s) if i["level"] == "bad"]
@@ -999,8 +999,9 @@ def create_app(settings: Settings | None = None, client: httpx.AsyncClient | Non
 
     @app.post("/api/admin/backup")
     async def backup_now(request: Request, user: dict = Depends(admin_user)):
-        await request.app.state.bot.send_backup(user["id"])
-        return {"ok": True}
+        started = await request.app.state.bot.send_backup(user["id"])
+        return {"ok": True, "started": bool(started),
+                "message": "💾 הגיבוי מתחיל — הוא יגיע אליך בטלגרם" if started else "⏳ גיבוי כבר נשלח עכשיו"}
 
     if WEB_DIR.exists():
         app.mount("/", StaticFiles(directory=WEB_DIR, html=True), name="web")
@@ -1019,23 +1020,6 @@ async def _setup_telegram(s: Settings, tg: TG, core=None) -> None:
     except TGError as e:
         log.error("telegram setup failed: %s", e)
     await _setup_commands(tg, s.admin_ids, s.apk_access == "users", core=core)
-
-
-async def _backup_loop(app: FastAPI) -> None:
-    """Free hosts wipe the disk on restart. Every 30 min, if something changed, DM a backup to the first admin."""
-    hub: Hub = app.state.hub
-    while True:
-        await asyncio.sleep(1800)
-        if not hub.s.admin_ids:                   # bug_backup_noadmin: no admin (any more) -> nobody to send to, no crash
-            continue
-        admin = sorted(hub.s.admin_ids)[0]
-        try:
-            if await hub.admin.daily_backup(app.state.bot):        # daily_auto_backup: once a day, the last 7 kept
-                continue
-            if hub.db.dirty:
-                await app.state.bot.send_backup(admin)
-        except Exception as e:  # noqa: BLE001
-            log.warning("auto-backup failed: %s", e)
 
 
 app = create_app()
