@@ -477,6 +477,20 @@ class DB:
         rows = self.q(sql, args)
         return rows[0] if rows else None
 
+    def q_side(self, sql: str, args: tuple = ()) -> list[sqlite3.Row]:
+        """2.38.1: a long read (counting a big catalog) on its own connection, never behind the lock that every other
+        query of the bot waits for (WAL: it sees what was committed). An in-memory database: the usual way."""
+        if self.path != ":memory:" and not self._lock._is_owned():
+            try:
+                t0 = time.perf_counter()
+                rows = self._reader().execute(sql, args).fetchall()
+                if self.on_query is not None:
+                    self.on_query(sql, time.perf_counter() - t0)
+                return rows
+            except sqlite3.OperationalError:
+                pass
+        return self.q(sql, args)
+
     def x(self, sql: str, args: tuple = (), mark_dirty: bool = True) -> int:
         t0 = time.perf_counter()
         with self._lock:
@@ -494,7 +508,7 @@ class DB:
         return r["v"] if r else default
 
     VOLATILE = ("seed", "perf:", "dlcount:", "last_backup", "backup:", "tgbackup:", "aix:", "groups:new_check", "purge:", "links:state", "snooze:",
-                "movies_rowid", "movies_file", "demo:", "sec:dup_warned", "store_health", "translit", "catalog_updating")
+                "movies_rowid", "movies_file", "demo:", "sec:dup_warned", "store_health", "translit", "catalog_updating", "mvstats:")
 
     def meta_set(self, k: str, v: str):
         # bug_dirty_meta: a changed setting (switches, branding, keys…) marks the database for the next backup;

@@ -1497,8 +1497,9 @@ class Bot:
         return rows
 
     def _movies_text(self, st: dict | None, g: list | None, admin: bool, loading: bool) -> str:
-        if st is None:
-            return "🎬 הסרטים שלי\n\n⏳ טוען את מספר הסרטים והסדרות…\n\nכתוב /movies ושם הסרט לחיפוש מהיר."
+        if st is None:                 # 2.38.1: "טוען" only while it may still come; then the screen without the numbers
+            return ("🎬 הסרטים שלי\n\n" + ("⏳ טוען את מספר הסרטים והסדרות…\n\n" if loading else "")
+                    + "כתוב /movies ושם הסרט לחיפוש מהיר.")
         if not st["titles"]:
             text = "🎬 הקטלוג עדיין ריק."
             if admin:
@@ -1534,11 +1535,15 @@ class Bot:
                     self._mv_genres[uid] = state["g"]
                 except Exception as e:  # noqa: BLE001 - the numbers are a bonus; the buttons work anyway
                     log.warning("movies stats: %s", e)
-                done = state["rounds"] >= 12                              # about a minute of live numbers
+                done = state["rounds"] >= 12 or state["st"] is None       # about a minute of live numbers
                 if not done:
                     state["task"] = asyncio.create_task(mv.stats_fresh())
                 return Frame(self._movies_text(state["st"], state["g"], admin, False), rows, done)
-            return Frame(self._movies_text(state["st"], state["g"], admin, True), rows, state["rounds"] >= 60)
+            # 2.38.1: no numbers after 10 seconds -> the screen without them (they come by the next open), never "טוען" for good
+            late = state["rounds"] >= 2 and state["st"] is None
+            if late:
+                log.info("movies stats: not ready after 10 s, shown without the numbers")
+            return Frame(self._movies_text(state["st"], state["g"], admin, not late), rows, late or state["rounds"] >= 60)
 
         self.hub.cards.live(chat, mid, render, key=f"movies:{chat}", every=5, title="🎬 הסרטים שלי")
         state["task"].add_done_callback(lambda _t: self.hub.cards.poke(f"movies:{chat}"))   # the numbers as soon as ready

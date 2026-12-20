@@ -716,14 +716,24 @@ class Movies:
         return n
 
     # ================================================================== reading
-    def stats(self) -> dict:
-        """bug_stale_stats: kept for 20 seconds (it is asked on every page open)."""
-        vk = self._vkey()
+    # 2.38.1: counting a big catalog (300K titles, 3.5M sources) takes seconds. It is done once, on its own thread and its
+    # own connection, and the numbers are kept — in memory and in the database, so a restart or an update shows them at
+    # once. A catalog that changed (_home_hit = None) is counted again in the background; until then the last numbers.
+    SLOW_S = 1.0                 # a count that took longer than this is never done again on the caller's thread
+    BIG_TTL = 600                # a big catalog: counted again at most every 10 minutes, or when it changed
+
+    def _stats_pool(self):
+        p = self.__dict__.get("_stats_ex")
+        if p is None:
+            from concurrent.futures import ThreadPoolExecutor
+            p = self._stats_ex = ThreadPoolExecutor(1, thread_name_prefix="mvstats")   # its own: never waits behind scans
+        return p
+
+    def _vk_s(self, vk) -> str:
+        return hashlib.sha1(repr(vk).encode()).hexdigest()[:12]
+
+    def _keep_stats(self, vk, out: dict, took: float) -> None:
         cc = self.__dict__.setdefault("_stats_cs", {})
-        c = cc.get(vk)
-        if c and time.time() - c[0] < 20:
-            return dict(c[1])
-        out = self._stats()
         if len(cc) > 32:
             cc.clear()
         cc[vk] = (time.time(), out)
@@ -731,17 +741,77 @@ class Movies:
         if len(last) > 32:
             last.clear()
         last[vk] = out
-        return dict(out)
+        self._stats_took = max(took, 0.0)
+        try:
+            self.db.meta_set("mvstats:" + self._vk_s(vk), json.dumps({"t": int(time.time()), "took": round(took, 2), "st": out}))
+        except Exception:  # noqa: BLE001 - kept in memory anyway
+            pass
+
+    def _count_now(self, vk) -> dict:
+        t0 = time.perf_counter()
+        out = self._stats()
+        self._keep_stats(vk, out, time.perf_counter() - t0)
+        return out
+
+    def _count_bg(self, vk):
+        """One count at a time, on its own thread. -> the future (the one already running, if any)."""
+        futs = self.__dict__.setdefault("_stats_futs", {})
+        f = futs.get(vk)
+        if f is not None and not f.done():
+            return f
+        if len(futs) > 32:
+            futs.clear()
+        futs[vk] = f = self._stats_pool().submit(self._count_now, vk)
+        return f
+
+    def stats(self) -> dict:
+        """bug_stale_stats: kept for 20 seconds (it is asked on every page open).
+        2.38.1: a big catalog is never counted on the caller's thread again — the numbers seen last come back at once and
+        it is counted in the background (when it changed, or every 10 minutes). A small one: as before."""
+        vk = self._vkey()
+        c = self.__dict__.setdefault("_stats_cs", {}).get(vk)
+        big = getattr(self, "_stats_took", 0.0) >= self.SLOW_S
+        if c and time.time() - c[0] < (self.BIG_TTL if big else 20):
+            return dict(c[1])
+        known = self.stats_known() if (big or c is None) else None
+        if known is not None and (big or self._saved_took(vk) >= self.SLOW_S):
+            self._stats_took = max(getattr(self, "_stats_took", 0.0), self.SLOW_S)
+            try:
+                self._count_bg(vk)
+            except RuntimeError:                   # the interpreter is closing
+                pass
+            return dict(known)
+        return dict(self._count_now(vk))
+
+    def _saved(self, vk) -> dict | None:
+        try:
+            raw = self.db.meta_get("mvstats:" + self._vk_s(vk), "")
+            return json.loads(raw) if raw else None
+        except Exception:  # noqa: BLE001
+            return None
+
+    def _saved_took(self, vk) -> float:
+        s = self._saved(vk)
+        return float(s.get("took") or 0) if s else 0.0
 
     def stats_known(self) -> dict | None:
         """2.36.0: never waits. The numbers this view saw last (kept even after the 20 seconds), or None the first time.
-        The caller asks for fresh ones in the background (stats_fresh)."""
+        The caller asks for fresh ones in the background (stats_fresh).
+        2.38.1: after a restart, the numbers kept in the database."""
         try:
             vk = self._vkey()
         except Exception:  # noqa: BLE001
             return None
         hit = self.__dict__.get("_stats_last", {}).get(vk)
-        return dict(hit) if hit else None
+        if hit:
+            return dict(hit)
+        s = self._saved(vk)
+        if s and isinstance(s.get("st"), dict):
+            self.__dict__.setdefault("_stats_last", {})[vk] = s["st"]
+            if (s.get("took") or 0) >= self.SLOW_S:
+                self._stats_took = max(getattr(self, "_stats_took", 0.0), float(s["took"]))
+            return dict(s["st"])
+        return None
 
     def stats_soon(self) -> dict | None:
         """2.36.0: stats_known(), and fresh numbers are asked for in the background for the next time."""
@@ -758,8 +828,15 @@ class Movies:
     async def stats_fresh(self) -> tuple[dict, list[dict]]:
         """2.36.0: the numbers and the top genres, worked out in a thread (a big catalog never stops the bot)."""
         import asyncio
-        st = await asyncio.to_thread(self.stats)
-        g = await asyncio.to_thread(self.genre_counts) if st.get("titles") else []
+        loop = asyncio.get_running_loop()
+        vk = self._vkey()
+        c = self.__dict__.get("_stats_cs", {}).get(vk)
+        big = getattr(self, "_stats_took", 0.0) >= self.SLOW_S
+        if c and time.time() - c[0] < (self.BIG_TTL if big else 20):
+            st = dict(c[1])
+        else:                                      # 2.38.1: on its own thread — never in the queue of the scans
+            st = dict(await asyncio.wrap_future(self._count_bg(vk)))
+        g = await loop.run_in_executor(self._stats_pool(), self.genre_counts) if st.get("titles") else []
         return st, g
 
     def _vkey(self):
@@ -794,12 +871,13 @@ class Movies:
             hits[self._vkey()] = value
 
     def _stats(self) -> dict:
-        r = self.db.one("SELECT SUM(type='movie') mv, SUM(type='series') se, SUM(poster!='') po, SUM(enriched=0) pend, "
+        one = lambda sql: (self.db.q_side(sql) or [None])[0]          # noqa: E731 - 2.38.1: beside the bot, not in its way
+        r = one("SELECT SUM(type='movie') mv, SUM(type='series') se, SUM(poster!='') po, SUM(enriched=0) pend, "
                         "COUNT(*) n FROM movies WHERE hidden=0 AND rvis(id)")
-        net = self.db.one("SELECT COUNT(DISTINCT CASE WHEN tmdb_id>0 THEN type||tmdb_id ELSE 'k'||id END) c FROM movies WHERE hidden=0 AND rvis(id)")
+        net = one("SELECT COUNT(DISTINCT CASE WHEN tmdb_id>0 THEN type||tmdb_id ELSE 'k'||id END) c FROM movies WHERE hidden=0 AND rvis(id)")
         return {"net": net["c"] if net else 0,
                 "movies": r["mv"] or 0, "series": r["se"] or 0, "with_poster": r["po"] or 0, "pending": r["pend"] or 0,
-                "titles": r["n"] or 0, "sources": self.db.one("SELECT COUNT(*) c FROM movie_sources")["c"],
+                "titles": r["n"] or 0, "sources": one("SELECT COUNT(*) c FROM movie_sources")["c"],
                 "tmdb": bool(self.tmdb_key()), "groups": len(self.groups())}
 
     def thumb_sig(self, mid: int) -> str:
@@ -850,7 +928,7 @@ class Movies:
         return out
 
     def genre_counts(self) -> list[dict]:
-        rows = self.db.q("SELECT g.genre, COUNT(*) n FROM movie_genres g JOIN movies m ON m.id=g.movie_id WHERE m.hidden=0 AND rvis(m.id) "
+        rows = self.db.q_side("SELECT g.genre, COUNT(*) n FROM movie_genres g JOIN movies m ON m.id=g.movie_id WHERE m.hidden=0 AND rvis(m.id) "
                          "GROUP BY g.genre")
         rs = getattr(self.hub, "restrict", None)
         hg = rs.hidden_genres() if rs is not None else set()
