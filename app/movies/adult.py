@@ -66,6 +66,12 @@ CREATE TABLE IF NOT EXISTS adult_keyword_misses(
   at REAL NOT NULL,
   PRIMARY KEY(name, tier)
 );
+CREATE TABLE IF NOT EXISTS adult_keyword_cands(  -- 2.40.0: the 5 closest TMDB names of a missing tag
+  name TEXT PRIMARY KEY, tier TEXT NOT NULL, cands TEXT NOT NULL, at REAL NOT NULL
+);
+CREATE TABLE IF NOT EXISTS adult_keyword_skip(   -- 2.40.0: tags the admin chose to skip
+  name TEXT PRIMARY KEY, at REAL NOT NULL
+);
 """
 # what a title card shows (TMDB's answer, so a title that is not in the catalog can be shown too)
 EXTRA_COLS = (("title", "TEXT NOT NULL DEFAULT ''"), ("orig_title", "TEXT NOT NULL DEFAULT ''"), ("year", "INTEGER NOT NULL DEFAULT 0"),
@@ -118,6 +124,28 @@ def _split(tiers) -> list[str]:
     if isinstance(tiers, (list, tuple, set)):
         return [t for t in tiers if t]
     return [t for t in (tiers or "").split(",") if t]
+
+
+def _feat_on(key: str) -> bool:
+    from .. import features
+    return features.on(key)
+
+
+def kw_key(name: str) -> str:
+    """A tag's name for comparing: lower case, without hyphens, spaces and punctuation (2.40.0)."""
+    return "".join(ch for ch in str(name or "").lower() if ch.isalnum())
+
+
+def closest(name: str, results: list[dict], n: int = 5) -> list[dict]:
+    """The n TMDB names nearest to `name` (singular / plural first, then by likeness)."""
+    import difflib
+    k = kw_key(name)
+
+    def score(r):
+        rk = kw_key(r["name"])
+        plural = rk in (k + "s", k + "es") or k in (rk + "s", rk + "es")
+        return (0 if plural else 1, -difflib.SequenceMatcher(None, k, rk).ratio())
+    return [{"id": int(r["id"]), "name": r["name"]} for r in sorted(results, key=score)[:n]]
 
 
 def _now() -> str:
@@ -180,33 +208,50 @@ class Adult:
         return [k["id"] for k in self.keywords(tier)]
 
     async def resolve_keywords(self, tmdb=None, seed: dict | None = None, refresh: bool = False) -> dict:
-        """Each name -> /search/keyword; the first result whose name equals the query exactly (lower case, nothing else)
-        is taken, anything fuzzy is refused and written to adult_keyword_misses. Through the worker pool. A name already
-        resolved is skipped (unless refresh: then names that do not resolve any more are marked enabled=0, never deleted)."""
+        """Each name -> /search/keyword. 2.39.0 took only an exact match (lower case). 2.40.0 adult_tags_tolerant:
+        case, hyphens, spaces and punctuation are ignored (still taken by itself); a near match (singular / plural, a
+        letter or two) is NOT taken by itself: the 5 closest TMDB names are kept, and a button lets the admin pick one or
+        skip the tag. A name that resolves later is taken off the list of misses (2.39 never did); a refresh builds the
+        list again from scratch. Through the worker pool. A name already resolved is skipped (unless refresh: then names
+        that do not resolve any more are marked enabled=0, never deleted). Skipped names (adult_keyword_skip) are never
+        listed again."""
         from .fastpool import run_pool
         tmdb = tmdb or (self.hub.movies.tmdb() if getattr(self.hub, "movies", None) else None)
         if tmdb is None:
             return {"resolved": 0, "missed": 0, "skipped": True}
+        tolerant = _feat_on("adult_tags_tolerant")
         seed = seed or SEED
         have = {(r["name_en"] or "").lower(): r for r in self.keywords(enabled_only=False)}
+        skip = {r["name"].lower() for r in self.db.q("SELECT name FROM adult_keyword_skip")} if tolerant else set()
+        if refresh:
+            self.db.x("DELETE FROM adult_keyword_misses", mark_dirty=False)
+            self.db.x("DELETE FROM adult_keyword_cands", mark_dirty=False)
+        elif have:                                    # resolved since: never listed as missing again
+            for n in list(have):
+                self.db.x("DELETE FROM adult_keyword_misses WHERE lower(name)=?", (n,), mark_dirty=False)
         todo = []
         for tier, names in seed.items():
             for n in names:
-                if n.lower() in NEVER:
+                if n.lower() in NEVER or n.lower() in skip:
                     continue
                 if n.lower() in have and not refresh:
                     continue
                 todo.append((tier, n))
-        resolved, missed = [], []
+        resolved, missed, near = [], [], []
 
         async def one(item):
             tier, name = item
             data = await tmdb.get("/search/keyword", query=name)
-            hit = next((r for r in (data.get("results") or []) if (r.get("name") or "").lower() == name.lower()), None)
-            if hit and int(hit["id"]):
+            results = [r for r in (data.get("results") or []) if r.get("name") and int(r.get("id") or 0)]
+            hit = next((r for r in results if (r.get("name") or "").lower() == name.lower()), None)
+            if hit is None and tolerant:
+                hit = next((r for r in results if kw_key(r["name"]) == kw_key(name)), None)
+            if hit:
                 resolved.append((tier, name, int(hit["id"])))
-            else:
-                missed.append((tier, name))
+                return
+            missed.append((tier, name))
+            if tolerant and results:
+                near.append((tier, name, closest(name, results)))
 
         await run_pool(todo, one, workers=8)
         with self.db.batch():
@@ -214,18 +259,55 @@ class Adult:
                 self.db.x("INSERT INTO adult_keywords(id,name_en,name_he,tier,enabled,added_at) VALUES(?,?,?,?,1,?) "
                           "ON CONFLICT(id) DO UPDATE SET enabled=1, tier=excluded.tier, name_en=excluded.name_en",
                           (kid, name, "", tier, _now()), mark_dirty=False)
+                self.db.x("DELETE FROM adult_keyword_misses WHERE lower(name)=?", (name.lower(),), mark_dirty=False)
+                self.db.x("DELETE FROM adult_keyword_cands WHERE lower(name)=?", (name.lower(),), mark_dirty=False)
             for tier, name in missed:
                 self.db.x("INSERT OR REPLACE INTO adult_keyword_misses(name,tier,at) VALUES(?,?,?)", (name, tier, time.time()),
                           mark_dirty=False)
                 if refresh and name.lower() in have:                        # gone from TMDB: off, kept
                     self.db.x("UPDATE adult_keywords SET enabled=0 WHERE lower(name_en)=?", (name.lower(),), mark_dirty=False)
+            for tier, name, cands in near:
+                self.db.x("INSERT OR REPLACE INTO adult_keyword_cands(name,tier,cands,at) VALUES(?,?,?,?)",
+                          (name, tier, json.dumps(cands, ensure_ascii=False), time.time()), mark_dirty=False)
         if missed:
-            log.info("adult keywords without an exact match: %s", ", ".join(n for _t, n in missed))
+            log.info("adult keywords without a match: %s", ", ".join(n for _t, n in missed))
         self.db.meta_set(KW_AT_META, str(time.time()))
         return {"resolved": len(resolved), "missed": len(missed), "misses": [n for _t, n in missed]}
 
     def misses(self) -> list[dict]:
-        return [dict(r) for r in self.db.q("SELECT * FROM adult_keyword_misses ORDER BY tier, name")]
+        rows = self.db.q("SELECT rowid AS rid, * FROM adult_keyword_misses ORDER BY tier, name")
+        return [dict(r) for r in rows]
+
+    def candidates(self, name: str) -> list[dict]:
+        r = self.db.one("SELECT cands FROM adult_keyword_cands WHERE lower(name)=?", (name.lower(),))
+        try:
+            return json.loads(r["cands"]) if r else []
+        except ValueError:
+            return []
+
+    def pick_keyword(self, rid: int, kid: int) -> str:
+        """The admin chose a TMDB name for a missing tag. -> the tag's name ('' when the row is gone)."""
+        row = self.db.one("SELECT rowid AS rid, * FROM adult_keyword_misses WHERE rowid=?", (int(rid),))
+        if not row:
+            return ""
+        cand = next((c for c in self.candidates(row["name"]) if int(c["id"]) == int(kid)), None)
+        if cand is None:
+            return ""
+        self.db.x("INSERT INTO adult_keywords(id,name_en,name_he,tier,enabled,added_at) VALUES(?,?,?,?,1,?) "
+                  "ON CONFLICT(id) DO UPDATE SET enabled=1, tier=excluded.tier",
+                  (int(kid), row["name"], "", row["tier"], _now()))
+        self.db.x("DELETE FROM adult_keyword_misses WHERE rowid=?", (int(rid),))
+        self.db.x("DELETE FROM adult_keyword_cands WHERE lower(name)=?", (row["name"].lower(),))
+        return row["name"]
+
+    def skip_keyword(self, rid: int) -> str:
+        row = self.db.one("SELECT rowid AS rid, * FROM adult_keyword_misses WHERE rowid=?", (int(rid),))
+        if not row:
+            return ""
+        self.db.x("INSERT OR REPLACE INTO adult_keyword_skip(name,at) VALUES(?,?)", (row["name"], time.time()))
+        self.db.x("DELETE FROM adult_keyword_misses WHERE rowid=?", (int(rid),))
+        self.db.x("DELETE FROM adult_keyword_cands WHERE lower(name)=?", (row["name"].lower(),))
+        return row["name"]
 
     # ------------------------------------------------------------------ titles (ט.3)
     async def _discover(self, tmdb, strategy: int, kw: list[int], cert: tuple[str, str] | None) -> list[dict]:

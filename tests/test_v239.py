@@ -242,6 +242,13 @@ class EnrichPoolTests(unittest.TestCase):
 
 
 class ScanTests(unittest.TestCase):
+    def setUp(self):
+        # the server has Telethon: its real filters would make two marks (pv, doc). The fake clients here read
+        # one list, so the scan uses the single mark ("all") as it does without Telethon
+        p = mock.patch.dict(sys.modules, {"telethon.tl.types": None})
+        p.start()
+        self.addCleanup(p.stop)
+
     def make(self, n=1000, crash_at=None, flood_at=None):
         from app.tguser import manager as M
         hub = make_hub()

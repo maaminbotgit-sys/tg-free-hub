@@ -147,6 +147,10 @@ class StreamMixin:
             return 0
         placed = {r["source_id"] for r in self.db.q("SELECT source_id FROM vp_files WHERE tkey=? AND post=?", (tkey, pid))}
         srcs = self.sources([m["id"] for m in mem])
+        dd = getattr(self.hub, "dedupe", None)
+        if dd is not None and dd.on():                      # 2.40.0: twins never go out (and never make a block go again)
+            tw = dd.twins_among(tkey, [x["id"] for x in srcs]) - placed
+            srcs = dd.unique(t, [s for s in srcs if s["id"] not in tw], prefer=placed)
         todo = [s for s in srcs if s["id"] not in placed]
         post = self.db.one("SELECT * FROM vp_posts WHERE tkey=? AND movie_id=?", (tkey, pid))
         in_v = {r["source_id"] for r in self.db.q("SELECT source_id FROM vp_files WHERE tkey='v'")} if tkey != "v" else set()
@@ -258,36 +262,36 @@ class StreamMixin:
 
     async def _send_files(self, t: dict, pid: int, m: dict, files: list[dict], thread: int, bridge: bool, label: str) -> int:
         """Each file its own message, in order (the list is already sorted: episode, then quality). Runs of copies from
-        the same chat with rising message ids go in one copyMessages call (up to 100; keeps the order) when the target
-        has no topics; copyMessages takes no message_thread_id, so a forum gets copyMessage one by one."""
+        the same chat with rising message ids go in one copyMessages call (up to 100; keeps the order). 2.40.0: also
+        into a topic (copyMessages takes message_thread_id; the 2.39 note that it doesn't was wrong)."""
         tkey, chat = t["key"], t["chat_id"]
         plan = []                                           # (source, (from_chat, msg_id) | None)
         for s in files:
             src = None
             if tkey != "v":
-                r = self.db.one("SELECT chat_id, msg_id FROM vp_files WHERE tkey='v' AND source_id=?", (s["id"],))
-                if r:
-                    src = (r["chat_id"], r["msg_id"])
+                src = self.v_copy(s["id"])
             plan.append((s, src))
         n = 0
         i = 0
         while i < len(plan):
             s, src = plan[i]
             run = [plan[i]]
-            if src is not None and not thread and features.on("smart_posts"):
+            if src is not None and (not thread or features.on("vault_batch_copy")) and features.on("smart_posts"):
                 j = i + 1
                 while j < len(plan) and len(run) < 100 and plan[j][1] is not None and plan[j][1][0] == src[0] \
                         and plan[j][1][1] > run[-1][1][1]:
                     run.append(plan[j])
                     j += 1
             if len(run) > 1:
-                got = await self._copy_many(chat, src[0], [x[1][1] for x in run])
-                for (s2, _src2), mid in zip(run, got):
-                    if mid:
-                        self._file_row(tkey, s2, pid, chat, mid, label)
-                        n += 1
-                i += len(run)
-                continue
+                got = await self._copy_many(chat, src[0], [x[1][1] for x in run], thread)
+                if got is not None:
+                    for (s2, _src2), mid in zip(run, got):
+                        if mid:
+                            self._file_row(tkey, s2, pid, chat, mid, label)
+                            n += 1
+                    i += len(run)
+                    continue
+                run = [plan[i]]                           # the batch was taken back: this file goes alone
             try:
                 mid = await self._copy_file(t, s, 0, thread, bridge, m)
             except Exception as e:  # noqa: BLE001
@@ -305,22 +309,30 @@ class StreamMixin:
         self.db.x("INSERT OR REPLACE INTO vp_files(tkey,source_id,movie_id,post,chat_id,msg_id,label,added) VALUES(?,?,?,?,?,?,?,?)",
                   (tkey, s["id"], s["movie_id"], pid, chat, mid, label, time.time()), mark_dirty=False)
 
-    async def _copy_many(self, chat: int, from_chat: int, ids: list[int]) -> list[int]:
+    async def _copy_many(self, chat: int, from_chat: int, ids: list[int], thread: int = 0) -> list[int] | None:
+        """-> the new ids in order, or None: Telegram skipped one (which one is unknown), so what it did copy is
+        deleted again and the files go one by one (never a copy without its record)."""
         await self._check_owner_only(chat)
         await self._pace(chat)
         await self.global_bucket.acquire()
+        p = {"chat_id": chat, "from_chat_id": from_chat, "message_ids": ids, "disable_notification": True}
+        if thread:
+            p["message_thread_id"] = thread
         try:
-            r = await self.hub.tg.call("copyMessages", chat_id=chat, from_chat_id=from_chat, message_ids=ids,
-                                       disable_notification=True)
+            r = await self.hub.tg.call("copyMessages", **p)
         except TGError as e:
             if e.code == 429 and e.retry_after and e.retry_after <= 300:
                 await asyncio.sleep(e.retry_after + 0.5)
-                r = await self.hub.tg.call("copyMessages", chat_id=chat, from_chat_id=from_chat, message_ids=ids,
-                                           disable_notification=True)
+                r = await self.hub.tg.call("copyMessages", **p)
             else:
                 raise
         out = [int((x or {}).get("message_id") or 0) for x in (r or [])] if isinstance(r, list) else []
-        return out + [0] * (len(ids) - len(out))
+        if len(out) == len(ids) and all(out):
+            return out
+        got = [m for m in out if m]
+        if got:
+            await self._delete_many(chat, got)
+        return None
 
     # ------------------------------------------------------------------ headers of genres / categories
     def head_label(self, t: dict, mid: int) -> str:

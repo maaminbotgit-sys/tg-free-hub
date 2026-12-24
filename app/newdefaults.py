@@ -80,12 +80,14 @@ V234_NEW = ("home_groups_tab custom_categories genre_combo actor_pages phone_cat
             "genre_mirror").split()
 V235_NEW = ["identify_media", "apk_native_player"]
 V239_NEW = ["tmdb_genres_live", "adult_module", "smart_posts", "quality_order_dir", "vault_posts_channel", "send_all_catalog", "genre_channel", "scan_select", "image_pool"]
+V240_NEW = ["vault_speed", "vault_smart_dedupe", "caption_links_clean", "vault_parallel", "vault_batch_copy", "vault_bulk_forward", "quality_real", "scan_unified", "scan_takeout", "scan_auto_method", "scan_range_split", "adult_tags_tolerant"]
 STEPS: list[tuple[str, list[str]]] = [("defaults:2.31.0", V231_SWITCHES + V231_NEW), ("defaults:2.32.0", V232_NEW),
                                       ("defaults:2.33.0", V233_NEW), ("defaults:2.34.0", V234_NEW), ("defaults:2.35.0", V235_NEW),
-                                      ("defaults:2.39.0", V239_NEW)]
+                                      ("defaults:2.39.0", V239_NEW), ("defaults:2.40.0", V240_NEW)]
 ALL_ON = [k for _m, keys in STEPS for k in keys]
 
 GROUPS = [
+    ("v240", "🆕 2.40.0: כפולים, מהירות ומחסנים", "בלי כפולים, כיתובים בלי קישורים, 🐢/⚡/🚀, שליחה במקביל, סריקה מלאה במסך אחד, תגיות מבוגרים", V240_NEW),
     ("v239", "🆕 2.39.0: ז'אנרים, מבוגרים, פוסטים חכמים", "כל ז'אנרי TMDB, פוסטים עם לוגו, שליחת הקטלוג, ערוץ ז'אנרים, סריקה מהירה", V239_NEW),
     ("v235", "🆕 2.35.0: זיהוי ונגן מלא", "איזה סרט זה (תמונה או סרטון), הנגן המלא באפליקציית האנדרואיד", V235_NEW),
     ("v234", "🆕 2.34.0: מחסן, ז'אנרים, שחקנים", "פוסטים במחסן, מדבקות, העתקה ברקע, קטגוריות, שילוב ז'אנרים, עמוד שחקן, עותק בטלפון", V234_NEW),

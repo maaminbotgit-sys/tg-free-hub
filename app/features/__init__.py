@@ -178,7 +178,9 @@ LIVE = {"feature_flags_core", "title_clean_extra", "title_split_dual", "search_t
         # 2.35.0: identifying a movie, the full player in the Android app
         "identify_media", "apk_native_player",
         # 2.39.0: every TMDB genre, the adult module, smart posts, sending the whole catalog, genre channels, scans
-        "tmdb_genres_live", "adult_module", "smart_posts", "quality_order_dir", "vault_posts_channel", "send_all_catalog", "genre_channel", "scan_select", "image_pool"}
+        "tmdb_genres_live", "adult_module", "smart_posts", "quality_order_dir", "vault_posts_channel", "send_all_catalog", "genre_channel", "scan_select", "image_pool",
+        # 2.40.0: smart duplicates, captions without links, speed, parallel sending, full scans, adult tags
+        "vault_speed", "vault_smart_dedupe", "caption_links_clean", "vault_parallel", "vault_batch_copy", "vault_bulk_forward", "quality_real", "scan_unified", "scan_takeout", "scan_auto_method", "scan_range_split", "adult_tags_tolerant"}
 # bugs that were fixed in the code itself (no switch needed)
 FIXED = {"bug_unused_imports", "bug_fstring_noplace",
          # 2.23.0 - wave 8 (part D): fixed in the code itself, tests, CI and developer files
@@ -239,6 +241,8 @@ CFG_DEFAULTS = {
     "subs_opensubtitles": {"api_key": "", "username": "", "password": ""},
     # 2.34.0
     "vault_bg_copy": {"per_day": 150, "per_round": 15, "per_refresh": 40, "every_min": 10, "gap": 6},
+    "vault_speed": {"preset": "fast", "max_per_day": 20000},                  # 2.40.0
+    "vault_smart_dedupe": {"similar": 60, "edit_gap": 1.2, "account_edit_gap": 2.5},
     # 2.39.0
     "quality_order_dir": {"dir": "asc"},
 }

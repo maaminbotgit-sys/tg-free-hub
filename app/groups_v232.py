@@ -378,6 +378,9 @@ class GroupsUI:
 
     async def command(self, uid: int, chat: int, cmd: str, rest: str) -> None:
         if cmd == "/fullscan":
+            ss = getattr(self.hub, "scan_select", None)
+            if ss is not None and features.on("scan_unified"):        # 2.40.0: one screen for full scans
+                return await ss.screen(chat)
             return await self.fullscan_screen(chat)
         if cmd == "/autojoin":
             if rest.startswith(("http", "t.me")):

@@ -310,6 +310,10 @@ class Bot:
             return await self.adult_ui.callback(cb)
         if data.startswith("gc:") and self.hub.is_admin(uid):          # 2.39.0 (ד): a genre channel
             return await self.hub.genre_channel.callback(uid, chat, data, cb["id"], (cb.get("message") or {}).get("message_id"))
+        if data.startswith("sp:") and self.hub.is_admin(uid):          # 2.40.0: the speed (🐢 / ⚡ / 🚀)
+            return await self.hub.speed.callback(uid, chat, data, cb["id"], (cb.get("message") or {}).get("message_id"))
+        if data.startswith("dd:") and self.hub.is_admin(uid):          # 2.40.0: twins and links in the storage targets
+            return await self.hub.dedupe.callback(uid, chat, data, cb["id"], (cb.get("message") or {}).get("message_id"))
         if data.startswith("ss:") and self.hub.is_admin(uid):          # 2.39.0 (ו): groups to scan
             return await self.hub.scan_select.callback(uid, chat, data, cb["id"], (cb.get("message") or {}).get("message_id"))
         if data.startswith("sa:") and self.hub.is_admin(uid):          # 2.39.0 (ה): send the whole catalog
@@ -950,9 +954,15 @@ class Bot:
         if cmd == "/copystatus" and admin and features.on("vault_bg_copy"):   # 2.34.0: the background copy
             vc = self.hub.vault_copy
             w = vc.waiting()
+            sp = self.hub.speed
             return await self._send(chat, f"📥 העתקה ברקע למחסן\nהיום הועתקו {vc.used_today():,} · נשארו היום {vc.left_today():,}\n"
                                           f"ממתינים: {w['titles']:,} כותרים · {w['songs']:,} שירים\n"
+                                          f"מהירות: {sp.label()} (‎/speed)\n"
                                           "התקרה היומית: ⚙️ ניהול ← 🧩 תכונות ← vault_bg_copy.")
+        if cmd == "/speed" and admin and features.on("vault_speed"):     # 2.40.0
+            return await self.hub.speed.show(chat)
+        if cmd == "/dedupe" and admin and (features.on("vault_smart_dedupe") or features.on("caption_links_clean")):
+            return await self.hub.dedupe.show(chat)
         if cmd == "/subsgroups" and admin:                             # 2.33.0 subs_groups: where to ask for subtitles
             return await self._subs_groups(chat, rest)
         if cmd == "/running" and admin:                                # 2.31.0 running_card

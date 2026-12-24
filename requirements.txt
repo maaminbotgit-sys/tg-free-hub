@@ -9,3 +9,4 @@ telethon             # the account reader, and (2.31.0) uploads of up to 2GB wit
 mutagen==1.47.0      # 2.33.0: lyrics inside downloaded songs (USLT/SYLT, ©lyr, LYRICS); ffmpeg is the fallback
 orjson               # 2.39.0: faster JSON from Telegram (optional: the standard json without it)
 h2                   # 2.39.0: HTTP/2 to Telegram and TMDB through httpx (optional)
+# cryptg             # 2.40.0: installed in the Dockerfile as optional (fast encryption for Telethon)

@@ -6,11 +6,19 @@ vault_bg_copy  what someone asked for or watched is copied at once (TitlePosts.t
                groups the bot isn't in go through the account (bridge), slowly and under the governor.
 vault_songs    every song found in the music groups goes to 🎵 with its cover, artist and album (and year when known);
                what was played first, the rest in the background. Sets and mixes get a thread of their own in 🎵.
+2.40.0         twins (vault_dedupe) count as placed. The round's size and pace follow the speed (🐢 / ⚡ / 🚀) and 📣 shows
+               the real rate. vault_bulk_forward (🚀 only): the SEPARATE scanning account forwards up to 100 files from
+               a source group straight into the storage group's topic in one request (messages.forwardMessages with
+               top_msg_id, drop_author, drop_media_captions); it starts at a medium pace and goes up while Telegram is
+               quiet, slows down on FloodWait and stops everything on PEER_FLOOD (app/speed.py). Its captions (title,
+               episode, quality, name, without links) are written afterwards by the same account, at an editing pace.
+               Never the personal account; nothing is deleted or changed in the source groups.
 """
 from __future__ import annotations
 
 import asyncio
 import logging
+import random
 import time
 
 from . import features
@@ -31,6 +39,7 @@ class VaultCopy:
             self.db.conn.executescript(SCHEMA)
             self.db.conn.commit()
         self._task: asyncio.Task | None = None
+        self._fwd_miss: set[int] = set()        # 🚀: sources that didn't arrive by forwarding (the usual way for them)
 
     # ------------------------------------------------------------------ the daily ceiling
     def _day(self) -> str:
@@ -42,8 +51,35 @@ class VaultCopy:
     def _use(self, n: int) -> None:
         self.db.meta_set(f"vcopy:{self._day()}", str(self.used_today() + n))
 
+    def per_day(self) -> int:
+        """🐢 / ⚡: the daily ceiling from the settings. 🚀 with the scanning account: its own, much higher one."""
+        sp = getattr(self.hub, "speed", None)
+        if sp is not None and features.on("vault_bulk_forward") and sp.bulk_forward_ok():
+            return sp.max_per_day()
+        return int(features.cfg("vault_bg_copy", "per_day", 300) or 300)
+
     def left_today(self) -> int:
-        return max(0, int(features.cfg("vault_bg_copy", "per_day", 300) or 300) - self.used_today())
+        return max(0, self.per_day() - self.used_today())
+
+    def placed_v(self) -> set[int]:
+        """What is in the storage group, and twins of it (never sent: 2.40.0)."""
+        placed = {r["source_id"] for r in self.db.q("SELECT source_id FROM vp_files WHERE tkey='v'")}
+        dd = getattr(self.hub, "dedupe", None)
+        if dd is not None:
+            placed |= dd.twins("v")
+        return placed
+
+    def pace(self) -> dict:
+        """How big a background round is and how long between rounds, by the speed."""
+        per_round = int(features.cfg("vault_bg_copy", "per_round", 20) or 20)
+        every = float(features.cfg("vault_bg_copy", "every_min", 10) or 10)
+        sp = getattr(self.hub, "speed", None)
+        p = sp.preset() if sp is not None and features.on("vault_speed") else "slow"
+        if p == "max":
+            return {"per_round": max(per_round, 600), "every_min": 1.0, "gap": 1.0}
+        if p == "fast":
+            return {"per_round": max(per_round, 120), "every_min": max(1.0, every / 4), "gap": 2.0}
+        return {"per_round": per_round, "every_min": every, "gap": float(features.cfg("vault_bg_copy", "gap", 4) or 4)}
 
     def waiting(self) -> dict:
         """How many titles and songs still wait to be copied into the storage group."""
@@ -51,7 +87,7 @@ class VaultCopy:
         t = posts.target("v")
         if t is None:
             return {"titles": 0, "songs": 0}
-        placed = {r["source_id"] for r in self.db.q("SELECT source_id FROM vp_files WHERE tkey='v'")}
+        placed = self.placed_v()
         rows = self.db.q("SELECT s.id, s.movie_id FROM movie_sources s JOIN movies m ON m.id=s.movie_id WHERE m.hidden=0 AND m.rflags=0")
         titles = {r["movie_id"] for r in rows if r["id"] not in placed}
         songs = self.db.one("SELECT COUNT(*) c FROM music_tracks WHERE status='ready' AND file_id!='' AND id NOT IN "
@@ -70,7 +106,7 @@ class VaultCopy:
         done = 0
         r = await posts.run_queue(limit=50, bridge=budget > 0)          # asked-for and changed titles first
         done += r["files"]
-        placed = {x["source_id"] for x in self.db.q("SELECT source_id FROM vp_files WHERE tkey='v'")}
+        placed = self.placed_v()
         rows = self.db.q("SELECT DISTINCT m.id FROM movies m JOIN movie_sources s ON s.movie_id=m.id WHERE m.hidden=0 AND m.rflags=0 "
                          "ORDER BY m.send_count DESC, m.added DESC LIMIT 2000")
         bridge_ok = self.hub.tguser.configured()
@@ -91,7 +127,7 @@ class VaultCopy:
             if progress and n:
                 progress(done)
             if n and bridge_ok:
-                await asyncio.sleep(float(features.cfg("vault_bg_copy", "gap", 4) or 4))    # gentle on the account
+                await asyncio.sleep(self.pace()["gap"])                                  # gentle on the account
         if done < budget and features.on("vault_songs"):
             done += await self.songs(budget - done)
         self._use(done)
@@ -157,7 +193,7 @@ class VaultCopy:
                 await self.round()
             except Exception as e:  # noqa: BLE001
                 log.warning("bg copy round: %s", e)
-            await asyncio.sleep(int(features.cfg("vault_bg_copy", "every_min", 10) or 10) * 60)
+            await asyncio.sleep(self.pace()["every_min"] * 60)
 
     async def round(self) -> int:
         """One background round: changed titles in every group, then the next files for the storage group."""
@@ -175,13 +211,124 @@ class VaultCopy:
         if not (features.on("vault_bg_copy") and posts.target("v") is not None):
             r = await posts.run_queue(limit=30, bridge=False)            # only what the bot can already copy
             return r["files"]
-        per_round = int(features.cfg("vault_bg_copy", "per_round", 20) or 20)
-        got = await self.run_batch(per_round)
+        t0 = time.monotonic()
+        got = await self.run_batch(self.pace()["per_round"])
         if got:
             w = self.waiting()
             v = self.hub.vault
-            await v.news(f"📥 העתקה ברקע למחסן: הועתקו עכשיו {got:,} קבצים · היום {self.used_today():,} מתוך "
-                         f"{int(features.cfg('vault_bg_copy', 'per_day', 300) or 300):,}\n"
+            mins = max(time.monotonic() - t0, 1.0) / 60
+            sp = getattr(self.hub, "speed", None)
+            speed = f" · מהירות {sp.label()}" if sp is not None and features.on("vault_speed") else ""
+            await v.news(f"📥 העתקה למחסנים: הועתקו עכשיו {got:,} קבצים · קצב אמיתי {got / mins:,.0f} בדקה{speed}\n"
+                         f"היום {self.used_today():,} מתוך {self.per_day():,}\n"
                          f"ממתינים: {w['titles']:,} כותרים · {w['songs']:,} שירים", key="bgcopy")
         return got
+
+    # ------------------------------------------------------------------ 🚀 the scanning account forwards in batches
+    def bulk_ok(self, t: dict) -> bool:
+        sp = getattr(self.hub, "speed", None)
+        return (t.get("key") == "v" and t.get("layout") != "stream" and features.on("vault_bulk_forward")
+                and sp is not None and sp.bulk_forward_ok() and self.left_today() > 0)
+
+    def _skip_until(self, chat: int) -> float:
+        try:
+            return float(self.db.meta_get(f"bulk:skip:{chat}", "0") or 0)
+        except ValueError:
+            return 0.0
+
+    def skip_chat(self, chat: int, hours: float = 6) -> None:
+        self.db.meta_set(f"bulk:skip:{chat}", str(time.time() + hours * 3600))
+
+    def can_forward_from(self, chat: int) -> bool:
+        return self._skip_until(chat) < time.time()
+
+    @staticmethod
+    def _forward_request(**kw):
+        from telethon.tl.functions.messages import ForwardMessagesRequest
+        return ForwardMessagesRequest(**kw)
+
+    async def forward_run(self, t: dict, run: list[dict], thread: int, captions: list[str]) -> list[tuple] | None:
+        """Up to 100 files of ONE source group (rising message ids) into the storage group's topic, in one request of
+        the scanning account. -> [(source, new message id)] for what arrived, or None (the files go the usual way)."""
+        sp = self.hub.speed
+        su = self.hub.g2.scan_user
+        src_chat = int(run[0]["chat_id"])
+        try:
+            c = await su.client()
+            from_peer = await su.peer(src_chat)
+            to_peer = await su.peer(t["chat_id"])
+        except Exception as e:  # noqa: BLE001 - the scanning account isn't in one of the groups
+            log.info("bulk forward: no access (%s): %s", src_chat, e)
+            self.skip_chat(src_chat)
+            await self._tell_once(f"bulk_access:{t['chat_id']}",
+                                  "🚀 חשבון הסריקה לא נמצא בקבוצת המחסן או בקבוצת המקור, ולכן הקבצים עוברים בדרך הרגילה. "
+                                  "כדי להעביר בבת אחת, צריך להוסיף את חשבון הסריקה לקבוצת המחסן כחבר שיכול לשלוח הודעות.")
+            return None
+        ramp = sp.ramp()
+        await asyncio.sleep(float(ramp.get("pause", 20)))
+        ids = [int(s["msg_id"]) for s in run]
+        rnd = [random.getrandbits(62) for _ in ids]
+        kw = {"from_peer": from_peer, "id": ids, "to_peer": to_peer, "random_id": rnd, "silent": True,
+              "drop_author": True, "drop_media_captions": True}
+        if thread:
+            kw["top_msg_id"] = int(thread)
+        try:
+            res = await c(self._forward_request(**kw))
+        except Exception as e:  # noqa: BLE001
+            from .speed import is_restricted
+            from .tguser.governor import flood_of
+            secs = flood_of(e)
+            if secs is not None:
+                sp.ramp_flood(int(secs))
+                log.info("bulk forward: FloodWait %ss", secs)
+                return None
+            if is_restricted(e):
+                await sp.restricted("העברה מרובה מחשבון הסריקה")
+                return None
+            name = type(e).__name__
+            if "Forward" in name or "Protected" in name or "noforwards" in str(e).lower():
+                self.skip_chat(src_chat, hours=24 * 30)               # protected content: never by forwarding
+            else:
+                self.skip_chat(src_chat, hours=1)
+            log.info("bulk forward %s: %s", src_chat, e)
+            return None
+        mapping: dict[int, int] = {}
+        for u in getattr(res, "updates", None) or []:
+            if type(u).__name__ == "UpdateMessageID":
+                mapping[int(getattr(u, "random_id", 0))] = int(getattr(u, "id", 0))
+        sp.ramp_ok()
+        out = []
+        dd = getattr(self.hub, "dedupe", None)
+        for s, r, cap in zip(run, rnd, captions):
+            mid = mapping.get(r, 0)
+            if not mid:
+                continue                                  # gone from the source group: the usual way next round
+            out.append((s, mid))
+            if dd is not None and cap:
+                dd.queue_caption(t["chat_id"], mid, cap, by="scan")
+        self._use_fwd(len(out))
+        if dd is not None and out:
+            dd.start()
+        return out
+
+    def fwd_missed(self, ids) -> None:
+        self._fwd_miss |= {int(i) for i in ids}
+
+    def was_missed(self, sid: int) -> bool:
+        return int(sid) in self._fwd_miss
+
+    def _use_fwd(self, n: int) -> None:
+        k = f"vfwd:{self._day()}"
+        self.db.meta_set(k, str(int(self.db.meta_get(k, "0") or 0) + n))
+
+    async def _tell_once(self, key: str, text: str) -> None:
+        if self.db.meta_get(f"told:{key}", ""):
+            return
+        self.db.meta_set(f"told:{key}", str(time.time()))
+        v = getattr(self.hub, "vault", None)
+        if v is not None and v.ready():
+            try:
+                await v.news(text, key=key)
+            except Exception:  # noqa: BLE001
+                pass
 

@@ -138,6 +138,9 @@ class Movies:
         self._copying.add(file_row)
         tg = self.hub.tg
         caption = (title or r["name"])[:900]
+        if _feat_on("caption_links_clean"):                 # 2.40.0: the words stay, the links go
+            from ..caption_clean import clean_for_send
+            caption = clean_for_send(caption, r["name"])
         try:
             try:
                 res = await tg.call("copyMessage", chat_id=st["id"], from_chat_id=r["chat_id"], message_id=r["message_id"],
@@ -832,6 +835,9 @@ class Movies:
                 gs = [g for g in gs if int(g["chat_id"]) in want]
             state["groups"] = len(gs)
             n_par = speed("scan_parallel", int(_feat_cfg("scan_parallel", "n", 4) or 4))
+            sp = getattr(self.hub, "speed", None)
+            if sp is not None and _feat_on("vault_speed"):             # 2.40.0: the speed decides (🐢 2 · ⚡ 4 · 🚀 6)
+                n_par = sp.scan_parallel(n_par)
             lim = AdaptiveLimit(start=min(2, n_par), ceiling=n_par, grow_after=3)
             self.db.media_updated = 0
             fn = tgu.scan_media
@@ -851,6 +857,12 @@ class Movies:
                     kw["on_batch"] = on_batch
                 if "full" in params and full_scan:
                     kw["full"] = True
+                if "auto" in params and _feat_on("scan_auto_method"):      # 2.40.0: the faster way for each group
+                    kw["auto"] = True
+                if "split" in params and sp is not None and _feat_on("scan_range_split"):
+                    kw["split"] = sp.split_ranges()
+                if "takeout" in params and sp is not None and sp.takeout_ok():
+                    kw["takeout"] = True
                 async with lim:
                     try:
                         await fn(g["chat_id"], progress=lambda k: tick(), **kw)

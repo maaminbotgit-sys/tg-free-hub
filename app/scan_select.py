@@ -1,4 +1,6 @@
 """2.39.0 (section ו): ⚙️ ניהול ← 👥 קבוצות ← 🔍 בחירת קבוצות לסריקה.
+2.40.0 (scan_unified): this is "🔍 סריקה מלאה", the one screen for full scans (/fullscan opens it too): the speed
+(🐢 / ⚡ / 🚀), the export mode (takeout), and for each group that is being read its percent, real rate and time left.
 
 Every group with ✅ for each, how many files are known and when it was last scanned. The storage group and the adult
 vault are tagged and shown first (the adult vault is never picked as a source by default). ☑️ all / ❎ none,
@@ -14,6 +16,7 @@ import json
 import logging
 import time
 
+from . import features
 from .telegram import TGError
 
 log = logging.getLogger("scan.select")
@@ -98,8 +101,27 @@ class ScanSelect:
         rows.append([_b("🔍 סרוק את הנבחרות מההתחלה עד הסוף", "ss:full")])
         rows.append([_b("⏩ רק חדשים", "ss:new")])
         rows.append([_b(("✅" if self.auto() else "⬜") + " אחרי הסריקה: עדכן קטלוג אוטומטית", f"ss:auto:{page}")])
+        sp = getattr(self.hub, "speed", None)
+        unified = features.on("scan_unified") and sp is not None
+        if unified:
+            cur = sp.preset()
+            rows.append([_b(("• " if cur == k else "") + f"{e} {n}", f"ss:sp:{k}:{page}") for k, (e, n) in
+                         (("slow", ("🐢", "בטוח")), ("fast", ("⚡", "מהיר")), ("max", ("🚀", "מקסימום")))])
+            if features.on("scan_takeout"):
+                rows.append([_b(("✅" if sp.takeout_on() else "⬜") + " מצב ייצוא (takeout): קריאה מהירה של היסטוריה",
+                                f"ss:to:{page}")])
+            rows.append([_b("🔄 רענון", f"ss:p:{page}")])
         rows.append([_b("⬅️ חזרה", "ad:back")])
-        text = f"👥 בחירת קבוצות לסריקה · נבחרו {len(ch & {g['chat_id'] for g in gs})} מתוך {len(gs)}\n(שם · קבצים ידועים · סריקה אחרונה)"
+        head = "🔍 סריקה מלאה" if unified else "👥 בחירת קבוצות לסריקה"
+        text = f"{head} · נבחרו {len(ch & {g['chat_id'] for g in gs})} מתוך {len(gs)}\n(שם · קבצים ידועים · סריקה אחרונה)"
+        if unified:
+            live = self.live_lines(gs)
+            text += f"\nמהירות: {sp.label()}" + (" · מצב ייצוא" if sp.takeout_ok() else "")
+            if live:
+                text += "\n\n" + "\n".join(live)
+            if self.db.meta_get("takeout:delay_until", "") and not sp.takeout_ok() and sp.takeout_on():
+                text += ("\n\n⏳ טלגרם עוד לא אישרה מצב ייצוא, אז הסריקה רצה בדרך הרגילה. אפשר לאשר בטלגרם בהודעה "
+                         "שהגיעה מ-Telegram על בקשת ייצוא נתונים.")
         if edit:
             try:
                 await self.hub.tg.call("editMessageText", chat_id=chat, message_id=edit, text=text, reply_markup={"inline_keyboard": rows})
@@ -109,11 +131,38 @@ class ScanSelect:
                     return
         await self.hub.tg.send_message(chat, text, reply_markup={"inline_keyboard": rows})
 
+    def live_lines(self, gs: list[dict]) -> list[str]:
+        """Each group being read now (or in the last 10 minutes): percent, real rate and time left."""
+        names = {g["chat_id"]: g["title"] for g in gs}
+        out = []
+        for cid, title in names.items():
+            raw = self.db.meta_get(f"scan_pos:{cid}", "")
+            if not raw:
+                continue
+            try:
+                p = json.loads(raw)
+            except ValueError:
+                continue
+            if time.time() - float(p.get("at", 0)) > 600 or not p.get("newest"):
+                continue
+            top, newest, top0 = int(p.get("top", 0)), int(p["newest"]), int(p.get("top0", 0))
+            pct = min(100, int(top * 100 / max(1, newest)))
+            el = max(1.0, float(p.get("at", 0)) - float(p.get("t0", p.get("at", 0)) or 0))
+            ids_rate = (top - top0) / el
+            eta = ""
+            if ids_rate > 0 and top < newest:
+                m = (newest - top) / ids_rate / 60
+                eta = f" · עוד כ-{int(m)} דק׳" if m < 120 else f" · עוד כ-{m / 60:.1f} שע׳"
+            how = " · היסטוריה" if p.get("how") == "history" else ""
+            out.append(f"• {esc(title)[:28]}: {pct}% · {float(p.get('rate', 0)):,.0f} קבצים/ש׳{eta}{how}")
+        return out[:10]
+
     def reset_marks(self, ids) -> int:
         n = 0
         for cid in ids:
-            for tag in ("pv", "doc", "all"):
+            for tag in ("pv", "doc", "all", "hist"):
                 self.db.meta_set(f"media_scan:{int(cid)}:{tag}", "0")
+                self.db.meta_set(f"media_scan_plan:{int(cid)}:{tag}", "")      # 2.40.0: ranges start again too
                 n += 1
         return n
 
@@ -177,6 +226,19 @@ class ScanSelect:
             return await self.screen(chat, page, edit=msg_id)
         if act == "p":
             await tg.call("answerCallbackQuery", callback_query_id=cb_id)
+            return await self.screen(chat, page, edit=msg_id)
+        sp = getattr(self.hub, "speed", None)
+        if act == "sp" and len(p) > 2 and sp is not None:              # 2.40.0: the speed from this screen
+            if p[2] == "max" and sp.halted():
+                return await tg.call("answerCallbackQuery", callback_query_id=cb_id, show_alert=True,
+                                     text=f"🚀 חסום עוד כ-{sp.halt_left_h()} שעות, כי טלגרם הגבילה חשבון לאחרונה.")
+            sp.set_preset(p[2])
+            await tg.call("answerCallbackQuery", callback_query_id=cb_id, text=f"המהירות: {sp.label()}")
+            return await self.screen(chat, page, edit=msg_id)
+        if act == "to" and sp is not None:
+            self.db.meta_set(sp.TAKEOUT_META, "0" if sp.takeout_on() else "1")
+            await tg.call("answerCallbackQuery", callback_query_id=cb_id,
+                          text="מצב ייצוא פעיל: טלגרם עשויה לבקש אישור בהודעה ממנה" if sp.takeout_on() else "מצב ייצוא כבוי")
             return await self.screen(chat, page, edit=msg_id)
         if act in ("full", "new"):
             ids = sorted(self.chosen() & {g["chat_id"] for g in self.groups()})

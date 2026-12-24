@@ -213,6 +213,7 @@ def create_app(settings: Settings | None = None, client: httpx.AsyncClient | Non
             bg.append(asyncio.create_task(later(hub.groups.loop())))  # wave 7 A: scheduled scans, new groups
             bg.append(asyncio.create_task(later(hub.g2.loop())))      # 2.32.0: slow joins, dead groups
             bg.append(asyncio.create_task(later(hub.vault_copy.loop())))   # 2.34.0: posts and copies into the storage group
+            bg.append(asyncio.create_task(later(hub.dedupe.loop())))       # 2.40.0: twins and links cleaned, next to sending
             bg.append(asyncio.create_task(later(hub.v239.loop())))         # 2.39.0: genres, adult, backfill, resumes
             bg.append(asyncio.create_task(hub.perf.loop()))          # wave 8 B: guards, file checks, cache prune
             bg.append(asyncio.create_task(hub.more.loop()))          # wave 7 C: scheduled broadcasts

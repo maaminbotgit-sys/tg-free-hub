@@ -4,6 +4,8 @@ RUN apt-get update && apt-get install -y --no-install-recommends ffmpeg fonts-de
 WORKDIR /srv
 COPY requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt
+# 2.40.0: cryptg makes Telethon's encryption fast (scans and transfers). Optional: without a ready wheel the build goes on
+RUN pip install --no-cache-dir --only-binary=:all: cryptg || echo "cryptg: no ready wheel, Telethon works without it"
 COPY app app
 COPY web web
 # the whole project (without secrets and data, see .dockerignore): the code backup to GitHub reads it from here

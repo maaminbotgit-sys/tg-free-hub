@@ -4,6 +4,7 @@ SECURITY: a session string is a full login to your Telegram account. It is read 
 ENCRYPTED in the database (/setsession). Never put it in git. Use it only for groups you belong to.
 """
 import asyncio
+import json
 import time
 import logging
 import re
@@ -267,13 +268,18 @@ class TgUser:
     CHECKPOINT_EVERY = 5          # batches of 200 between two saves of where the scan is (b.1)
 
     async def scan_media(self, chat_id: int, progress=None, sleep=asyncio.sleep, on_flood=None, full: bool = False,
-                         on_batch=None) -> int:
+                         on_batch=None, takeout: bool = False, split: int = 1, auto: bool = False) -> int:
         """Read only the videos and files of a group (fast: Telegram filters on its side) and store their details.
         2.39.0 (b.1): no 1-second wait between requests (wait_time=0: FloodWait is handled as asked, flood_seconds);
         full pages; read from the OLDEST unread up (reverse), so the mark saved every few batches is always safe and a
         crash goes on from there, also in a scan of the whole history; the two filters (photos+videos, files) run
         together; each batch is one executemany in one transaction, off the event loop. on_flood(seconds) -> the
         seconds to wait (the caller's limiter shrinks); full=True starts from the beginning (the mark is reset first).
+        2.40.0: takeout=True reads through Telegram's export mode (looser limits for reading history; when Telegram
+        asks to wait before allowing it - TakeoutInitDelayError - the scan goes on the normal way at once); auto=True
+        picks the way per group (mostly media: the plain history in one pass, a few media among many messages: the two
+        filters); split=N reads a big group as N id ranges at the same time, each with its own saved place, so a
+        restart goes on from where every range stopped. The live place (top, newest, rate) is in meta scan_pos:<chat>.
         Returns how many rows changed."""
         c = await self.client()
         ent = await self.peer(chat_id)
@@ -286,21 +292,48 @@ class TgUser:
             filters = [("all", None)]
         db = self.hub.db
         totals = {"changed": 0, "seen": 0, "updated": 0}
+        if full:
+            for tag, _f in filters + [("hist", None)]:
+                db.meta_set(f"media_scan:{chat_id}:{tag}", "0")
+                db.meta_set(f"media_scan_plan:{chat_id}:{tag}", "")
+        newest = 0
+        if auto or split > 1:
+            newest = await self._newest_id(c, ent)
+        how = "filters"
+        if auto and filters[0][0] != "all" and newest:
+            how = await self._pick_way(chat_id, newest)
+        pos = {"t0": time.time(), "newest": newest, "how": how, "takeout": False,
+               "top0": min(int(db.meta_get(f"media_scan:{chat_id}:{t}", "0") or 0) for t, _f in filters)}
 
         def flush(batch):
             res = store.upsert_media(db, chat_id, batch, count=False)
             return res
 
-        async def one(tag, flt):
-            mark = f"media_scan:{chat_id}:{tag}"
-            if full:
-                db.meta_set(mark, "0")
-            top = int(db.meta_get(mark, "0") or 0)
+        def save_pos():
+            if newest:
+                tops = [int(db.meta_get(f"media_scan:{chat_id}:{t}", "0") or 0) for t, _f in filters]
+                el = max(1.0, time.time() - pos["t0"])
+                db.meta_set(f"scan_pos:{chat_id}", json.dumps({"top": min(tops) if tops else 0, "newest": newest,
+                                                               "top0": pos["top0"], "t0": pos["t0"],
+                                                               "seen": totals["seen"], "rate": round(totals["seen"] / el, 1),
+                                                               "how": pos["how"], "takeout": pos["takeout"], "at": time.time()}))
+
+        async def read(cl, tag, flt, lo, hi, mark):
+            """Messages lo < id <= hi (hi 0: to the end), oldest first, saving the place in `mark` as it goes."""
+            top = lo
             batch: list = []
             nb = 0
             while True:
+                kw = {"filter": flt, "min_id": top, "reverse": True, "wait_time": 0, "limit": None}
+                if hi:
+                    kw["max_id"] = hi + 1
                 try:
-                    async for m in c.iter_messages(ent, filter=flt, min_id=top, reverse=True, wait_time=0, limit=None):
+                    async for m in cl.iter_messages(ent, **kw):
+                        if hi and m.id > hi:
+                            break
+                        if flt is None and tag == "hist" and not (getattr(m, "media", None) or getattr(m, "photo", None)
+                                                                  or getattr(m, "document", None)):
+                            continue
                         msg = normalize_message(m, chat_id)
                         batch.append(msg)
                         totals["seen"] += 1
@@ -311,6 +344,7 @@ class TgUser:
                             nb += 1
                             if nb % self.CHECKPOINT_EVERY == 0:          # where it is: a crash goes on from here
                                 db.meta_set(mark, str(top))
+                                save_pos()
                             if progress:
                                 progress(totals["seen"])
                             if on_batch is not None:
@@ -321,13 +355,13 @@ class TgUser:
                 except Exception as e:  # noqa: BLE001
                     from .history import flood_seconds, is_transient
                     wait = flood_seconds(e)
-                    if wait is None and not is_transient(e):
-                        raise HistoryError(f"סריקת הקבצים נכשלה: {type(e).__name__}") from e
-                    if batch:
+                    if batch:                               # 2.40.0: what was read is kept even when the scan fails
                         part, batch = batch, []
                         totals["changed"] += await asyncio.to_thread(flush, part)
                         top = max([top] + [x.id for x in part])
                     db.meta_set(mark, str(top))
+                    if wait is None and not is_transient(e):
+                        raise HistoryError(f"סריקת הקבצים נכשלה: {type(e).__name__}") from e
                     w = float(wait if wait is not None else 10)
                     if on_flood is not None and wait is not None:
                         try:
@@ -340,13 +374,100 @@ class TgUser:
                 top = max([top] + [x.id for x in batch])
                 if on_batch is not None:
                     on_batch(len(batch))
+            if hi:
+                top = max(top, hi)                  # the whole range is read
             db.meta_set(mark, str(top))
+            return top
 
-        await asyncio.gather(*(one(tag, flt) for tag, flt in filters))
+        async def one(cl, tag, flt):
+            mark = f"media_scan:{chat_id}:{tag}"
+            top = int(db.meta_get(mark, "0") or 0)
+            plan_key = f"media_scan_plan:{chat_id}:{tag}"
+            try:
+                plan = json.loads(db.meta_get(plan_key, "") or "null")
+            except ValueError:
+                plan = None
+            if plan is None and split > 1 and newest and newest - top > self.SPLIT_MIN:
+                step = (newest - top) // split
+                edges = [top + k * step for k in range(split)] + [newest]
+                plan = {"ranges": [[edges[k], edges[k + 1]] for k in range(split)]}
+                db.meta_set(plan_key, json.dumps(plan))
+            if not plan:
+                await read(cl, tag, flt, top, 0, mark)
+                return
+            # every range from its own saved place, all at once; the main mark moves only when all of them are done
+            async def rng(k, lo, hi):
+                rmark = f"{mark}:r{k}"
+                start = max(lo, int(db.meta_get(rmark, str(lo)) or lo))
+                if start < hi:
+                    await read(cl, tag, flt, start, hi, rmark)
+            res = await asyncio.gather(*(rng(k, lo, hi) for k, (lo, hi) in enumerate(plan["ranges"])), return_exceptions=True)
+            errs = [e for e in res if isinstance(e, BaseException)]
+            if errs:                                  # every range stopped at a saved place first
+                raise errs[0]
+            last = plan["ranges"][-1][1]
+            for k in range(len(plan["ranges"])):
+                db.meta_set(f"{mark}:r{k}", "")
+            db.meta_set(plan_key, "")
+            db.meta_set(mark, str(last))
+            await read(cl, tag, flt, last, 0, mark)       # what came in while the ranges were read
+
+        async def run(cl):
+            if how == "history":                          # mostly media: one pass over everything, then both marks
+                start = min(int(db.meta_get(f"media_scan:{chat_id}:{t}", "0") or 0) for t, _f in filters)
+                db.meta_set(f"media_scan:{chat_id}:hist", str(max(start, int(db.meta_get(f"media_scan:{chat_id}:hist", "0") or 0))))
+                await one(cl, "hist", None)
+                top = int(db.meta_get(f"media_scan:{chat_id}:hist", "0") or 0)
+                for t, _f in filters:
+                    db.meta_set(f"media_scan:{chat_id}:{t}", str(max(top, int(db.meta_get(f"media_scan:{chat_id}:{t}", "0") or 0))))
+            else:
+                res = await asyncio.gather(*(one(cl, tag, flt) for tag, flt in filters), return_exceptions=True)
+                errs = [e for e in res if isinstance(e, BaseException)]
+                if errs:
+                    raise errs[0]
+
+        if takeout and hasattr(c, "takeout"):
+            try:
+                async with c.takeout(finalize=True, contacts=False, users=False, chats=False, megagroups=True, channels=True,
+                                     files=False) as tc:
+                    pos["takeout"] = True
+                    await run(tc)
+            except Exception as e:  # noqa: BLE001
+                if "TakeoutInitDelay" not in type(e).__name__ and "TAKEOUT_INIT_DELAY" not in str(e).upper():
+                    raise
+                secs = getattr(e, "seconds", 0) or 0
+                db.meta_set("takeout:delay_until", str(time.time() + float(secs or 3600)))
+                log.info("takeout not allowed yet (%ss): the normal way", secs)
+                pos["takeout"] = False
+                await run(c)
+        else:
+            await run(c)
+        save_pos()
         await asyncio.to_thread(store.recount, db, chat_id)
         db.meta_set(f"media_scan_at:{chat_id}", str(time.time()))
         self.last_scan = dict(totals)
         return totals["changed"]
+
+    SPLIT_MIN = 20000             # a group with more new message ids than this is read as several ranges (split)
+    HISTORY_RATIO = 0.6           # media / all messages above this: the plain history in one pass beats two filters
+
+    async def _newest_id(self, c, ent) -> int:
+        try:
+            got = await c.get_messages(ent, limit=1)
+            return int(getattr(got[0], "id", 0) or 0) if got else 0
+        except Exception:  # noqa: BLE001 - a client without it (tests) or a hiccup: no split, no auto
+            return 0
+
+    async def _pick_way(self, chat_id: int, newest: int) -> str:
+        """'history' when most messages carry media, else 'filters' (one request of counters)."""
+        try:
+            cnt = await self.counters(chat_id)
+        except Exception:  # noqa: BLE001
+            return "filters"
+        media = int(cnt.get("video", 0)) + int(cnt.get("doc", 0)) + int(cnt.get("photo", 0))
+        if newest and media / max(1, newest) >= self.HISTORY_RATIO:
+            return "history"
+        return "filters"
 
     async def scan_music(self, chat_id: int, progress=None, sleep=asyncio.sleep) -> list[dict]:
         """The song files of a group (Telegram filters them on its side, fast). Only new ones since the last scan.
@@ -408,7 +529,12 @@ class TgUser:
         msg = await c.get_messages(ent, ids=msg_id)
         if not msg or not getattr(msg, "media", None):
             raise TgUserError("ההודעה עם הקובץ כבר לא קיימת בקבוצה.")
-        caption = (tag + "\n" + (getattr(msg, "message", "") or ""))[:1000]
+        original = getattr(msg, "message", "") or ""
+        from .. import features
+        if features.on("caption_links_clean"):            # 2.40.0: the words stay, the links go (and hidden links)
+            from ..caption_clean import strip_links
+            original = strip_links(original)
+        caption = (tag + "\n" + original)[:1000]
         try:
             sent = await c.send_file(await self._bot_peer(), msg.media, caption=caption)
         except Exception as e:  # noqa: BLE001

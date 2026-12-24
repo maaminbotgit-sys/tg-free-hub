@@ -52,6 +52,7 @@ class Governor:
         self.floods = 0
         self._lock: asyncio.Lock | None = None
         self._lock_loop = None
+        self.on_restricted = None             # 2.40.0: async fn(where) - PEER_FLOOD / a restricted account (app/speed.py)
 
     def _get_lock(self) -> asyncio.Lock:
         loop = asyncio.get_running_loop()
@@ -130,6 +131,14 @@ class Governor:
                 except Exception as e:  # noqa: BLE001
                     secs = flood_of(e)
                     if secs is None:
+                        if gov.on_restricted is not None:        # 2.40.0: PEER_FLOOD stops every bulk transfer
+                            from ..speed import is_restricted
+                            if is_restricted(e):
+                                req = args[1] if len(args) > 1 else kwargs.get("request")
+                                try:
+                                    await gov.on_restricted(type(req).__name__ if req is not None else "")
+                                except Exception:  # noqa: BLE001
+                                    pass
                         raise
                     req = args[1] if len(args) > 1 else kwargs.get("request")
                     await gov.on_flood(secs, type(req).__name__ if req is not None else "")

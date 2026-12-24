@@ -114,6 +114,9 @@ class TitlePosts(StreamMixin):
         self.global_bucket = TokenBucket(30.0, burst=30)          # about 30 messages a second for the whole bot
         self._last: dict[int, float] = {}
         self._lock: asyncio.Lock | None = None
+        self._chat_locks: dict[int, asyncio.Lock] = {}          # 2.40.0: each chat its own pace (no global wait)
+        self._gaps: dict[int, float] = {}                         # 2.40.0: a measured pace for a chat after a 429
+        self._quiet: dict[int, int] = {}
         self._title_locks: dict[tuple, asyncio.Lock] = {}
         self._kick: asyncio.Task | None = None
         self._members: dict[int, tuple[float, int]] = {}
@@ -253,37 +256,84 @@ class TitlePosts(StreamMixin):
         except Exception as e:  # noqa: BLE001
             log.warning("posts queue: %s", e)
 
+    def parallel(self) -> bool:
+        """2.40.0 vault_parallel: every target has its own runner, all at the same time (not with 🐢)."""
+        sp = getattr(self.hub, "speed", None)
+        return features.on("vault_parallel") and (sp is None or sp.parallel_targets())
+
     async def run_queue(self, limit: int = 20, prio_only: bool = False, bridge: bool = False, progress=None) -> dict:
         done = {"titles": 0, "files": 0}
-        rows = self.db.q("SELECT * FROM vp_queue WHERE " + ("prio>0" if prio_only else "prio>=0") +     # (prio -1: "send everything")
-                         " ORDER BY prio DESC, pos, added LIMIT ?", (limit,))
-        for r in rows:
-            try:
-                n = await self.place_title(r["tkey"], r["movie_id"], bridge=bridge)
-            except PostsError as e:
-                log.info("posts %s/%s: %s", r["tkey"], r["movie_id"], e)
-                n = 0
-            self.db.x("DELETE FROM vp_queue WHERE tkey=? AND movie_id=?", (r["tkey"], r["movie_id"]), mark_dirty=False)
-            done["titles"] += 1
-            done["files"] += n
-            if progress:
-                progress(f"{done['titles']}/{len(rows)} כותרים · {done['files']} קבצים")
+        where = "prio>0" if prio_only else "prio>=0"                       # (prio -1: "send everything")
+        if self.parallel():
+            keys = [r["tkey"] for r in self.db.q(f"SELECT DISTINCT tkey FROM vp_queue WHERE {where}")]
+            per_target = [self.db.q(f"SELECT * FROM vp_queue WHERE {where} AND tkey=? ORDER BY prio DESC, pos, added LIMIT ?",
+                                    (k, limit)) for k in keys]
+        else:
+            per_target = [self.db.q(f"SELECT * FROM vp_queue WHERE {where} ORDER BY prio DESC, pos, added LIMIT ?", (limit,))]
+        total = sum(len(x) for x in per_target)
+
+        async def run_rows(rows):
+            for r in rows:
+                try:
+                    n = await self.place_title(r["tkey"], r["movie_id"], bridge=bridge)
+                except PostsError as e:
+                    log.info("posts %s/%s: %s", r["tkey"], r["movie_id"], e)
+                    n = 0
+                self.db.x("DELETE FROM vp_queue WHERE tkey=? AND movie_id=?", (r["tkey"], r["movie_id"]), mark_dirty=False)
+                done["titles"] += 1
+                done["files"] += n
+                if progress:
+                    progress(f"{done['titles']}/{total} כותרים · {done['files']} קבצים")
+
+        res = await asyncio.gather(*(run_rows(rows) for rows in per_target if rows), return_exceptions=True)
+        errs = [e for e in res if isinstance(e, BaseException)]
+        if errs:                                     # every target finished its own part first; then the error is raised
+            raise errs[0]
         return done
 
     # ================================================================== sending (20 a minute to a group)
     async def _pace(self, chat_id: int) -> None:
-        from . import vault as V
         if self._lock is None:
             self._lock = asyncio.Lock()
         v = getattr(self.hub, "vault", None)
         if v is not None and v.chat_id() == chat_id:
             await v._pace()                                         # the storage group: one pace with vault.news etc.
             return
-        async with self._lock:
-            wait = self._last.get(chat_id, 0) + V.SEND_GAP - time.monotonic()
+        lock = self._chat_locks.get(chat_id)
+        if lock is None:                                            # 2.40.0: a target never waits for another one's pace
+            lock = self._chat_locks[chat_id] = asyncio.Lock()
+        async with lock:
+            wait = self._last.get(chat_id, 0) + self.gap(chat_id) - time.monotonic()
             if wait > 0:
                 await asyncio.sleep(wait)
             self._last[chat_id] = time.monotonic()
+
+    def gap(self, chat_id: int) -> float:
+        """2.40.0: each target's own pace, measured: a 429 makes it slower (×1.5, up to 12 s), 40 quiet sends bring it
+        back down step by step (never under 20 a minute)."""
+        from . import vault as V
+        return self._gaps.get(chat_id, V.SEND_GAP)
+
+    def _gap_flood(self, chat_id: int, retry_after: int) -> None:
+        from . import vault as V
+        self._gaps[chat_id] = min(12.0, max(self.gap(chat_id) * 1.5, V.SEND_GAP + retry_after / 20))
+        self._quiet[chat_id] = 0
+
+    def _gap_ok(self, chat_id: int) -> None:
+        from . import vault as V
+        if chat_id not in self._gaps:
+            return
+        self._quiet[chat_id] = self._quiet.get(chat_id, 0) + 1
+        if self._quiet[chat_id] >= 40:
+            self._quiet[chat_id] = 0
+            g = max(V.SEND_GAP, self._gaps[chat_id] / 1.25)
+            if g <= V.SEND_GAP + 0.2:
+                self._gaps.pop(chat_id, None)
+            else:
+                self._gaps[chat_id] = g
+
+    def per_minute(self, chat_id: int) -> float:
+        return 60.0 / self.gap(chat_id)
 
     async def send(self, chat_id: int, method: str, **p) -> dict:
         if method.startswith(("send", "copy")):
@@ -291,9 +341,12 @@ class TitlePosts(StreamMixin):
             await self._pace(chat_id)
             await self.global_bucket.acquire()                # 2.39.0: about 30 a second for the whole bot
         try:
-            return await self.hub.tg.call(method, chat_id=chat_id, **p) or {}
+            r = await self.hub.tg.call(method, chat_id=chat_id, **p) or {}
+            self._gap_ok(chat_id)
+            return r
         except TGError as e:
             if e.code == 429 and e.retry_after and e.retry_after <= 300:   # exactly as long as asked (no fixed sleep)
+                self._gap_flood(chat_id, e.retry_after)
                 await asyncio.sleep(e.retry_after + 0.5)
                 return await self.hub.tg.call(method, chat_id=chat_id, **p) or {}
             raise
@@ -428,7 +481,7 @@ class TitlePosts(StreamMixin):
         return n
 
     async def _place(self, t: dict, pid: int, coll: dict | None, bridge: bool) -> int:
-        tkey, chat = t["key"], t["chat_id"]
+        tkey = t["key"]
         mem = self.members(t, pid)
         if not mem:
             return 0
@@ -436,7 +489,13 @@ class TitlePosts(StreamMixin):
         thread = self.thread_for(t, kind, mem[0]["id"])
         post = self.db.one("SELECT * FROM vp_posts WHERE tkey=? AND movie_id=?", (tkey, pid))
         placed = {r["source_id"] for r in self.db.q("SELECT source_id FROM vp_files WHERE tkey=? AND post=?", (tkey, pid))}
-        todo = [s for s in self.sources([m["id"] for m in mem]) if s["id"] not in placed]
+        dd = getattr(self.hub, "dedupe", None)
+        srcs_all = self.sources([m["id"] for m in mem])
+        if dd is not None:                                     # 2.40.0: a twin of a file that is there is never sent
+            placed |= dd.twins_among(tkey, [x["id"] for x in srcs_all])
+        todo = [s for s in srcs_all if s["id"] not in placed]
+        if dd is not None:
+            todo = dd.filter_twins(t, pid, todo)
         if tkey != "v":
             in_v = {r["source_id"] for r in self.db.q("SELECT source_id FROM vp_files WHERE tkey='v'")}
         else:
@@ -448,12 +507,41 @@ class TitlePosts(StreamMixin):
             post = await self._new_post(t, pid, mem, coll, thread)
         n = 0
         stickers = getattr(self.hub, "stickers", None)
-        for s in todo:
-            mi = next((i for i, m in enumerate(mem) if m["id"] == s["movie_id"]), 0)
+        batch_ok = self.batch_ok()
+        i = 0
+        while i < len(todo):
+            s = todo[i]
+            mi = next((k for k, m in enumerate(mem) if m["id"] == s["movie_id"]), 0)
             label = self.label_of(pid, mi, s, kind)
             parent = post["post_id"]
             if label:
                 parent = await self._separator(t, pid, label, post, thread, stickers)
+            vc = getattr(self.hub, "vault_copy", None)
+            if bridge and vc is not None and vc.bulk_ok(t):   # 2.40.0 🚀: the scanning account forwards a batch
+                run2 = self._bulk_run(t, todo, i, pid, mem, kind, label, vc)
+                if run2:
+                    caps = [self.file_caption(x, next((m for m in mem if m["id"] == x["movie_id"]), mem[0])) for x in run2]
+                    got2 = await vc.forward_run(t, run2, thread, caps)
+                    if got2 is not None:
+                        arrived = set()
+                        for s2, mid2 in got2:
+                            self._placed_row(t, s2, pid, mid2, label, kind)
+                            arrived.add(s2["id"])
+                            n += 1
+                        vc.fwd_missed(x["id"] for x in run2 if x["id"] not in arrived)
+                        i += len(run2)
+                        continue
+            if batch_ok:                                      # 2.40.0: up to 100 copies in one call, also into a topic
+                run = self._batch_run(t, todo, i, pid, mem, kind, label)
+                if len(run) > 1:
+                    got = await self._copy_batch(t, run, thread, mem)
+                    if got is not None:
+                        for s2, mid2 in got:
+                            self._placed_row(t, s2, pid, mid2, label, kind)
+                            n += 1
+                        i += len(run)
+                        continue
+            i += 1
             try:
                 mid = await self._copy_file(t, s, parent, thread, bridge, mem[mi])
             except PostsError as e:
@@ -461,15 +549,141 @@ class TitlePosts(StreamMixin):
                 continue
             if not mid:
                 continue
-            self.db.x("INSERT OR REPLACE INTO vp_files(tkey,source_id,movie_id,post,chat_id,msg_id,label,added) VALUES(?,?,?,?,?,?,?,?)",
-                      (tkey, s["id"], s["movie_id"], pid, chat, mid, label, time.time()), mark_dirty=False)
-            if tkey == "v":                                          # the stream reads it from here (2.33.0)
-                v = self.hub.vault
-                v._record("series" if kind == "series" else "movies", chat, mid, s["name"], s["size"], f"src:{s['id']}")
+            self._placed_row(t, s, pid, mid, label, kind)
             n += 1
         if n or not post["toc_id"]:
             await self._update_post(t, pid, mem, coll, thread)
         return n
+
+    def _placed_row(self, t: dict, s: dict, pid: int, mid: int, label: str, kind: str) -> None:
+        tkey, chat = t["key"], t["chat_id"]
+        self.db.x("INSERT OR REPLACE INTO vp_files(tkey,source_id,movie_id,post,chat_id,msg_id,label,added) VALUES(?,?,?,?,?,?,?,?)",
+                  (tkey, s["id"], s["movie_id"], pid, chat, mid, label, time.time()), mark_dirty=False)
+        if tkey == "v":                                              # the stream reads it from here (2.33.0)
+            v = self.hub.vault
+            v._record("series" if kind == "series" else "movies", chat, mid, s["name"], s["size"], f"src:{s['id']}")
+
+    # ================================================================== 2.40.0: batches of copies (⚡ / 🚀)
+    def batch_ok(self) -> bool:
+        sp = getattr(self.hub, "speed", None)
+        return features.on("vault_batch_copy") and (sp is None or sp.batch_copy())
+
+    def _batch_src(self, t: dict, s: dict) -> tuple[int, int, bool] | None:
+        """Where a copy of this file can come from in a batch: (chat, message, the caption there is the bot's own).
+        Only a copy whose caption is already the bot's own (the storage group's copy): a file from the library goes one
+        by one with its caption written in the same call, since a batch would need a second request (an edit) for each
+        caption, and Telegram counts every message of a batch toward the group's limit anyway."""
+        if t["key"] != "v":
+            r = self.v_copy(s["id"])
+            if r:
+                return r[0], r[1], True
+        return None
+
+    def v_copy(self, sid: int) -> tuple[int, int] | None:
+        """The storage group's copy of a source whose caption is already written (a caption that still waits, after
+        a 🚀 forward, makes the file go one by one with its caption)."""
+        r = self.db.one("SELECT chat_id, msg_id FROM vp_files WHERE tkey='v' AND source_id=?", (int(sid),))
+        if not r:
+            return None
+        try:
+            if self.db.one("SELECT 1 FROM vp_capfix WHERE chat_id=? AND msg_id=?", (r["chat_id"], r["msg_id"])):
+                return None
+        except Exception:  # noqa: BLE001 - no such table (a hub without the cleanup)
+            pass
+        return int(r["chat_id"]), int(r["msg_id"])
+
+    def _batch_run(self, t: dict, todo: list[dict], i: int, pid: int, mem: list[dict], kind: str, label: str) -> list[tuple]:
+        """The files from todo[i] on that can go in one copyMessages call: the same separator, the same source chat,
+        rising message ids, the same kind of caption; at most 100. -> [(source, (chat, msg, own_caption)), ...]"""
+        first = self._batch_src(t, todo[i])
+        if first is None:
+            return []
+        run = [(todo[i], first)]
+        j = i + 1
+        while j < len(todo) and len(run) < 100:
+            s = todo[j]
+            mi = next((k for k, m in enumerate(mem) if m["id"] == s["movie_id"]), 0)
+            if self.label_of(pid, mi, s, kind) != label:
+                break
+            src = self._batch_src(t, s)
+            if src is None or src[0] != first[0] or src[2] != first[2] or src[1] <= run[-1][1][1]:
+                break
+            run.append((s, src))
+            j += 1
+        return run
+
+    def _bulk_run(self, t: dict, todo: list[dict], i: int, pid: int, mem: list[dict], kind: str, label: str, vc) -> list[dict]:
+        """🚀: the files from todo[i] on that the scanning account can forward in one request: from a source group, the
+        same group, rising message ids, the same separator, not yet in the bot's library; as many as the ramp allows."""
+        def fits(s):
+            return (s.get("src") == "grp" and not s.get("file_row") and s.get("chat_id") and s.get("msg_id")
+                    and vc.can_forward_from(int(s["chat_id"])) and not vc.was_missed(s["id"]))
+        first = todo[i]
+        if not fits(first):
+            return []
+        sp = self.hub.speed
+        size = max(1, min(100, int(sp.ramp().get("batch", 20)), vc.left_today()))
+        run = [first]
+        j = i + 1
+        while j < len(todo) and len(run) < size:
+            s = todo[j]
+            mi = next((k for k, m in enumerate(mem) if m["id"] == s["movie_id"]), 0)
+            if (self.label_of(pid, mi, s, kind) != label or not fits(s) or int(s["chat_id"]) != int(first["chat_id"])
+                    or int(s["msg_id"]) <= int(run[-1]["msg_id"])):
+                break
+            run.append(s)
+            j += 1
+        return run
+
+    async def _copy_batch(self, t: dict, run: list[tuple], thread: int, mem: list[dict]) -> list[tuple] | None:
+        """One copyMessages call (topics too: message_thread_id). A caption that is not the bot's own is taken off and
+        written again later without links (vp_capfix). -> [(source, new message id)], or None to send one by one."""
+        chat = t["chat_id"]
+        from_chat = run[0][1][0]
+        own = run[0][1][2]
+        ids = [src[1] for _s, src in run]
+        p = {"chat_id": chat, "from_chat_id": from_chat, "message_ids": ids, "disable_notification": True}
+        if thread:
+            p["message_thread_id"] = thread
+        if not own:
+            p["remove_caption"] = True
+        await self._check_owner_only(chat)
+        await self._pace(chat)
+        await self.global_bucket.acquire()
+        try:
+            r = await self.hub.tg.call("copyMessages", **p)
+        except TGError as e:
+            if e.code == 429 and e.retry_after and e.retry_after <= 300:
+                await asyncio.sleep(e.retry_after + 0.5)
+                try:
+                    r = await self.hub.tg.call("copyMessages", **p)
+                except TGError as e2:
+                    log.info("batch copy: %s", e2)
+                    return None
+            else:
+                log.info("batch copy: %s", e)
+                return None
+        out = [int((x or {}).get("message_id") or 0) for x in (r or [])] if isinstance(r, list) else []
+        if len(out) != len(ids) or not all(out):
+            # Telegram skipped a message it could not copy: which one is unknown, so the batch is taken back and the
+            # files go one by one (never a copy without a record)
+            got = [m for m in out if m]
+            if got:
+                try:
+                    await self.hub.tg.call("deleteMessages", chat_id=chat, message_ids=got)
+                except TGError as e:
+                    log.info("batch copy cleanup: %s", e)
+            return None
+        dd = getattr(self.hub, "dedupe", None)
+        res = []
+        for (s, _src), mid in zip(run, out):
+            if not own and dd is not None:
+                m = next((x for x in mem if x["id"] == s["movie_id"]), mem[0])
+                dd.queue_caption(chat, mid, self.file_caption(s, m))
+            res.append((s, mid))
+        if not own and dd is not None:
+            dd.start()
+        return res
 
     async def _new_post(self, t: dict, pid: int, mem: list[dict], coll: dict | None, thread: int) -> dict:
         tkey, chat = t["key"], t["chat_id"]
@@ -557,16 +771,26 @@ class TitlePosts(StreamMixin):
         self.db.x("INSERT OR REPLACE INTO vp_seps(tkey,movie_id,label,msg_id) VALUES(?,?,?,?)", (tkey, pid, label, mid), mark_dirty=False)
         return mid
 
-    def file_caption(self, s: dict, m: dict) -> str:
+    def quality_label(self, s: dict) -> str:
+        """2.40.0 quality_real: the quality the video really has (its pixels), else what the name says."""
+        dd = getattr(self.hub, "dedupe", None)
+        return dd.quality_of(s) if dd is not None else (s.get("quality") or "")
+
+    def file_caption(self, s: dict, m: dict, clean: bool = True) -> str:
         bits = []
         if s["episode"]:
             bits.append(f"S{s['season']:02d}E{s['episode']:02d}")
         elif s["part"]:
             bits.append(f"חלק {s['part']}")
-        if s["quality"]:
-            bits.append(s["quality"])
+        q = self.quality_label(dict(s))
+        if q:
+            bits.append(q)
         head = m["title"] + (f" ({m['year']})" if m["year"] else "")
-        return (head + ("\n" + " · ".join(bits) if bits else "") + f"\n{s['name']}")[:1000]
+        text = head + ("\n" + " · ".join(bits) if bits else "") + f"\n{s['name']}"
+        if clean and features.on("caption_links_clean"):        # 2.40.0: a link in the name goes, its words stay
+            from .caption_clean import strip_links
+            text = strip_links(text)
+        return text[:1000]
 
     async def _copy_file(self, t: dict, s: dict, parent: int, thread: int, bridge: bool, m: dict) -> int:
         """A copy of the file under its parent. The bot needs a copy it can see: its own library / an earlier copy;
@@ -712,8 +936,11 @@ class TitlePosts(StreamMixin):
         chat, tkey = t["chat_id"], t["key"]
         post = self.db.one("SELECT * FROM vp_posts WHERE tkey=? AND movie_id=?", (tkey, pid))
         thread = post["thread"] if post else 0
-        rows = self.db.q("SELECT f.*, s.season, s.episode, s.part, s.quality, s.size FROM vp_files f "
+        rows = self.db.q("SELECT f.*, s.season, s.episode, s.part, s.quality, s.size, s.src AS s_src, s.chat_id AS s_chat, "
+                         "s.msg_id AS s_msg FROM vp_files f "
                          "JOIN movie_sources s ON s.id=f.source_id WHERE f.tkey=? AND f.post=?", (tkey, pid))
+        rows = [{**dict(r), "quality": self.quality_label({"quality": r["quality"], "src": r["s_src"], "chat_id": r["s_chat"],
+                                                            "msg_id_src": r["s_msg"]})} for r in rows]
         seps = {r["label"]: r["msg_id"] for r in self.db.q("SELECT label, msg_id FROM vp_seps WHERE tkey=? AND movie_id=?", (tkey, pid))}
         order = {m["id"]: i for i, m in enumerate(mem)}
         d = F.direction()

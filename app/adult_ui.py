@@ -296,6 +296,17 @@ class AdultUI:
         if act == "vault":
             await self._answer(cb_id)
             return await self.vault_screen(chat)
+        if act == "kw" and len(p) > 2 and p[2].isdigit():                     # 2.40.0: a missing tag
+            await self._answer(cb_id)
+            return await self.keyword_choice(chat, int(p[2]))
+        if act == "kp" and len(p) > 3 and p[2].isdigit() and p[3].isdigit():
+            name = self.ad.pick_keyword(int(p[2]), int(p[3]))
+            await self._answer(cb_id, f"✅ «{name}» נוספה" if name else "התגית כבר טופלה")
+            return await self.vault_screen(chat)
+        if act == "ks" and len(p) > 2 and p[2].isdigit():
+            name = self.ad.skip_keyword(int(p[2]))
+            await self._answer(cb_id, f"⏭ דילגתי על «{name}»" if name else "התגית כבר טופלה")
+            return await self.vault_screen(chat)
         if act == "vdel":
             self.ad.clear_vault()
             await self._answer(cb_id, "המחסן בוטל")
@@ -429,8 +440,30 @@ class AdultUI:
             rows.append([_b("🗑 ביטול המחסן", "adl:vdel")])
         else:
             text = "📼 עוד אין מחסן. הוסף את הבוט כמנהל לקבוצת פורום או לערוץ, ותופיע השאלה \"האם זה המחסן שלי?\"."
+            text += ("\n\nאיך עושים את זה: פותחים קבוצה חדשה, מפעילים בה נושאים (Topics) בהגדרות הקבוצה, מוסיפים את "
+                     "הבוט כמנהל עם הרשאה לנהל נושאים ולמחוק הודעות, ולוחצים \"כן\" בשאלה שתגיע. אפשר גם ערוץ: מוסיפים "
+                     "את הבוט כמנהל שמפרסם הודעות.")
         rows.append([_b("🔄 רענן תגיות מבוגרים", "adl:refresh")])
         misses = self.ad.misses()
         if misses:
-            text += f"\n\n⚠️ בלי התאמה מדויקת ב-TMDB ({len(misses)}): " + ", ".join(m["name"] for m in misses[:20])
+            text += (f"\n\nℹ️ {len(misses)} תגיות לא נמצאו ב-TMDB בשם הזה. זה לא באג: בלי התגית, הכותרים שלה פשוט לא נאספים "
+                     "דרכה. אפשר ללחוץ על תגית ולבחור את השם הנכון מתוך 5 הקרובים, או לדלג עליה.")
+            if features.on("adult_tags_tolerant"):
+                btns = [_b(f"🏷 {m['name'][:24]}", f"adl:kw:{m['rid']}") for m in misses[:16]]
+                rows += [btns[i:i + 2] for i in range(0, len(btns), 2)]
+            else:
+                text += "\n" + ", ".join(m["name"] for m in misses[:20])
+        await self.tg.send_message(chat, text, reply_markup={"inline_keyboard": rows})
+
+    async def keyword_choice(self, chat: int, rid: int, edit: int | None = None) -> None:
+        """2.40.0: one missing tag: the 5 closest TMDB names to choose from, or skip."""
+        row = next((m for m in self.ad.misses() if int(m["rid"]) == int(rid)), None)
+        if row is None:
+            await self.tg.send_message(chat, "התגית הזו כבר טופלה.")
+            return
+        cands = self.ad.candidates(row["name"])
+        text = f"🏷 «{esc(row['name'])}» לא נמצאה ב-TMDB בדיוק בשם הזה."
+        rows = [[_b(c["name"][:40], f"adl:kp:{rid}:{c['id']}")] for c in cands]
+        text += "\nבחרו את השם הנכון:" if cands else "\nאין ב-TMDB שמות קרובים."
+        rows.append([_b("⏭ לדלג על התגית", f"adl:ks:{rid}")])
         await self.tg.send_message(chat, text, reply_markup={"inline_keyboard": rows})

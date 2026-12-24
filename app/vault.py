@@ -238,6 +238,14 @@ class Vault:
         rows = [[{"text": "🔄 רענון", "callback_data": "vt:refresh"}]]
         if features.on("vault_duplicates"):
             rows.append([{"text": "♊ הראה לי כפילויות", "callback_data": "vt:dups"}])
+        sp = getattr(self.hub, "speed", None)
+        row2 = []
+        if features.on("vault_speed") and sp is not None:                       # 2.40.0
+            row2.append({"text": f"מהירות: {sp.label()}", "callback_data": "sp:show"})
+        if features.on("vault_smart_dedupe") or features.on("caption_links_clean"):
+            row2.append({"text": "🧹 ניקוי כפולים", "callback_data": "dd:show"})
+        if row2:
+            rows.append(row2)
         return rows
 
     async def control_message(self, pin: bool = False, extra: str = "") -> int | None:
@@ -291,22 +299,24 @@ class Vault:
         return {"files": f, "links": lk}
 
     # ------------------------------------------------------------------ 📣 news
-    async def news(self, text: str, key: str | None = None) -> int | None:
-        """A report in 📣. With a key, the same message is edited (progress), and a new key starts a new message."""
+    async def news(self, text: str, key: str | None = None, markup: dict | None = None) -> int | None:
+        """A report in 📣. With a key, the same message is edited (progress), and a new key starts a new message.
+        2.40.0: markup = buttons under the report (kept on every edit)."""
         cid, thread = self.chat_id(), self.topic("news")
         if not cid or not thread:
             return None
         text = text[:4000]
+        mk = {"reply_markup": markup} if markup else {}
         if key and key in self._news_ids:
             try:
-                await self.hub.tg.call("editMessageText", chat_id=cid, message_id=self._news_ids[key], text=text)
+                await self.hub.tg.call("editMessageText", chat_id=cid, message_id=self._news_ids[key], text=text, **mk)
                 return self._news_ids[key]
             except TGError as e:
                 if "not modified" in e.description:
                     return self._news_ids[key]
         try:
             r = await self.call("sendMessage", chat_id=cid, message_thread_id=thread, text=text,
-                                disable_notification=True)
+                                disable_notification=True, **mk)
         except TGError as e:
             log.info("vault news: %s", e)
             return None

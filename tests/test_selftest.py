@@ -207,8 +207,15 @@ class DownloadButtons(unittest.TestCase):
                 return
 
     def test_ask_mode_shows_qualities_and_formats(self):
+        from unittest import mock
         from app import prefs
+        from app.media.common import MediaError
         prefs.set_(self.hub, 2, ask=True)
+        # the server has yt-dlp and the internet: reading the link for real would change the buttons. Here the link
+        # can't be read, so the usual quality buttons come (the path this test is about)
+        p = mock.patch("app.media.probe.probe", side_effect=MediaError("No module named 'yt_dlp'"))
+        p.start()
+        self.addCleanup(p.stop)
 
         async def go():
             await self.bot.handle(self.msg("/dl https://youtu.be/XGtSJyjF8CA"))

@@ -119,7 +119,11 @@ async def send_file(tg: TG, db: DB, file_id_db: int, to_chat: int, mode: str = "
         raise LookupError("blocked file type")
 
     async def by_copy():
-        await tg.call("copyMessage", chat_id=to_chat, from_chat_id=r["chat_id"], message_id=r["message_id"])
+        p = {}
+        if r["caption"] and features.on("caption_links_clean"):     # 2.40.0: no links; a linked name becomes plain text
+            from .caption_clean import clean_for_send
+            p["caption"] = clean_for_send(r["caption"], r["name"])
+        await tg.call("copyMessage", chat_id=to_chat, from_chat_id=r["chat_id"], message_id=r["message_id"], **p)
 
     async def by_file_id():
         method = {"video": "sendVideo", "audio": "sendAudio"}.get(r["kind"], "sendDocument")

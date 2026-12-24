@@ -90,6 +90,10 @@ class Hub:
         self.stickers = Stickers(self)                   # 2.34.0: separator stickers (seasons, movies, parts)
         self.vault_posts = TitlePosts(self)              # 2.34.0: title posts, the owner's group, genre groups
         self.vault_copy = VaultCopy(self)                # 2.34.0: copying into the storage group in the background
+        from .speed import Speed
+        from .vault_dedupe import Dedupe
+        self.speed = Speed(self)                         # 2.40.0 vault_speed: 🐢 / ⚡ / 🚀 and the PEER_FLOOD brake
+        self.dedupe = Dedupe(self)                       # 2.40.0: twins never sent, old ones cleaned, captions without links
         from .movies.tmdb_genres import GenreSync
         from .movies.adult import Adult
         self.genre_sync = GenreSync(self)                # 2.39.0 (a): every TMDB genre, kept up to date by the bot

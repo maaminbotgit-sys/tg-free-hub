@@ -254,7 +254,8 @@ class SwitchTests(unittest.TestCase):
         for v in ("2.31.0", "2.32.0", "2.33.0", "2.34.0", "2.35.0"):
             self.assertIn(f"## {v}", cl)
         self.assertGreaterEqual(tuple(map(int, APP_VERSION.split("."))), (2, 35, 0))
-        self.assertIn("tesseract-ocr-heb", (ROOT / "Dockerfile").read_text())
+        if (ROOT / "Dockerfile").exists():          # an update from the bot installs no Dockerfile (server only)
+            self.assertIn("tesseract-ocr-heb", (ROOT / "Dockerfile").read_text())
 
 
 if __name__ == "__main__":
