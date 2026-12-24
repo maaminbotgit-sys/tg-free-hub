@@ -52,14 +52,21 @@ class VaultCopy:
         self.db.meta_set(f"vcopy:{self._day()}", str(self.used_today() + n))
 
     def per_day(self) -> int:
-        """🐢 / ⚡: the daily ceiling from the settings. 🚀 with the scanning account: its own, much higher one."""
-        sp = getattr(self.hub, "speed", None)
-        if sp is not None and features.on("vault_bulk_forward") and sp.bulk_forward_ok():
-            return sp.max_per_day()
+        """The daily ceiling of files the PERSONAL account sends to the bot (bridges). 2.40.2: only those count;
+        files the bot can already see (its library, the storage group's copies, songs) go on all day, at Telegram's
+        pace. The scanning account's batches (🚀) have a ceiling of their own (fwd_*)."""
         return int(features.cfg("vault_bg_copy", "per_day", 300) or 300)
 
     def left_today(self) -> int:
         return max(0, self.per_day() - self.used_today())
+
+    def fwd_used_today(self) -> int:
+        return int(self.db.meta_get(f"vfwd:{self._day()}", "0") or 0)
+
+    def fwd_left_today(self) -> int:
+        sp = getattr(self.hub, "speed", None)
+        cap = sp.max_per_day() if sp is not None else 0
+        return max(0, cap - self.fwd_used_today())
 
     def placed_v(self) -> set[int]:
         """What is in the storage group, and twins of it (never sent: 2.40.0)."""
@@ -102,35 +109,53 @@ class VaultCopy:
         posts = getattr(self.hub, "vault_posts", None)
         if posts is None or posts.target("v") is None:
             return 0
-        budget = min(int(limit), self.left_today())
+        limit = int(limit)
         done = 0
-        r = await posts.run_queue(limit=50, bridge=budget > 0)          # asked-for and changed titles first
-        done += r["files"]
-        placed = self.placed_v()
-        rows = self.db.q("SELECT DISTINCT m.id FROM movies m JOIN movie_sources s ON s.movie_id=m.id WHERE m.hidden=0 AND m.rflags=0 "
-                         "ORDER BY m.send_count DESC, m.added DESC LIMIT 2000")
-        bridge_ok = self.hub.tguser.configured()
-        for row in rows:
-            if done >= budget:
-                break
-            srcs = self.db.q("SELECT id, file_row, src FROM movie_sources WHERE movie_id=?", (row["id"],))
-            if all(s["id"] in placed for s in srcs):
-                continue
-            if not bridge_ok and not any(s["file_row"] for s in srcs if s["id"] not in placed):
-                continue
-            try:
-                n = await posts.place_title("v", row["id"], bridge=bridge_ok)
-            except Exception as e:  # noqa: BLE001 - the next title; this one waits for the next round
-                log.info("bg copy %s: %s", row["id"], e)
-                continue
-            done += n
-            if progress and n:
-                progress(done)
-            if n and bridge_ok:
-                await asyncio.sleep(self.pace()["gap"])                                  # gentle on the account
-        if done < budget and features.on("vault_songs"):
-            done += await self.songs(budget - done)
-        self._use(done)
+        t_v = posts.target("v")
+        personal = self.hub.tguser.configured()
+        b0 = posts.bridged
+        posts.bridge_cap = self.left_today()             # 2.40.2: only the personal account's sends count
+        self.last_bridged = 0
+        try:
+            r = await posts.run_queue(limit=50, bridge=personal and posts.bridge_cap > 0)   # asked-for and changed first
+            done += r["files"]
+            placed = self.placed_v()
+            account = (personal and posts.bridge_cap > 0) or self.bulk_ok(t_v)
+            if account:
+                rows = self.db.q("SELECT DISTINCT m.id FROM movies m JOIN movie_sources s ON s.movie_id=m.id WHERE m.hidden=0 "
+                                 "AND m.rflags=0 ORDER BY m.send_count DESC, m.added DESC LIMIT 2000")
+            else:                                        # no account sends left today: what the bot can copy by itself
+                rows = self.db.q("SELECT DISTINCT m.id FROM movies m JOIN movie_sources s ON s.movie_id=m.id WHERE m.hidden=0 "
+                                 "AND m.rflags=0 AND s.file_row>0 AND s.id NOT IN (SELECT source_id FROM vp_files WHERE tkey='v') "
+                                 "ORDER BY m.send_count DESC, m.added DESC LIMIT 2000")
+            for row in rows:
+                if done >= limit:
+                    break
+                srcs = self.db.q("SELECT id, file_row, src FROM movie_sources WHERE movie_id=?", (row["id"],))
+                left = [s for s in srcs if s["id"] not in placed]
+                if not left:
+                    continue
+                can_bridge = personal and posts.bridge_cap > 0
+                bulk = self.bulk_ok(t_v)
+                if not (can_bridge or bulk) and not any(s["file_row"] for s in left):
+                    continue
+                before = posts.bridged
+                try:
+                    n = await posts.place_title("v", row["id"], bridge=can_bridge, bulk=bulk)
+                except Exception as e:  # noqa: BLE001 - the next title; this one waits for the next round
+                    log.info("bg copy %s: %s", row["id"], e)
+                    continue
+                done += n
+                if progress and n:
+                    progress(done)
+                if posts.bridged > before:
+                    await asyncio.sleep(self.pace()["gap"])                          # gentle on the account
+            if done < limit and features.on("vault_songs"):
+                done += await self.songs(limit - done)
+        finally:
+            posts.bridge_cap = None
+            self.last_bridged = posts.bridged - b0
+            self._use(self.last_bridged)
         return done
 
     # ------------------------------------------------------------------ songs (🎵)
@@ -189,11 +214,19 @@ class VaultCopy:
     async def loop(self) -> None:
         await asyncio.sleep(90)
         while True:
+            got = 0
             try:
-                await self.round()
+                got = await self.round()
             except Exception as e:  # noqa: BLE001
                 log.warning("bg copy round: %s", e)
-            await asyncio.sleep(self.pace()["every_min"] * 60)
+            await asyncio.sleep(self.rest(got))
+
+    def rest(self, got: int) -> float:
+        """Seconds until the next round. 2.40.2: with ⚡ / 🚀 the next round starts at once while there is work (the
+        pace of every group still holds); with 🐢, or when nothing moved, the usual break."""
+        sp = getattr(self.hub, "speed", None)
+        fast = sp is not None and features.on("vault_speed") and sp.preset() in ("fast", "max")
+        return 5.0 if got and fast else self.pace()["every_min"] * 60
 
     async def round(self) -> int:
         """One background round: changed titles in every group, then the next files for the storage group."""
@@ -213,22 +246,45 @@ class VaultCopy:
             return r["files"]
         t0 = time.monotonic()
         got = await self.run_batch(self.pace()["per_round"])
+        v = self.hub.vault
         if got:
-            w = self.waiting()
-            v = self.hub.vault
             mins = max(time.monotonic() - t0, 1.0) / 60
-            sp = getattr(self.hub, "speed", None)
-            speed = f" · מהירות {sp.label()}" if sp is not None and features.on("vault_speed") else ""
-            await v.news(f"📥 העתקה למחסנים: הועתקו עכשיו {got:,} קבצים · קצב אמיתי {got / mins:,.0f} בדקה{speed}\n"
-                         f"היום {self.used_today():,} מתוך {self.per_day():,}\n"
-                         f"ממתינים: {w['titles']:,} כותרים · {w['songs']:,} שירים", key="bgcopy")
+            self._rate = got / mins
+            await v.news(self.status_text(), key="bgcopy")
+        if self.left_today() <= 0 and self.hub.tguser.configured():
+            await self._tell_once(f"bgcap:{self._day()}", self.cap_text())
         return got
 
-    # ------------------------------------------------------------------ 🚀 the scanning account forwards in batches
-    def bulk_ok(self, t: dict) -> bool:
+    def status_text(self) -> str:
+        w = self.waiting()
         sp = getattr(self.hub, "speed", None)
-        return (t.get("key") == "v" and t.get("layout") != "stream" and features.on("vault_bulk_forward")
-                and sp is not None and sp.bulk_forward_ok() and self.left_today() > 0)
+        speed = f" · מהירות {sp.label()}" if sp is not None and features.on("vault_speed") else ""
+        rate = getattr(self, "_rate", 0.0)
+        lines = [f"📥 העתקה למחסנים{speed}" + (f" · קצב אמיתי {rate:,.0f} קבצים בדקה" if rate else ""),
+                 f"דרך החשבון האישי היום: {self.used_today():,} מתוך {self.per_day():,}"]
+        if self.bulk_ok(self.hub.vault_posts.target("v")) or self.fwd_used_today():
+            lines.append(f"🚀 מחשבון הסריקה היום: {self.fwd_used_today():,}")
+        lines.append(f"ממתינים: {w['titles']:,} כותרים · {w['songs']:,} שירים")
+        return "\n".join(lines)
+
+    def hours_to_new_day(self) -> int:
+        lt = time.localtime()
+        left = 24 * 3600 - (lt.tm_hour * 3600 + lt.tm_min * 60 + lt.tm_sec)
+        return max(1, round(left / 3600))
+
+    def cap_text(self) -> str:
+        return (f"⏸ החשבון האישי הגיע היום לתקרה ({self.per_day():,} קבצים שהוא מעביר לבוט). זה כדי לשמור עליו מחסימה של "
+                "טלגרם.\n"
+                "• קבצים שהבוט כבר רואה ממשיכים לעבור כל היום.\n"
+                f"• השאר ממשיכים בעוד כ-{self.hours_to_new_day()} שעות (כשמתחיל יום חדש בשרת), מאיפה שעצרו.\n"
+                "• מהר יותר: 🚀 עם חשבון סריקה נפרד (/setscansession), או להגדיל את התקרה ב-⚙️ ניהול ← 🧩 תכונות ← "
+                "vault_bg_copy (יותר סיכון לחשבון).")
+
+    # ------------------------------------------------------------------ 🚀 the scanning account forwards in batches
+    def bulk_ok(self, t: dict | None) -> bool:
+        sp = getattr(self.hub, "speed", None)
+        return (t is not None and t.get("key") == "v" and t.get("layout") != "stream" and features.on("vault_bulk_forward")
+                and sp is not None and sp.bulk_forward_ok() and self.fwd_left_today() > 0)
 
     def _skip_until(self, chat: int) -> float:
         try:

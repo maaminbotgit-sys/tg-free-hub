@@ -318,19 +318,32 @@ class CopyTests(Fast, unittest.TestCase):
         self.vc = self.hub.vault_copy
 
     def test_daily_ceiling_popular_first_and_resume(self):
-        a, _ = add_title(self.db, "A")
-        b, _ = add_title(self.db, "B")
-        c, _ = add_title(self.db, "C")
+        """2.40.2: the ceiling counts only the files the personal account sends to the bot (a bridge)."""
+        a, _ = add_title(self.db, "A", file_row=False)
+        b, _ = add_title(self.db, "B", file_row=False)
+        c, _ = add_title(self.db, "C", file_row=False)
         self.db.x("UPDATE movies SET send_count=9 WHERE id=?", (c,))
+        n = [0]
+
+        async def bridge_row(s):
+            n[0] += 1
+            return self.db.x("INSERT INTO files(chat_id,message_id,file_id,file_unique_id,kind,name,size,added) "
+                             "VALUES(5,?,?,?,?,?,?,?)", (9000 + n[0], f"B{n[0]}", f"BU{n[0]}", "video", "x.mkv", 1, 1))
+        self.hub.movies.bridge_row = bridge_row
+        self.hub.tguser.configured = lambda: True
         with mock.patch.object(features, "cfg", lambda k, f, d=None: {"per_day": 2, "gap": 0}.get(f, d)):
             self.assertEqual(run(self.vc.run_batch(10)), 2)
             first = [r["movie_id"] for r in self.db.q("SELECT movie_id FROM vp_files ORDER BY added")]
             self.assertEqual(first[0], c)                                     # the popular first
             self.assertEqual(self.vc.left_today(), 0)
             self.assertEqual(run(self.vc.run_batch(10)), 0)                   # the ceiling
+            d, _ = add_title(self.db, "D")                                    # in the bot's library: no account needed
+            self.assertEqual(run(self.vc.run_batch(10)), 1)                   # goes on past the ceiling
+            self.assertEqual(self.vc.used_today(), 2)
         self.db.meta_set(f"vcopy:{self.vc._day()}", "0")
         self.assertEqual(run(self.vc.run_batch(10)), 1)                       # from where it stopped
         self.assertEqual(self.vc.waiting()["titles"], 0)
+        _ = (a, b, d)
 
     def test_songs_to_music_topic_sets_in_their_thread(self):
         cols = {r[1] for r in self.db.conn.execute("PRAGMA table_info(music_tracks)").fetchall()}

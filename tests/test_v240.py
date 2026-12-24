@@ -577,6 +577,38 @@ class BulkForwardTests(Fast, unittest.TestCase):
         self.assertEqual(self.sp.ramp()["batch"], 60)
 
 
+class CeilingTests(Fast, unittest.TestCase):
+    """2.40.2: the screenshot - "today 1,191 of 150" and then nothing moved: the library copies were counted too."""
+
+    def setUp(self):
+        super().setUp()
+        self.hub = hub_with_vault()
+        self.hub.tg = TG2()
+        self.db, self.vc = self.hub.db, self.hub.vault_copy
+        self.hub.stickers.ensure = mock.AsyncMock(return_value={})
+
+    def test_over_the_ceiling_the_library_still_moves_and_the_admin_is_told(self):
+        self.db.meta_set(f"vcopy:{self.vc._day()}", "1191")                  # as in the screenshot
+        self.hub.tguser.configured = lambda: True
+        self.hub.movies.bridge_row = mock.AsyncMock(side_effect=AssertionError("no account sends over the ceiling"))
+        for i in range(30):                                                    # far past the first 2000? the query finds them
+            add_title(self.db, f"NoLib{i}", file_row=False)
+        lib, _ = add_title(self.db, "Lib")
+        got = run(self.vc.round())
+        self.assertEqual(got, 1)
+        self.assertEqual({r["movie_id"] for r in self.db.q("SELECT movie_id FROM vp_files")}, {lib})
+        news = [p["text"] for m, p in self.hub.tg.calls if m == "sendMessage" and "תקרה" in p.get("text", "")]
+        self.assertTrue(news and "כשמתחיל יום חדש בשרת" in news[0])
+        self.assertIn("דרך החשבון האישי היום: 1,191 מתוך", self.vc.status_text())
+
+    def test_fast_rounds_follow_each_other(self):
+        self.hub.speed.set_preset("fast")
+        self.assertEqual(self.vc.rest(5), 5.0)
+        self.assertGreater(self.vc.rest(0), 30)
+        self.hub.speed.set_preset("slow")
+        self.assertGreater(self.vc.rest(5), 30)
+
+
 # ================================================================================================ going on after an update
 class ResumeTests(Fast, unittest.TestCase):
     def test_update_in_the_middle_of_a_transfer(self):

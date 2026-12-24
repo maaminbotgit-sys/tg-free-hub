@@ -115,6 +115,8 @@ class TitlePosts(StreamMixin):
         self._last: dict[int, float] = {}
         self._lock: asyncio.Lock | None = None
         self._chat_locks: dict[int, asyncio.Lock] = {}          # 2.40.0: each chat its own pace (no global wait)
+        self.bridged = 0                                          # 2.40.2: files the personal account sent to the bot
+        self.bridge_cap: int | None = None                        # the background's daily room for those (None: no cap)
         self._gaps: dict[int, float] = {}                         # 2.40.0: a measured pace for a chat after a 429
         self._quiet: dict[int, int] = {}
         self._title_locks: dict[tuple, asyncio.Lock] = {}
@@ -458,8 +460,9 @@ class TitlePosts(StreamMixin):
             return f"חלק {s['part']}"
         return ""
 
-    async def place_title(self, tkey: str, mid: int, bridge: bool = False) -> int:
-        """Bring one title up to date in one target. -> how many files were placed now."""
+    async def place_title(self, tkey: str, mid: int, bridge: bool = False, bulk: bool | None = None) -> int:
+        """Bring one title up to date in one target. -> how many files were placed now. bridge: the personal account
+        may send files the bot can't see yet; bulk (🚀): the scanning account may forward them (default: as bridge)."""
         t = self.target(tkey)
         if t is None:
             raise PostsError("היעד לא מוגדר")
@@ -471,7 +474,7 @@ class TitlePosts(StreamMixin):
         async with self._lock_for(tkey, pid):
             if t.get("layout") == "stream":                    # 2.39.0: a channel - one block per title, in order
                 return await self._place_stream(t, pid, coll, bridge)
-            n = await self._place(t, pid, coll, bridge)
+            n = await self._place(t, pid, coll, bridge, bridge if bulk is None else bulk)
         # 2.36.0 quality_order: a better copy that came later goes up (4K first, then lower): the title is sent again in order
         if n and features.on("quality_order") and self.out_of_order(tkey, pid):
             try:
@@ -480,7 +483,7 @@ class TitlePosts(StreamMixin):
                 log.info("reorder after place %s: %s", pid, e)
         return n
 
-    async def _place(self, t: dict, pid: int, coll: dict | None, bridge: bool) -> int:
+    async def _place(self, t: dict, pid: int, coll: dict | None, bridge: bool, bulk: bool = False) -> int:
         tkey = t["key"]
         mem = self.members(t, pid)
         if not mem:
@@ -517,7 +520,7 @@ class TitlePosts(StreamMixin):
             if label:
                 parent = await self._separator(t, pid, label, post, thread, stickers)
             vc = getattr(self.hub, "vault_copy", None)
-            if bridge and vc is not None and vc.bulk_ok(t):   # 2.40.0 🚀: the scanning account forwards a batch
+            if bulk and vc is not None and vc.bulk_ok(t):     # 2.40.0 🚀: the scanning account forwards a batch
                 run2 = self._bulk_run(t, todo, i, pid, mem, kind, label, vc)
                 if run2:
                     caps = [self.file_caption(x, next((m for m in mem if m["id"] == x["movie_id"]), mem[0])) for x in run2]
@@ -622,7 +625,7 @@ class TitlePosts(StreamMixin):
         if not fits(first):
             return []
         sp = self.hub.speed
-        size = max(1, min(100, int(sp.ramp().get("batch", 20)), vc.left_today()))
+        size = max(1, min(100, int(sp.ramp().get("batch", 20)), vc.fwd_left_today()))
         run = [first]
         j = i + 1
         while j < len(todo) and len(run) < size:
@@ -804,11 +807,15 @@ class TitlePosts(StreamMixin):
         row = None
         if src is None:
             file_row = s["file_row"]
-            if not file_row and bridge and s["src"] == "grp":
+            if not file_row and bridge and s["src"] == "grp" and (self.bridge_cap is None or self.bridge_cap > 0):
                 try:
                     file_row = await self.hub.movies.bridge_row(s)
                 except Exception as e:  # noqa: BLE001 - this file waits for the next round
                     raise PostsError(str(e)) from e
+                if file_row:
+                    self.bridged += 1
+                    if self.bridge_cap is not None:
+                        self.bridge_cap -= 1
             if not file_row:
                 return 0
             row = self.db.one("SELECT * FROM files WHERE id=?", (file_row,))

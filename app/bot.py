@@ -953,12 +953,8 @@ class Bot:
             return
         if cmd == "/copystatus" and admin and features.on("vault_bg_copy"):   # 2.34.0: the background copy
             vc = self.hub.vault_copy
-            w = vc.waiting()
-            sp = self.hub.speed
-            return await self._send(chat, f"📥 העתקה ברקע למחסן\nהיום הועתקו {vc.used_today():,} · נשארו היום {vc.left_today():,}\n"
-                                          f"ממתינים: {w['titles']:,} כותרים · {w['songs']:,} שירים\n"
-                                          f"מהירות: {sp.label()} (‎/speed)\n"
-                                          "התקרה היומית: ⚙️ ניהול ← 🧩 תכונות ← vault_bg_copy.")
+            return await self._send(chat, vc.status_text() + "\n(‎/speed למהירות. התקרה היומית של החשבון האישי: "
+                                          "⚙️ ניהול ← 🧩 תכונות ← vault_bg_copy)")
         if cmd == "/speed" and admin and features.on("vault_speed"):     # 2.40.0
             return await self.hub.speed.show(chat)
         if cmd == "/dedupe" and admin and (features.on("vault_smart_dedupe") or features.on("caption_links_clean")):
