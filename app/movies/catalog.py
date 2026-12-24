@@ -32,6 +32,14 @@ def _feat_on(key: str) -> bool:
     return features.on(key)
 
 
+def _feat_cfg(key: str, field: str, default):
+    from .. import features
+    try:
+        return features.cfg(key, field, default)
+    except Exception:  # noqa: BLE001
+        return default
+
+
 TAG = re.compile(r"⟦gm:(-?\d+):(\d+)⟧")
 TMDB_META = "tmdb_key_enc"
 STORE_META = "movies_store"
@@ -69,6 +77,11 @@ class Movies:
         self.admin = CatalogAdmin(self)         # wave 4 B: rules, genre review, edits with undo, flags
         from ..accuracy import Templates
         self.templates = Templates(hub.db)      # 2.32.0 group_templates
+        from . import schema239
+        from .fastpool import bind
+        schema239.ensure(hub.db)                # 2.39.0: logo, countries, keywords, banners, the negative cache
+        bind(hub.db)
+        self.last_enrich: dict = {}
 
     # ================================================================== the storage channel
     # A private channel where the bot keeps its own copy of every movie the first time someone gets it. From then on
@@ -186,6 +199,12 @@ class Movies:
             raise MovieError("זה לא נראה כמו מפתח TMDB. צריך את 'API Key' (32 תווים) או את 'API Read Access Token' "
                              "(מחרוזת ארוכה שמתחילה ב-eyJ) מ-themoviedb.org/settings/api")
         self.db.meta_set(TMDB_META, encrypt(self.hub.s.secret_key, key))
+        gs = getattr(self.hub, "genre_sync", None)          # 2.39.0 (a): the genre lists right after a new key
+        if gs is not None:
+            try:
+                asyncio.get_running_loop().create_task(gs.safe_refresh("new key"))
+            except RuntimeError:
+                pass
 
     def tmdb(self) -> TMDB | None:
         k = self.tmdb_key()
@@ -500,7 +519,14 @@ class Movies:
             return await asyncio.to_thread(self.build, full)
 
     # ================================================================== enrichment
-    async def enrich(self, limit: int | None = None, progress=None, retry_missing: bool = False) -> dict:
+    NEG_TTL = 3 * 86400              # a title TMDB did not find is asked again after 3 days (or with retry_missing)
+
+    async def enrich(self, limit: int | None = None, progress=None, retry_missing: bool = False, meter=None) -> dict:
+        """2.39.0 (b.4): a pool of workers (30, `tmdb_workers`) under one token bucket (~40/s, slows down on a 429 by
+        itself) instead of batches of 12 that wait for their slowest. The same (title, year, kind) is asked once per run,
+        a miss is remembered, the search stops at the first good match, and the details (English overview, images,
+        cast, keywords, genres) come in ONE call. Results are written ~200 at a time, in one transaction."""
+        from .fastpool import Meter, run_pool
         t = self.tmdb()
         if not t:
             return {"found": 0, "missing": 0, "skipped": True}
@@ -508,11 +534,46 @@ class Movies:
         imdb = ", imdb_id" if "imdb_id" in {c["name"] for c in self.db.q("PRAGMA table_info(movies)")} else ""
         rows = self.db.q(f"SELECT id, type, title, title_en, orig_title, year{imdb} FROM movies WHERE {where} AND hidden=0 "
                          f"ORDER BY added DESC" + (f" LIMIT {int(limit)}" if limit else ""))
-        found = missing = 0
-        total = len(rows)
+        found = missing = cached_miss = 0
+        groups: dict[tuple, list] = {}
+        for r in rows:                                          # dedupe: one question per (title, year, kind)
+            primary = r["title_en"] or r["title"]
+            key = (P.norm(primary) or primary.lower(), int(r["year"] or 0), r["type"])
+            if imdb and r["imdb_id"]:
+                key = ("imdb", r["imdb_id"], r["type"])
+            groups.setdefault(key, []).append(r)
+        neg = set()
+        if not retry_missing and groups:
+            since = time.time() - self.NEG_TTL
+            neg = {x["key"] for x in self.db.q("SELECT key FROM tmdb_neg WHERE at>?", (since,))}
+        meter = meter or Meter("פוסטרים וז'אנרים מ-TMDB", len(rows))
+        if meter.total < len(rows):
+            meter.set(total=len(rows))
+        writes: list[tuple] = []
+        from .fastpool import speed
+        workers = min(64, speed("tmdb_workers", 30))
 
-        async def one(r):
-            nonlocal found, missing
+        def flush():
+            if not writes:
+                return
+            batch = list(writes)
+            writes.clear()
+            self._write_enriched(batch)
+
+        def say(force=False):
+            if progress and meter.due(force):
+                progress(meter.text())
+
+        async def work(key):
+            nonlocal found, missing, cached_miss
+            rs = groups[key]
+            r = rs[0]
+            nkey = "|".join(str(x) for x in key)
+            if nkey in neg:
+                cached_miss += len(rs)
+                writes.append(("miss", [x["id"] for x in rs], None, None, nkey))
+                meter.add(len(rs))
+                return
             primary = r["title_en"] or r["title"]
             alt = r["title"] if r["title"] != primary else (r["orig_title"] if r["orig_title"] != primary else "")
             try:
@@ -520,26 +581,75 @@ class Movies:
                 if imdb and r["imdb_id"]:                     # 2.32.0: an IMDb id in the caption is an exact match
                     res = await self._by_imdb(t, r["imdb_id"], r["type"])
                 if not res:
-                    res = await t.find(primary, r["year"], r["type"], alt)
+                    res = await t.find(primary, r["year"], r["type"], alt, english=False)
+                d = None
+                if res and not res.get("overview"):
+                    # no Hebrew overview: the English one through append_to_response=translations, in ONE details call
+                    # that brings the logo, countries, cast and keywords too. With a Hebrew overview the details wait
+                    # for the background pool (v239.backfill_genres), so the catalog itself is ready sooner.
+                    try:
+                        d = await t.details(res["tmdb_id"], res["type"])
+                    except Exception as e:  # noqa: BLE001 - the details are a bonus: the match stays
+                        log.info("tmdb details %s: %s", res["tmdb_id"], e)
+                        d = None
+                    if d is None and not res.get("overview"):       # no details: the English overview the old way
+                        try:
+                            en = await t.get(f"/{'tv' if res['type'] == 'series' else 'movie'}/{res['tmdb_id']}", language="en-US")
+                            res["overview"] = en.get("overview") or ""
+                        except Exception:  # noqa: BLE001
+                            pass
             except TMDBError:
                 raise
             except Exception as e:  # noqa: BLE001 - one bad title never stops the whole run
                 log.info("tmdb lookup failed for %s: %s", primary, e)
+                meter.add(len(rs))
                 return
             if res:
-                found += 1
-                self._apply_tmdb(r["id"], res)
+                found += len(rs)
+                writes.append(("ok", [x["id"] for x in rs], res, d, nkey))
             else:
-                missing += 1
-                self.db.x("UPDATE movies SET enriched=2 WHERE id=?", (r["id"],), mark_dirty=False)
+                missing += len(rs)
+                writes.append(("miss", [x["id"] for x in rs], None, None, nkey))
+            meter.add(len(rs))
+            if len(writes) >= 200:
+                await asyncio.to_thread(flush)
+            say()
 
-        for i in range(0, total, 12):
-            await asyncio.gather(*(one(r) for r in rows[i:i + 12]))
-            if progress:
-                progress(f"פוסטרים וז'אנרים מ-TMDB: {min(i + 12, total):,}/{total:,}")
-        merged = self.merge_duplicates()
+        first_err: list[Exception] = []
+
+        def on_done(_it, _res, err):
+            if isinstance(err, TMDBError) and not first_err:
+                first_err.append(err)
+
+        try:
+            await run_pool(list(groups), work, workers=workers, on_done=on_done)
+        finally:
+            await asyncio.to_thread(flush)
+        say(True)
+        if first_err and not found:
+            raise first_err[0]
+        merged = await asyncio.to_thread(self.merge_duplicates)
         self.db.dirty = True
-        return {"found": found, "missing": missing, "merged": merged, "skipped": False}
+        out = {"found": found, "missing": missing + cached_miss, "merged": merged, "skipped": False,
+               "asked": len(groups) - len(neg & {"|".join(str(x) for x in k) for k in groups}), "titles": len(rows)}
+        self.last_enrich = out
+        return out
+
+    def _write_enriched(self, batch: list[tuple]) -> None:
+        """One transaction for ~200 results (worker pool output)."""
+        now = time.time()
+        with self.db.batch():
+            for kind, ids, res, d, nkey in batch:
+                if kind == "miss":
+                    for mid in ids:
+                        self.db.x("UPDATE movies SET enriched=2 WHERE id=? AND enriched!=1", (mid,), mark_dirty=False)
+                    self.db.x("INSERT OR REPLACE INTO tmdb_neg(key, at) VALUES(?,?)", (nkey, now), mark_dirty=False)
+                    continue
+                for mid in ids:
+                    try:
+                        self._apply_tmdb(mid, res, d)
+                    except Exception:  # noqa: BLE001 - one bad row never loses the batch
+                        log.exception("apply tmdb %s", mid)
 
     async def _by_imdb(self, t, imdb_id: str, kind: str) -> dict | None:
         from .tmdb import _normal
@@ -549,9 +659,20 @@ class Movies:
                 return _normal(d[key][0], k)
         return None
 
-    def _apply_tmdb(self, mid: int, res: dict) -> None:
+    def _apply_tmdb(self, mid: int, res: dict, d: dict | None = None) -> None:
+        """d: the details answer (2.39.0, one call with append_to_response): English overview, raw genres, countries,
+        logo, keywords, and the cast / collection cache."""
+        from .tmdb import best_logo, countries_of, english_overview, keyword_ids
         st = getattr(self.hub, "streamer", None)
         manual = st.manual(mid) if st is not None else ""       # 2.33.0: an admin's own name stays
+        if d:
+            en_over, en_title = english_overview(d)
+            res = {**res, "overview": res.get("overview") or (d.get("overview") or "").strip() or en_over,
+                   "title_en": res.get("title_en") or en_title,
+                   "genre_ids": [g["id"] for g in d.get("genres") or [] if g.get("id")] or res.get("genre_ids") or [],
+                   "countries": countries_of(d) or res.get("countries") or [],
+                   "poster": res.get("poster") or d.get("poster_path") or "",
+                   "backdrop": res.get("backdrop") or d.get("backdrop_path") or ""}
         if manual:
             res = {**res, "title": manual}
         self.db.x("UPDATE movies SET title=?, title_en=CASE WHEN ?!='' THEN ? ELSE title_en END, "
@@ -559,6 +680,21 @@ class Movies:
                   "backdrop=?, rating=?, votes=?, tmdb_id=?, enriched=1, enriched_at=? WHERE id=?",
                   (res["title"] or "", res["title_en"], res["title_en"], res["year"], res["year"], res["overview"],
                    res["poster"], res["backdrop"], res["rating"], res["votes"], res["tmdb_id"], time.time(), mid), mark_dirty=False)
+        self.db.x("UPDATE movies SET tmdb_genre_ids=? WHERE id=?", (json.dumps([int(g) for g in res.get("genre_ids") or []]), mid),
+                  mark_dirty=False)
+        if d:
+            self.db.x("UPDATE movies SET logo=?, countries=?, kw_ids=?, details_at=? WHERE id=?",
+                      (best_logo(d), json.dumps(countries_of(d)), json.dumps(keyword_ids(d)), time.time(), mid), mark_dirty=False)
+            try:
+                self.personal.store_extra(mid, d, res.get("type") or "movie")
+            except Exception:  # noqa: BLE001 - the extras are a bonus
+                log.exception("store extra %s", mid)
+            ad = getattr(self.hub, "adult", None)
+            if ad is not None:
+                try:
+                    ad.classify(mid)
+                except Exception:  # noqa: BLE001
+                    log.exception("adult classify %s", mid)
         rs = getattr(self.hub, "restrict", None)
         if rs is not None:                            # restrict: Korea / China / Japan / the rest of Asia, by TMDB
             try:
@@ -570,7 +706,9 @@ class Movies:
         from .. import features as _f
         gids = G.from_tmdb(res["genre_ids"], res.get("lang", ""), res.get("countries"))
         if gids and _f.on("genre_tmdb_only"):         # TMDB decides; a guess from the caption is dropped
-            self.db.x("DELETE FROM movie_genres WHERE movie_id=?", (mid,), mark_dirty=False)
+            keep = [g for g in G.LOCAL_KEEP]
+            self.db.x(f"DELETE FROM movie_genres WHERE movie_id=? AND genre NOT IN ({','.join('?' * len(keep))})",
+                      (mid, *keep), mark_dirty=False)
         for g in gids:
             self.db.x("INSERT OR IGNORE INTO movie_genres(movie_id, genre) VALUES(?,?)", (mid, g), mark_dirty=False)
         if gids:
@@ -604,7 +742,8 @@ class Movies:
         from ..ai.router import AllProvidersFailed
         rows = self.db.q("SELECT id, title, title_en, year, type FROM movies m WHERE hidden=0 AND NOT EXISTS "
                          "(SELECT 1 FROM movie_genres g WHERE g.movie_id=m.id) ORDER BY added DESC LIMIT ?", (limit,))
-        allowed = {g: n for g, n in G.NAMES.items() if g not in (90001, 90002, 10763, 10767, 10766, 10770)}
+        allowed = {g: n for g, n in G.NAMES.items() if g not in (90001, 90002, 10763, 10767, 10766, 10770, G.ADULT_ID)
+                   and g not in G.ADULT_IDS}
         menu = ", ".join(f"{g}={n}" for g, n in allowed.items())
         done = 0
         for i in range(0, len(rows), 40):
@@ -638,27 +777,112 @@ class Movies:
                 progress(f"מיון לז'אנרים עם AI: {min(i + 40, len(rows))}/{len(rows)}")
         return done
 
-    async def run_all(self, full: bool = False, scan: bool = True, progress=None, ai: bool = True) -> dict:
+    async def run_all(self, full: bool = False, scan: bool = True, progress=None, ai: bool = True, groups=None,
+                      full_scan: bool = False) -> dict:
+        """2.39.0 (b.2-b.3): the groups are scanned N at a time (scan_parallel, default 4) under one adaptive limit (a
+        FloodWait halves it and waits exactly as asked; it grows back by itself), and the stages overlap: while groups
+        are still being read, the catalog is built from what came in so far and TMDB enriches the new titles - not
+        "everything, then everything". The progress line (at most every 3 s): stage, percent, rate, time left.
+        groups: only these chat ids (the scan banner, section ו); full_scan: from the beginning of their history."""
+        import inspect
+        from .fastpool import AdaptiveLimit, Meter, speed
         say = progress or (lambda s: None)
         lines = ["🎬 קטלוג הסרטים עודכן"]
         tgu = self.hub.tguser
+        meter = Meter("קורא קבצים")
+        state = {"groups_done": 0, "groups": 0, "stage": "scan", "files": 0, "built": 0}
+        stop = asyncio.Event()
+
+        def tick(force: bool = False):
+            if not meter.due(force):
+                return
+            if state["stage"] == "scan":
+                head = f"קורא קבצים: {state['groups_done']}/{state['groups']} קבוצות ({int(state['groups_done'] * 100 / max(1, state['groups']))}%)"
+                r = meter.rate()
+                say(" · ".join(x for x in (head, f"{state['files']:,} קבצים", f"{r:,.0f}/ש׳" if r else "",
+                                           f"נבנו {state['built']:,} כותרים" if state["built"] else "") if x))
+            else:
+                say(meter.text())
+
+        async def pipeline():
+            """While scanning: build what came in, and enrich new titles, every few seconds."""
+            while not stop.is_set():
+                try:
+                    await asyncio.wait_for(stop.wait(), timeout=15)
+                except asyncio.TimeoutError:
+                    pass
+                if stop.is_set():
+                    break
+                try:
+                    b = await self.build_async(False)
+                    state["built"] += b.get("new_titles", 0)
+                    if self.tmdb():
+                        await self.enrich(limit=600)
+                except TMDBError as e:
+                    log.info("pipeline enrich: %s", e)
+                except Exception as e:  # noqa: BLE001 - the pipeline is a speed-up, the final steps redo what is missing
+                    log.info("pipeline: %s", e)
+
+        pipe_task = None
         if scan and tgu.configured():
             from ..tguser import store as tgstore
             gs = tgstore.groups(self.db)
-            changed = 0
-            for n, g in enumerate(gs, 1):
+            if groups is not None:
+                want = {int(g) for g in groups}
+                gs = [g for g in gs if int(g["chat_id"]) in want]
+            state["groups"] = len(gs)
+            n_par = speed("scan_parallel", int(_feat_cfg("scan_parallel", "n", 4) or 4))
+            lim = AdaptiveLimit(start=min(2, n_par), ceiling=n_par, grow_after=3)
+            self.db.media_updated = 0
+            fn = tgu.scan_media
+            params = inspect.signature(fn).parameters
+
+            def on_batch(n):
+                state["files"] += n
+                meter.add(n)
+                tick()
+
+            async def one(g):
                 name = g["title"] or str(g["chat_id"])
+                kw = {}
+                if "on_flood" in params:
+                    kw["on_flood"] = lim.flood
+                if "on_batch" in params:
+                    kw["on_batch"] = on_batch
+                if "full" in params and full_scan:
+                    kw["full"] = True
+                async with lim:
+                    try:
+                        await fn(g["chat_id"], progress=lambda k: tick(), **kw)
+                        lim.success()
+                    except asyncio.CancelledError:
+                        raise
+                    except Exception as e:  # noqa: BLE001 - one group failing must not stop the rest
+                        lines.append(f"⚠️ {name}: {str(e)[:120]}")
+                state["groups_done"] += 1
+                tick()
+
+            pipe_task = asyncio.create_task(pipeline())
+            try:
+                await asyncio.gather(*(one(g) for g in gs))
+            except asyncio.CancelledError:                  # ❌ stops every stage at once
+                pipe_task.cancel()
+                raise
+            finally:
+                stop.set()
                 try:
-                    changed += await tgu.scan_media(
-                        g["chat_id"], progress=lambda k, name=name, n=n: say(f"קורא קבצים ({n}/{len(gs)}) {name}: {k:,}"))
-                except Exception as e:  # noqa: BLE001 - one group failing must not stop the rest
-                    lines.append(f"⚠️ {name}: {str(e)[:120]}")
-            if changed:
+                    await pipe_task
+                except asyncio.CancelledError:
+                    pass
+            if getattr(self.db, "media_updated", 0):
                 full = True                     # rows saved earlier got their file details: read them again
-            lines.append(f"📥 נקראו פרטי קבצים מ-{len(gs)} קבוצות")
+            lines.append(f"📥 נקראו פרטי קבצים מ-{len(gs)} קבוצות" + (f" ({lim.floods} עצירות של טלגרם)" if lim.floods else ""))
+        state["stage"] = "build"
         say("בונה את הקטלוג…")
         b = await self.build_async(full)
-        lines.append(f"🎞 {b['titles']:,} כותרים בקטלוג ({b['new_titles']:,} חדשים)")
+        if b.get("processed", 0) > 5000 or full:
+            await asyncio.to_thread(self.db.analyze)          # (b.6) fresh statistics after a big build
+        lines.append(f"🎞 {b['titles']:,} כותרים בקטלוג ({b['new_titles'] + state['built']:,} חדשים)")
         acc = getattr(self.hub, "acc", None)
         if acc is not None and acc.enabled():                  # 2.32.0: the middle ones asked to the AI, then the queue
             try:
@@ -669,9 +893,9 @@ class Movies:
             if n:
                 lines.append(f"🔎 {n:,} קבצים לא ברורים מחכים בתור הבדיקה (/review)")
         if self.tmdb():
-            say("מוסיף פוסטרים וז'אנרים מ-TMDB…")
+            meter.set("פוסטרים וז'אנרים מ-TMDB", 0)
             try:
-                e = await self.enrich(progress=say)
+                e = await self.enrich(progress=say, meter=meter)
                 lines.append(f"🖼 TMDB: נמצאו {e['found']:,}, לא נמצאו {e['missing']:,}, אוחדו {e['merged']:,} כפולים")
             except TMDBError as err:
                 lines.append(f"⚠️ {err}")
@@ -681,7 +905,7 @@ class Movies:
                 n = await self.ai_genres(progress=say)
                 if n:
                     lines.append(f"🏷 ה-AI שייך {n:,} ז'אנרים")
-        st = self.stats()
+        st = await asyncio.to_thread(self.stats)
         short = f"{st['movies']:,} סרטים · {st['series']:,} סדרות"
         lines.append(f"📊 {short} · {st['with_poster']:,} עם פוסטר")
         await self.notify_after_build()
@@ -943,13 +1167,23 @@ class Movies:
         if extra:                                # wave 4: year / rating / kids
             where += extra[0]
             args += list(extra[1])
+        fts = "movies_fts"
         if q.strip():
             toks = re.findall(r"\w+", q, re.UNICODE)[:6]
             if not toks:
                 return {"items": [], "more": False}
-            join = "JOIN movies_fts f ON f.rowid=m.id"
-            where.append("movies_fts MATCH ?")
-            args.append(" ".join(f'"{t}"*' for t in toks))
+            from . import hesearch as HS
+            if HS.has_hebrew(q) and self._nfts_ready():       # 2.39.0: Hebrew normalized (niqqud, finals, full/defective)
+                fts = "movies_nfts"
+                HS.sync(self.db, 2000)
+                m_q = HS.match(q)
+            else:
+                m_q = " ".join(f'"{t}"*' for t in toks)
+            if not m_q:
+                return {"items": [], "more": False}
+            join = f"JOIN {fts} f ON f.rowid=m.id"
+            where.append(f"{fts} MATCH ?")
+            args.append(m_q)
         if genre:
             rs = getattr(self.hub, "restrict", None)
             if rs is not None and not rs.genre_ok(int(genre)):          # genre_visibility: a hidden genre is empty
@@ -975,18 +1209,18 @@ class Movies:
         order = orders.get(sort, "m.added DESC")
         order_args: list = []
         if q.strip() and sort == "new":
-            order = "bm25(movies_fts), m.added DESC"
+            order = f"bm25({fts}), m.added DESC"
             if _f.on("search_ranking"):          # exact names first, then BM25 with a little weight for popular / rated
                 order = ("CASE WHEN lower(m.title)=lower(?) OR lower(m.title_en)=lower(?) THEN 0 ELSE 1 END, "
-                         "bm25(movies_fts) - MIN(m.send_count, 200) * 0.01 - m.rating * 0.05, m.added DESC")
+                         f"bm25({fts}) - MIN(m.send_count, 200) * 0.01 - m.rating * 0.05, m.added DESC")
                 order_args = [q.strip(), q.strip()]
         rows = self.db.q(f"SELECT m.* FROM movies m {join} WHERE {' AND '.join(where)} ORDER BY {order} LIMIT ? OFFSET ?",
                          (*args, *order_args, limit + 1, int(offset)))
         out = {"items": self.cards(rows[:limit]), "more": len(rows) > limit}
         extra_n = 0
         base_where, base_args = list(where), list(args)          # the same filters without the full-text part
-        if "movies_fts MATCH ?" in base_where:
-            i = base_where.index("movies_fts MATCH ?")
+        if f"{fts} MATCH ?" in base_where:
+            i = base_where.index(f"{fts} MATCH ?")
             off = sum(w.count("?") for w in base_where[:i])
             base_where.pop(i)
             base_args.pop(off)
@@ -1002,6 +1236,23 @@ class Movies:
         if total:                                # results_count: "נמצאו 128 תוצאות"
             out["total"] = self.db.one(f"SELECT COUNT(*) c FROM movies m {join} WHERE {' AND '.join(where)}", tuple(args))["c"] + extra_n
         return out
+
+    def _nfts_ready(self) -> bool:
+        """The Hebrew index is used once it is complete (built in the background on a big catalog, see v239), and
+        always on a small one (built here at once)."""
+        if getattr(self, "_nfts_ok", None) is None:
+            try:
+                from . import hesearch as HS
+                HS.ensure(self.db)
+                if self.db.one("SELECT COUNT(*) c FROM movies_nfts_dirty")["c"] <= 5000:
+                    HS.sync(self.db, 5000)
+                self._nfts_ok = True
+            except Exception:  # noqa: BLE001 - an sqlite without fts5 options: the regular index
+                log.exception("hebrew search index")
+                self._nfts_ok = False
+        if not self._nfts_ok:
+            return False
+        return not self.db.one("SELECT 1 FROM movies_nfts_dirty LIMIT 1 OFFSET 2000")     # (a backlog: the old index meanwhile)
 
     def search(self, q: str, limit: int = 8) -> list[dict]:
         return self.browse(q=q, limit=limit)["items"] if q.strip() else []

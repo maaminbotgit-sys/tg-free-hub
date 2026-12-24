@@ -247,7 +247,7 @@ def register(app, hub_of, admin_user) -> None:
     @app.get("/api/admin/genres")
     async def genre_list(request: Request, user: dict = Depends(admin_user)):
         from .movies import genres as G
-        return {"items": [{"id": g, "name": G.name(g)} for g in G.ORDER if G.name(g)]}
+        return {"items": [{"id": g, "name": G.name(g)} for g in G.all_ids()]}            # 2.39.0: every genre
 
     @app.post("/api/admin/notes")
     async def note_add(body: TextReq, request: Request, user: dict = Depends(admin_user)):

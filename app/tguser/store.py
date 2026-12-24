@@ -41,9 +41,11 @@ def insert_batch(db: DB, chat_id: int, batch: list[GroupMessage]) -> int:
     return after - before
 
 
-def upsert_media(db: DB, chat_id: int, batch: list[GroupMessage]) -> int:
+def upsert_media(db: DB, chat_id: int, batch: list[GroupMessage], count: bool = True) -> int:
     """Media scan: add missing media messages and fill in file details of ones saved before details were kept.
-    Returns how many rows changed. Does not touch the group's resume point (last_id)."""
+    Returns how many rows changed. Does not touch the group's resume point (last_id).
+    count=False (2.39.0): the group's total is counted once at the end (recount), not after every batch.
+    db.media_updated counts rows whose details changed (only those need the catalog read again from the start)."""
     if not batch:
         return 0
     with db._lock:
@@ -60,10 +62,16 @@ def upsert_media(db: DB, chat_id: int, batch: list[GroupMessage]) -> int:
               m.file_name, m.size, m.mime, m.duration, m.doc_id, m.width) for m in batch])
         changed = cur.rowcount if cur.rowcount and cur.rowcount > 0 else 0
         db.conn.commit()
-    if added:
-        n = db.one("SELECT COUNT(*) c FROM tg_messages WHERE chat_id=?", (chat_id,))["c"]
-        db.x("UPDATE tg_groups SET total=? WHERE chat_id=?", (n, chat_id))
+        if changed:
+            db.media_updated = getattr(db, "media_updated", 0) + changed
+    if added and count:
+        recount(db, chat_id)
     return added + changed
+
+
+def recount(db: DB, chat_id: int) -> None:
+    n = db.one("SELECT COUNT(*) c FROM tg_messages WHERE chat_id=?", (chat_id,))["c"]
+    db.x("UPDATE tg_groups SET total=? WHERE chat_id=?", (n, chat_id))
 
 
 def mark_complete(db: DB, chat_id: int) -> None:

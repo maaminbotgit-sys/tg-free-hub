@@ -378,7 +378,7 @@ class Account:
     def set_genres(self, uid: int, ids: list[int]) -> list[int]:
         if not on("genre_prefs"):
             raise ValueError("התכונה כבויה כרגע")
-        ids = [int(g) for g in ids if str(g).lstrip("-").isdigit()][:12]
+        ids = list(dict.fromkeys(int(g) for g in ids if str(g).lstrip("-").isdigit()))   # 2.39.0: no ceiling on genres
         self._set(uid, genres=",".join(map(str, ids)))
         return ids
 

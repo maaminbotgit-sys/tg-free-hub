@@ -3,6 +3,14 @@ import os
 from dataclasses import dataclass, field
 
 
+# 2.39.0 (section ט): the only user who sees the adult module. ADULT_USERNAME in .env can override it.
+ADULT_USERNAME = "yy15yy26"
+
+
+def adult_username() -> str:
+    return (os.environ.get("ADULT_USERNAME") or ADULT_USERNAME).strip().lstrip("@")
+
+
 def _ids(raw: str) -> set[int]:
     out = set()
     for part in (raw or "").replace(";", ",").split(","):

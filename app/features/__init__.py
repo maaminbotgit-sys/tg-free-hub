@@ -176,7 +176,9 @@ LIVE = {"feature_flags_core", "title_clean_extra", "title_split_dual", "search_t
         "phone_direct_lyrics", "vault_posts", "separator_stickers", "vault_collections", "vault_bg_copy", "vault_songs",
         "restricted_vault", "asia_sections", "genre_mirror",
         # 2.35.0: identifying a movie, the full player in the Android app
-        "identify_media", "apk_native_player"}
+        "identify_media", "apk_native_player",
+        # 2.39.0: every TMDB genre, the adult module, smart posts, sending the whole catalog, genre channels, scans
+        "tmdb_genres_live", "adult_module", "smart_posts", "quality_order_dir", "vault_posts_channel", "send_all_catalog", "genre_channel", "scan_select", "image_pool"}
 # bugs that were fixed in the code itself (no switch needed)
 FIXED = {"bug_unused_imports", "bug_fstring_noplace",
          # 2.23.0 - wave 8 (part D): fixed in the code itself, tests, CI and developer files
@@ -224,7 +226,7 @@ CFG_DEFAULTS = {
     "custom_welcome": {"text": ""},
     "home_cache": {"ttl": 60},
     # 2.31.0
-    "scan_parallel": {"n": 3},
+    "scan_parallel": {"n": 4},                      # 2.39.0: 4 groups at once by default (was 3), and it adapts
     "vault_refresh": {"check": 60},
     "yt_gentle": {"cookies": "", "proxy": ""},
     # 2.32.0
@@ -237,6 +239,8 @@ CFG_DEFAULTS = {
     "subs_opensubtitles": {"api_key": "", "username": "", "password": ""},
     # 2.34.0
     "vault_bg_copy": {"per_day": 150, "per_round": 15, "per_refresh": 40, "every_min": 10, "gap": 6},
+    # 2.39.0
+    "quality_order_dir": {"dir": "asc"},
 }
 
 

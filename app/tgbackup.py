@@ -85,7 +85,7 @@ def make_copy(db_path: str, dest_gz: str, progress=None) -> int:
     n = os.path.getsize(raw)
     done = 0
     try:
-        with open(raw, "rb") as src, gzip.open(dest_gz, "wb", 5) as dst:
+        with open(raw, "rb") as src, gzip.open(dest_gz, "wb", 1) as dst:      # 2.39.0: level 1 (fast; the file stays .gz)
             while True:
                 b = src.read(8 * 2**20)
                 if not b:
@@ -146,7 +146,7 @@ class TgBackup:
             async def say(text: str, force: bool = False):
                 self.state = text
                 self._report("running " + text)
-                if not note or (not force and time.time() - last[0] < 4):
+                if not note or (not force and time.time() - last[0] < 3):          # 2.39.0: every 3 seconds
                     return
                 last[0] = time.time()
                 try:
@@ -273,8 +273,33 @@ class TgBackup:
                 self.report = ""
             return
         if n % 12 == 0 and admin and self.due():
+            sig = await asyncio.to_thread(self.signature)
+            if not self.hub.db.dirty and sig and sig == self.hub.db.meta_get("tgbackup:sig", ""):
+                self.hub.db.meta_set("tgbackup:day", now_il().strftime("%Y-%m-%d"))      # 2.39.0: nothing changed: no new copy
+                log.info("daily backup skipped: nothing changed since the last one")
+                return
             if await self.run(admin, "הגיבוי היומי"):
                 self.hub.db.meta_set("tgbackup:day", now_il().strftime("%Y-%m-%d"))
+                self.hub.db.meta_set("tgbackup:sig", sig)
+
+    def signature(self) -> str:
+        """2.39.0: a cheap picture of what a backup would hold (row counts and the newest row of the big tables, and
+        the settings). Equal to the last backup's and nothing marked dirty -> the daily copy is skipped."""
+        db = self.hub.db
+        parts = []
+        for t in ("movies", "movie_sources", "tg_messages", "files", "users", "music_tracks", "vp_posts", "adult_titles"):
+            try:
+                r = db.one(f"SELECT COUNT(*) c, MAX(rowid) m FROM {t}")
+                parts.append(f"{t}:{r['c']}:{r['m']}")
+            except Exception:  # noqa: BLE001 - a table that does not exist (yet)
+                continue
+        try:
+            r = db.one("SELECT COUNT(*) c, group_concat(length(v)) s FROM meta WHERE k NOT LIKE 'perf:%' AND k NOT LIKE 'dlcount:%'")
+            import hashlib
+            parts.append("meta:" + hashlib.sha1(f"{r['c']}:{r['s']}".encode()).hexdigest()[:12])
+        except Exception:  # noqa: BLE001
+            pass
+        return "|".join(parts)
 
     def first_run(self) -> None:
         """Once, on the first start of 2.38.0: the daily backup is on (the owner asked for it every day)."""

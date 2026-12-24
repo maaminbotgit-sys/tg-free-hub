@@ -4,6 +4,7 @@ SECURITY: a session string is a full login to your Telegram account. It is read 
 ENCRYPTED in the database (/setsession). Never put it in git. Use it only for groups you belong to.
 """
 import asyncio
+import time
 import logging
 import re
 
@@ -263,9 +264,17 @@ class TgUser:
             except (ValueError, TypeError, KeyError):
                 raise TgUserError("החשבון שלך כבר לא רואה את הקבוצה (יצאת ממנה או שהיא נמחקה).") from None
 
-    async def scan_media(self, chat_id: int, progress=None, sleep=asyncio.sleep) -> int:
+    CHECKPOINT_EVERY = 5          # batches of 200 between two saves of where the scan is (b.1)
+
+    async def scan_media(self, chat_id: int, progress=None, sleep=asyncio.sleep, on_flood=None, full: bool = False,
+                         on_batch=None) -> int:
         """Read only the videos and files of a group (fast: Telegram filters on its side) and store their details.
-        Remembers where it stopped, so the next run reads only new files. Returns how many rows changed."""
+        2.39.0 (b.1): no 1-second wait between requests (wait_time=0: FloodWait is handled as asked, flood_seconds);
+        full pages; read from the OLDEST unread up (reverse), so the mark saved every few batches is always safe and a
+        crash goes on from there, also in a scan of the whole history; the two filters (photos+videos, files) run
+        together; each batch is one executemany in one transaction, off the event loop. on_flood(seconds) -> the
+        seconds to wait (the caller's limiter shrinks); full=True starts from the beginning (the mark is reset first).
+        Returns how many rows changed."""
         c = await self.client()
         ent = await self.peer(chat_id)
         try:
@@ -276,23 +285,36 @@ class TgUser:
         except ImportError:                       # tests: a fake client without filters
             filters = [("all", None)]
         db = self.hub.db
-        changed = 0
-        for tag, flt in filters:
+        totals = {"changed": 0, "seen": 0, "updated": 0}
+
+        def flush(batch):
+            res = store.upsert_media(db, chat_id, batch, count=False)
+            return res
+
+        async def one(tag, flt):
             mark = f"media_scan:{chat_id}:{tag}"
-            start = int(db.meta_get(mark, "0") or 0)
-            top, batch, seen = start, [], 0
+            if full:
+                db.meta_set(mark, "0")
+            top = int(db.meta_get(mark, "0") or 0)
+            batch: list = []
+            nb = 0
             while True:
                 try:
-                    async for m in c.iter_messages(ent, filter=flt, min_id=start, wait_time=1):
+                    async for m in c.iter_messages(ent, filter=flt, min_id=top, reverse=True, wait_time=0, limit=None):
                         msg = normalize_message(m, chat_id)
                         batch.append(msg)
-                        top = max(top, msg.id)
-                        seen += 1
+                        totals["seen"] += 1
                         if len(batch) >= 200:
-                            changed += store.upsert_media(db, chat_id, batch)
-                            batch.clear()
+                            part, batch = batch, []
+                            totals["changed"] += await asyncio.to_thread(flush, part)
+                            top = max([top] + [x.id for x in part])
+                            nb += 1
+                            if nb % self.CHECKPOINT_EVERY == 0:          # where it is: a crash goes on from here
+                                db.meta_set(mark, str(top))
                             if progress:
-                                progress(seen)
+                                progress(totals["seen"])
+                            if on_batch is not None:
+                                on_batch(len(part))
                     break
                 except asyncio.CancelledError:
                     raise
@@ -301,12 +323,30 @@ class TgUser:
                     wait = flood_seconds(e)
                     if wait is None and not is_transient(e):
                         raise HistoryError(f"סריקת הקבצים נכשלה: {type(e).__name__}") from e
-                    changed += store.upsert_media(db, chat_id, batch)
-                    batch.clear()
-                    await sleep((wait or 10) + 1)    # then read again from the newest: repeats are harmless upserts
-            changed += store.upsert_media(db, chat_id, batch)
+                    if batch:
+                        part, batch = batch, []
+                        totals["changed"] += await asyncio.to_thread(flush, part)
+                        top = max([top] + [x.id for x in part])
+                    db.meta_set(mark, str(top))
+                    w = float(wait if wait is not None else 10)
+                    if on_flood is not None and wait is not None:
+                        try:
+                            w = float(on_flood(wait))
+                        except Exception:  # noqa: BLE001
+                            pass
+                    await sleep(w + 1)              # exactly as asked (+1 s), then on from the mark (repeats are upserts)
+            if batch:
+                totals["changed"] += await asyncio.to_thread(flush, batch)
+                top = max([top] + [x.id for x in batch])
+                if on_batch is not None:
+                    on_batch(len(batch))
             db.meta_set(mark, str(top))
-        return changed
+
+        await asyncio.gather(*(one(tag, flt) for tag, flt in filters))
+        await asyncio.to_thread(store.recount, db, chat_id)
+        db.meta_set(f"media_scan_at:{chat_id}", str(time.time()))
+        self.last_scan = dict(totals)
+        return totals["changed"]
 
     async def scan_music(self, chat_id: int, progress=None, sleep=asyncio.sleep) -> list[dict]:
         """The song files of a group (Telegram filters them on its side, fast). Only new ones since the last scan.

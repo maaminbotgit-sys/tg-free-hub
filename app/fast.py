@@ -29,16 +29,29 @@ def http_limits():
     """httpx limits with a long keep-alive (None when httpx is a stub without Limits)."""
     try:
         import httpx
-        return httpx.Limits(max_connections=100, max_keepalive_connections=40, keepalive_expiry=KEEPALIVE)
+        return httpx.Limits(max_connections=64, max_keepalive_connections=40, keepalive_expiry=KEEPALIVE)
     except Exception:  # noqa: BLE001
         return None
 
 
+def http2_ok() -> bool:
+    try:
+        import h2  # noqa: F401
+        return True
+    except ImportError:
+        return False
+
+
 def make_client():
+    """2.39.0: one shared client for Telegram and TMDB - HTTP/2 when the h2 package is there (one connection carries
+    many requests at once), keep-alive of 2 minutes, up to 64 connections."""
     import httpx
     lim = http_limits()
     try:
-        return httpx.AsyncClient(limits=lim, timeout=30) if lim is not None else httpx.AsyncClient()
+        kw = {"limits": lim, "timeout": 30} if lim is not None else {}
+        if http2_ok():
+            kw["http2"] = True
+        return httpx.AsyncClient(**kw)
     except TypeError:
         return httpx.AsyncClient()
 

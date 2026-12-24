@@ -24,6 +24,22 @@ def split_text(text: str, n: int = 4000) -> list[str]:
     return out
 
 
+try:                                   # 2.39.0: orjson when it is installed (faster), the standard json otherwise
+    import orjson as _orjson
+except ImportError:
+    _orjson = None
+
+
+def _loads(r):
+    content = getattr(r, "content", None)
+    if _orjson is not None and isinstance(content, (bytes, bytearray)) and content:
+        try:
+            return _orjson.loads(content)
+        except ValueError:
+            pass
+    return r.json()
+
+
 class TGError(Exception):
     def __init__(self, method: str, description: str, code: int = 0):
         super().__init__(f"{method}: {description}")
@@ -63,7 +79,7 @@ class TG:
                 await self.perf.before_send(method)
             try:
                 r = await self.client.post(self.base + method, json=params, timeout=http_timeout)
-                data = r.json()
+                data = _loads(r)
             except (httpx.HTTPError, ValueError) as e:
                 raise TGError(method, f"network error: {type(e).__name__}") from None
             if not data.get("ok"):
@@ -133,6 +149,30 @@ class TG:
         if p and nav is not None:
             try:
                 nav.after("sendPhoto", p, j["result"])
+            except Exception:  # noqa: BLE001
+                pass
+        return j["result"]
+
+    async def call_files(self, method: str, files: dict, http_timeout: float = 90, **params):
+        """2.39.0: any method with uploaded files (multipart): params that are dicts / lists go as JSON, as Telegram
+        expects (reply_markup, reply_parameters, media for editMessageMedia / sendMediaGroup with attach://)."""
+        import json as _json
+        form = {k: (_json.dumps(v, ensure_ascii=False) if isinstance(v, (dict, list)) else str(v))
+                for k, v in params.items() if v is not None}
+        if self.perf is not None:
+            await self.perf.before_send(method)
+        try:
+            r = await self.client.post(self.base + method, data=form, files=files, timeout=http_timeout)
+            j = r.json()
+        except (httpx.HTTPError, ValueError) as e:
+            raise TGError(method, f"network error: {type(e).__name__}") from None
+        if not j.get("ok"):
+            err = TGError(method, j.get("description", "unknown"), j.get("error_code", 0))
+            err.retry_after = (j.get("parameters") or {}).get("retry_after", 0)
+            raise err
+        if self.on_sent and method in SENT_METHODS:
+            try:
+                self.on_sent(method, {"chat_id": params.get("chat_id"), **{k: v for k, v in params.items() if k != "chat_id"}}, j["result"])
             except Exception:  # noqa: BLE001
                 pass
         return j["result"]

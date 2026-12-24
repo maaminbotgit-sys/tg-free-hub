@@ -40,14 +40,22 @@ def register(app, hub_of, current_user, admin_user) -> None:
         counts = {g["id"]: g["count"] for g in await asyncio.to_thread(hub.movies.genre_counts)}
         hidden = hub.restrict.hidden_genres(user["id"])
         out = []
-        for g in G.ALL_TMDB + [g for g in G.ORDER if g >= 90000] + sorted(G.CUSTOM):
-            if g in hidden or g == G.ADULT_ID or any(x["id"] == g for x in out) or not G.name(g):
+        # 2.39.0 (a): every TMDB genre from the table (27 today; a new one shows up by itself), ORDER first, the rest by
+        # how many titles; local genres and our categories after them. No ceiling.
+        known = [g for g in G.ORDER if g in G.ALL_TMDB or g >= G.LOCAL_MIN]
+        rest = sorted((g for g in G.ALL_TMDB if g not in known), key=lambda g: (-counts.get(g, 0), g))
+        local = [g for g in G.ORDER if g >= G.LOCAL_MIN and g not in known]
+        for g in known + rest + local + sorted(G.CUSTOM):
+            if g in hidden or g == G.ADULT_ID or g in G.ADULT_IDS or any(x["id"] == g for x in out) or not G.name(g):
                 continue
             out.append({"id": g, "name": G.name(g), "count": counts.get(g, 0),
                         "kind": "custom" if g in G.CUSTOM else ("ours" if g >= 90000 else "tmdb")})
         if hub.restrict.is_owner(user["id"]) and counts.get(G.ADULT_ID):
             out.append({"id": G.ADULT_ID, "name": G.name(G.ADULT_ID), "count": counts[G.ADULT_ID], "kind": "owner"})
-        return {"items": out, "combo": features.on("genre_combo")}
+        ad = getattr(hub, "adult", None)                  # 2.39.0 (ט): last, for @yy15yy26 only
+        if ad is not None and features.on("adult_module") and ad.visible_uid(user["id"]):
+            out.append({"id": G.ADULT_PARENT, "name": G.name(G.ADULT_PARENT), "count": counts.get(G.ADULT_PARENT, 0), "kind": "adult"})
+        return {"items": out, "combo": features.on("genre_combo"), "tmdb_total": len(G.ALL_TMDB)}
 
     @app.get("/api/movies/person/{pid}/full")
     async def person_full(pid: int, request: Request, user: dict = Depends(current_user)):

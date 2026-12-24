@@ -90,6 +90,20 @@ class Hub:
         self.stickers = Stickers(self)                   # 2.34.0: separator stickers (seasons, movies, parts)
         self.vault_posts = TitlePosts(self)              # 2.34.0: title posts, the owner's group, genre groups
         self.vault_copy = VaultCopy(self)                # 2.34.0: copying into the storage group in the background
+        from .movies.tmdb_genres import GenreSync
+        from .movies.adult import Adult
+        self.genre_sync = GenreSync(self)                # 2.39.0 (a): every TMDB genre, kept up to date by the bot
+        self.adult = Adult(self)                         # 2.39.0 (ט): the adult module (@yy15yy26 only)
+        from .genre_channel import GenreChannel
+        from .catalog_send import CatalogSend
+        self.genre_channel = GenreChannel(self)          # 2.39.0 (ד): a channel of chosen genres (index / every title)
+        self.catalog_send = CatalogSend(self)            # 2.39.0 (ה): "📤 שלח את כל הקטלוג"
+        from .scan_select import ScanSelect
+        from .v239 import Upkeep239
+        self.scan_select = ScanSelect(self)              # 2.39.0 (ו): choosing groups for a full scan
+        self.v239 = Upkeep239(self)                      # 2.39.0: genres daily, adult weekly, backfill, resumes
+        from .images import ImagePool
+        self.images = ImagePool(self)                    # 2.39.0 (ג): posters, backdrops, logos: 16 at once, WebP, ETag
         from .identify import Identify
         self.ident = Identify(self)                      # 2.35.0: which movie is this picture / video from
         self.updater = Updater(self)

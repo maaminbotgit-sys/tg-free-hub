@@ -25,7 +25,9 @@ import logging
 import time
 
 from . import features
+from . import vp_format as F
 from .telegram import TGError
+from .vp_stream import StreamMixin
 
 log = logging.getLogger("vault.posts")
 
@@ -91,13 +93,25 @@ class PostsError(Exception):
     """Safe to show (Hebrew)."""
 
 
-class TitlePosts:
+class TitlePosts(StreamMixin):
     def __init__(self, hub):
         self.hub = hub
         self.db = hub.db
         with self.db._lock:
             self.db.conn.executescript(SCHEMA)
+            have = {r[1] for r in self.db.conn.execute("PRAGMA table_info(genre_mirrors)")}
+            for col, ddl in (("ctype", "TEXT NOT NULL DEFAULT 'group'"),     # 2.39.0 (ד): group | channel
+                             ("mode", "TEXT NOT NULL DEFAULT 'all'")):       # index | all
+                if col not in have:
+                    self.db.conn.execute(f"ALTER TABLE genre_mirrors ADD COLUMN {col} {ddl}")
+            have = {r[1] for r in self.db.conn.execute("PRAGMA table_info(vp_queue)")}
+            if "pos" not in have:                                         # 2.39.0 (ה): the order of "send everything"
+                self.db.conn.execute("ALTER TABLE vp_queue ADD COLUMN pos INTEGER NOT NULL DEFAULT 0")
             self.db.conn.commit()
+        self._stream_schema()
+        self.banners = F.Banners(hub)
+        from .movies.fastpool import TokenBucket
+        self.global_bucket = TokenBucket(30.0, burst=30)          # about 30 messages a second for the whole bot
         self._last: dict[int, float] = {}
         self._lock: asyncio.Lock | None = None
         self._title_locks: dict[tuple, asyncio.Lock] = {}
@@ -118,8 +132,10 @@ class TitlePosts:
     def mirrors(self) -> list[dict]:
         out = []
         for r in self.db.q("SELECT * FROM genre_mirrors ORDER BY added"):
+            keys = r.keys()
             out.append({"chat_id": r["chat_id"], "title": r["title"], "genres": json.loads(r["genres"] or "[]"),
-                        "forum": bool(r["forum"]), "topics": json.loads(r["topics"] or "{}")})
+                        "forum": bool(r["forum"]), "topics": json.loads(r["topics"] or "{}"),
+                        "ctype": r["ctype"] if "ctype" in keys else "group", "mode": r["mode"] if "mode" in keys else "all"})
         return out
 
     def targets(self) -> list[dict]:
@@ -132,9 +148,29 @@ class TitlePosts:
             out.append({"key": "o", "chat_id": int(og["chat_id"]), "topics": og.get("topics") or {}})
         if features.on("genre_mirror"):
             for m in self.mirrors():
+                if m.get("ctype") == "channel" and m.get("mode") == "index":
+                    continue                                  # (ד) an index channel is kept by editing, see genre_channel
                 if m["genres"]:
-                    out.append({"key": f"m{m['chat_id']}", "chat_id": m["chat_id"], "topics": m["topics"], "genres": m["genres"]})
+                    out.append({"key": f"m{m['chat_id']}", "chat_id": m["chat_id"], "topics": m["topics"], "genres": m["genres"],
+                                "ctype": m.get("ctype", "group"), "mode": m.get("mode", "all"),
+                                "layout": "stream" if m.get("ctype") == "channel" else "group"})
+        ad = getattr(self.hub, "adult", None)                 # 2.39.0 (ט.6): the adult vault, the one place for adult titles
+        av = ad.vault() if ad is not None and features.on("adult_module") else None
+        if av:
+            out.append({"key": "a", "chat_id": int(av["chat_id"]), "topics": av["topics"],
+                        "layout": "stream" if av["chat_type"] == "channel" else "group", "ctype": av["chat_type"]})
+        st = self.store_channel()                              # 2.39.0 (ח): smart posts in the storage channel (by hand)
+        if st:
+            out.append({"key": "c", "chat_id": int(st["id"]), "topics": {}, "layout": "stream", "ctype": "channel"})
+        for t in out:
+            t.setdefault("layout", "group")
         return out
+
+    def store_channel(self) -> dict | None:
+        if not features.on("vault_posts_channel") or self.db.meta_get("vp:store_channel", "") != "1":
+            return None
+        mv = getattr(self.hub, "movies", None)
+        return mv.store() if mv is not None else None
 
     def target(self, tkey: str) -> dict | None:
         return next((t for t in self.targets() if t["key"] == tkey), None)
@@ -147,6 +183,14 @@ class TitlePosts:
         from .restrict import MINOR
         if r["rflags"] & MINOR:
             return False
+        ad = getattr(self.hub, "adult", None)                  # 2.39.0: adult titles go to the adult vault and nowhere else
+        adult = bool(ad is not None and ad.is_adult(mid))
+        if t["key"] == "a":
+            return adult
+        if adult:
+            return False
+        if t["key"] == "c":
+            return not r["rflags"]
         if t["key"] == "v":
             return not r["rflags"]
         if t["key"] == "o":
@@ -211,8 +255,8 @@ class TitlePosts:
 
     async def run_queue(self, limit: int = 20, prio_only: bool = False, bridge: bool = False, progress=None) -> dict:
         done = {"titles": 0, "files": 0}
-        rows = self.db.q("SELECT * FROM vp_queue" + (" WHERE prio>0" if prio_only else "") + " ORDER BY prio DESC, added LIMIT ?",
-                         (limit,))
+        rows = self.db.q("SELECT * FROM vp_queue WHERE " + ("prio>0" if prio_only else "prio>=0") +     # (prio -1: "send everything")
+                         " ORDER BY prio DESC, pos, added LIMIT ?", (limit,))
         for r in rows:
             try:
                 n = await self.place_title(r["tkey"], r["movie_id"], bridge=bridge)
@@ -245,11 +289,12 @@ class TitlePosts:
         if method.startswith(("send", "copy")):
             await self._check_owner_only(chat_id)
             await self._pace(chat_id)
+            await self.global_bucket.acquire()                # 2.39.0: about 30 a second for the whole bot
         try:
             return await self.hub.tg.call(method, chat_id=chat_id, **p) or {}
         except TGError as e:
-            if e.code == 429 and e.retry_after and e.retry_after <= 120:
-                await asyncio.sleep(e.retry_after + 1)
+            if e.code == 429 and e.retry_after and e.retry_after <= 300:   # exactly as long as asked (no fixed sleep)
+                await asyncio.sleep(e.retry_after + 0.5)
                 return await self.hub.tg.call(method, chat_id=chat_id, **p) or {}
             raise
 
@@ -267,8 +312,38 @@ class TitlePosts:
         if n > 2:
             raise PostsError("בקבוצה הפרטית יש עוד חברים מלבד הבעלים והבוט, ולכן לא נשלח אליה כלום.")
 
-    def thread_for(self, t: dict, kind: str) -> int:
-        return int((t.get("topics") or {}).get(kind) or 0)
+    def thread_for(self, t: dict, kind: str, mid: int = 0) -> int:
+        if t["key"] == "a":                                   # the adult vault: the topic of the title's first category
+            ad = getattr(self.hub, "adult", None)
+            return ad.thread_for(mid) if ad is not None and mid else 0
+        topics = t.get("topics") or {}
+        if topics.get("by") == "genre":                       # a forum of genres: the title's main genre's topic
+            g = self.main_genre(t, mid) if mid else 0
+            return int(topics.get(f"g{g}") or 0)
+        return int(topics.get(kind) or 0)
+
+    def main_genre(self, t: dict, mid: int) -> int:
+        from .catalog_send import primary_genre
+        gs = [r["genre"] for r in self.db.q("SELECT genre FROM movie_genres WHERE movie_id=?", (mid,))]
+        return primary_genre(gs, t.get("genres") or None)
+
+    async def ensure_genre_topic(self, t: dict, mid: int) -> None:
+        """A forum group of genres: the topic of the title's main genre is made the first time it is needed."""
+        from .movies import genres as G
+        topics = t.get("topics") or {}
+        if topics.get("by") != "genre" or not t["key"].startswith("m"):
+            return
+        g = self.main_genre(t, mid)
+        if not g or topics.get(f"g{g}"):
+            return
+        try:
+            r = await self.hub.tg.call("createForumTopic", chat_id=t["chat_id"], name=f"🎭 {G.name(g)}"[:128])
+            topics[f"g{g}"] = int(r["message_thread_id"])
+        except (TGError, KeyError, TypeError) as e:
+            log.info("genre topic: %s", e)
+            return
+        self.db.x("UPDATE genre_mirrors SET topics=? WHERE chat_id=?", (json.dumps(topics), int(t["chat_id"])))
+        t["topics"] = topics
 
     # ================================================================== a title
     def _lock_for(self, tkey: str, mid: int) -> asyncio.Lock:
@@ -317,7 +392,8 @@ class TitlePosts:
         rows = self.db.q(f"SELECT * FROM movie_sources WHERE movie_id IN ({','.join('?' * len(mids))})", tuple(mids))
         out = [dict(r) for r in rows if not ("dead" in r.keys() and r["dead"])]
         order = {m: i for i, m in enumerate(mids)}
-        out.sort(key=lambda s: (order.get(s["movie_id"], 0), s["season"], s["episode"], s["part"], -q_rank(s["quality"]), s["id"]))
+        d = F.direction()                                    # 2.39.0: lowest quality first (asc), or 4K first (desc)
+        out.sort(key=lambda s: F.file_key(s, order, d))
         return out
 
     def label_of(self, pid: int, member_index: int, s: dict, kind: str) -> str:
@@ -336,9 +412,12 @@ class TitlePosts:
             raise PostsError("היעד לא מוגדר")
         if not self.wants(t, mid):
             return 0
-        coll = self.collection_of(mid) if tkey != "o" else None
+        coll = self.collection_of(mid) if tkey not in ("o", "a") else None
         pid = -int(coll["id"]) if coll else mid
+        await self.ensure_genre_topic(t, mid)
         async with self._lock_for(tkey, pid):
+            if t.get("layout") == "stream":                    # 2.39.0: a channel - one block per title, in order
+                return await self._place_stream(t, pid, coll, bridge)
             n = await self._place(t, pid, coll, bridge)
         # 2.36.0 quality_order: a better copy that came later goes up (4K first, then lower): the title is sent again in order
         if n and features.on("quality_order") and self.out_of_order(tkey, pid):
@@ -354,7 +433,7 @@ class TitlePosts:
         if not mem:
             return 0
         kind = "series" if mem[0]["type"] == "series" else "movie"
-        thread = self.thread_for(t, kind)
+        thread = self.thread_for(t, kind, mem[0]["id"])
         post = self.db.one("SELECT * FROM vp_posts WHERE tkey=? AND movie_id=?", (tkey, pid))
         placed = {r["source_id"] for r in self.db.q("SELECT source_id FROM vp_files WHERE tkey=? AND post=?", (tkey, pid))}
         todo = [s for s in self.sources([m["id"] for m in mem]) if s["id"] not in placed]
@@ -394,13 +473,28 @@ class TitlePosts:
 
     async def _new_post(self, t: dict, pid: int, mem: list[dict], coll: dict | None, thread: int) -> dict:
         tkey, chat = t["key"], t["chat_id"]
-        cap, photo = self.caption(pid, mem, coll, 0)
+        cap, photo = self.caption(pid, mem, coll, 0, t)
         kb = self.keyboard(tkey, pid)
         p = {"parse_mode": "HTML", "reply_markup": kb, "disable_notification": True}
         if thread:
             p["message_thread_id"] = thread
         m = None
-        if photo:
+        overflow = ""
+        if features.on("smart_posts"):                         # 2.39.0 (ח): the logo banner and the smart caption
+            if pid > 0:
+                cap, overflow = self.smart_caption(t, mem[0], coll, 0, mem)
+                foot = cap and self.caption(pid, mem, coll, 0, t)[0]
+                cap = foot or cap
+            data, key, _src = await self.title_banner(t, mem[0])
+            if data is not None:
+                try:
+                    m = await self.send_photo(t, data=data, caption=cap, key=key, thread=thread, reply_markup=kb)
+                except TGError as e:
+                    if e.code == 429:
+                        raise
+                    log.info("banner post: %s", e)
+                    m = None
+        if not m and photo:
             try:
                 m = await self.send(chat, "sendPhoto", photo=photo, caption=cap, **p)
             except TGError as e:                                    # a picture Telegram can't fetch: text only
@@ -411,8 +505,13 @@ class TitlePosts:
         if not post_id:
             raise PostsError("טלגרם לא החזירה מספר הודעה")
         self.db.x("INSERT OR REPLACE INTO vp_posts(tkey,movie_id,chat_id,thread,post_id,toc_id,updated,sig) VALUES(?,?,?,?,?,0,?,?)",
-                  (tkey, pid, chat, thread, post_id, time.time(), "photo" if photo and m.get("photo") is not None else "text"),
+                  (tkey, pid, chat, thread, post_id, time.time(), "photo" if m.get("photo") is not None else "text"),
                   mark_dirty=False)
+        if overflow:                                           # the long overview: its own message, before the files
+            om = await self.send(chat, "sendMessage", text=overflow, parse_mode="HTML", disable_web_page_preview=True,
+                                 disable_notification=True, reply_parameters={"message_id": post_id, "allow_sending_without_reply": True},
+                                 **({"message_thread_id": thread} if thread else {}))
+            self._extra(tkey, pid, int(om.get("message_id") or 0), "overview")
         return self.db.one("SELECT * FROM vp_posts WHERE tkey=? AND movie_id=?", (tkey, pid))
 
     async def _separator(self, t: dict, pid: int, label: str, post, thread: int, stickers) -> int:
@@ -423,6 +522,25 @@ class TitlePosts:
         p = {"reply_parameters": {"message_id": post["post_id"], "allow_sending_without_reply": True}, "disable_notification": True}
         if thread:
             p["message_thread_id"] = thread
+        if pid < 0 and features.on("smart_posts") and label.startswith("סרט ") and label.split()[-1].isdigit():
+            # 2.39.0 (ח): in a collection every movie gets its own block with its own logo (here: the separator)
+            mem = self.members(t, pid)
+            i = int(label.split()[-1]) - 1
+            if 0 <= i < len(mem):
+                coll = self.collection_of(mem[i]["id"])
+                cap, _over = self.smart_caption(t, mem[i], coll, i, mem)
+                data, key, _src = await self.title_banner(t, mem[i])
+                try:
+                    m = await self.send_photo(t, data=data, caption=cap, key=key, thread=thread, reply_to=post["post_id"])
+                    mid = int((m or {}).get("message_id") or 0)
+                    if mid:
+                        self.db.x("INSERT OR REPLACE INTO vp_seps(tkey,movie_id,label,msg_id) VALUES(?,?,?,?)", (tkey, pid, label, mid),
+                                  mark_dirty=False)
+                        return mid
+                except TGError as e:
+                    if e.code == 429:
+                        raise
+                    log.info("collection banner: %s", e)
         sid = ""
         if stickers is not None and features.on("separator_stickers"):
             ids = await stickers.ensure()
@@ -473,8 +591,9 @@ class TitlePosts:
             if not row:
                 return 0
             src = (row["chat_id"], row["message_id"])
-        p = {"reply_parameters": {"message_id": parent, "allow_sending_without_reply": True}, "disable_notification": True,
-             "caption": self.file_caption(s, m)}
+        p = {"disable_notification": True, "caption": self.file_caption(s, m)}
+        if parent:
+            p["reply_parameters"] = {"message_id": parent, "allow_sending_without_reply": True}
         if thread:
             p["message_thread_id"] = thread
         try:
@@ -491,10 +610,73 @@ class TitlePosts:
         return {"inline_keyboard": [[{"text": "🔄", "callback_data": f"vp:r:{tkey}:{pid}"},
                                      {"text": "🔁 סידור מחדש", "callback_data": f"vp:o:{tkey}:{pid}"}]]}
 
-    def caption(self, pid: int, mem: list[dict], coll: dict | None, n_files: int) -> tuple[str, str]:
+    def smart_caption(self, t: dict | None, m: dict, coll: dict | None, index: int, mem: list[dict]) -> tuple[str, str]:
+        """2.39.0 (ח.2): name · original · year · rating · length, genres as hashtags (+ #מבוגרים in the adult vault),
+        the collection line, 🌍 countries, 🎭 five actors, 📖 the overview -> (caption ≤ 1024, overflow overview)."""
+        from .movies import genres as G
+        gids = [r["genre"] for r in self.db.q("SELECT genre FROM movie_genres WHERE movie_id=?", (m["id"],))]
+        order = {g: i for i, g in enumerate(G.ORDER)}
+        gids = sorted((g for g in gids if g not in G.ADULT_IDS and g != G.ADULT_ID and G.name(g)),
+                      key=lambda g: (order.get(g, 999), g))
+        tags = F.hashtags(gids, G.name)
+        extra = "#מבוגרים" if t is not None and t.get("key") == "a" else ""
+        try:
+            countries = json.loads(m.get("countries") or "[]") if m.get("countries") else []
+        except (TypeError, ValueError):
+            countries = []
+        ex = self.hub.movies.personal.extra_cached(m["id"]) or {}
+        cast = [c["name"] for c in (ex.get("cast") or [])[:5]]
+        cline = ""
+        if coll:
+            n, total = self.collection_number(coll, m, mem, index)
+            ctag = G.hashtag(coll.get("name") or "")
+            cline = f"🎞 קולקציה: {F.esc(coll.get('name') or '')} ({n}/{total})" + (f" {ctag}" if ctag else "")
+        m2 = {**m, "runtime": m.get("runtime") or ex.get("runtime") or 0}
+        return F.build_caption(m2, genres=[G.name(g) for g in gids], tags=tags, countries=F.countries_he(countries, F.countries_table(self.db)),
+                               cast=cast, overview=m.get("overview") or "", collection=cline, extra_tag=extra)
+
+    def collection_number(self, coll: dict, m: dict, mem: list[dict], index: int) -> tuple[int, int]:
+        """The movie's place in the WHOLE collection on TMDB (a movie without files still counts), by release date."""
+        try:
+            parts = json.loads(self.db.meta_get(f"coll:{int(coll['id'])}", "") or "[]")
+        except (TypeError, ValueError):
+            parts = []
+        if parts and m.get("tmdb_id") in parts:
+            return parts.index(m["tmdb_id"]) + 1, len(parts)
+        return index + 1, max(len(mem), index + 1)
+
+    async def load_collection(self, cid: int) -> list[int]:
+        """The ids of a collection's movies in release order (kept), for the "(2/4)" numbering."""
+        key = f"coll:{int(cid)}"
+        raw = self.db.meta_get(key, "")
+        if raw:
+            try:
+                return json.loads(raw)
+            except ValueError:
+                pass
+        t = self.hub.movies.tmdb()
+        if t is None:
+            return []
+        try:
+            res = await t.get(f"/collection/{int(cid)}", language="he-IL")
+        except Exception:  # noqa: BLE001
+            return []
+        parts = sorted(res.get("parts") or [], key=lambda p: (p.get("release_date") or "9999", p.get("id") or 0))
+        ids = [int(p["id"]) for p in parts if p.get("id")]
+        self.db.meta_set(key, json.dumps(ids))
+        return ids
+
+    def caption(self, pid: int, mem: list[dict], coll: dict | None, n_files: int, t: dict | None = None) -> tuple[str, str]:
         from .movies import genres as G
         from .movies.tmdb import img
         m = mem[0]
+        if pid > 0 and features.on("smart_posts"):            # 2.39.0: the smart caption, plus the files line (groups)
+            cap, _over = self.smart_caption(t, m, coll, 0, mem)
+            n = n_files or self.db.one("SELECT COUNT(*) c FROM movie_sources WHERE movie_id=?", (m["id"],))["c"]
+            foot = f"\n\n📦 {n} קבצים · עודכן: {time.strftime('%d/%m/%Y %H:%M')}"
+            if F.visible_len(cap + foot) <= F.CAPTION_MAX:
+                cap += foot
+            return cap, img(m["poster"], "w500") if m.get("poster") else ""
         if pid < 0:
             years = [x["year"] for x in mem if x["year"]]
             head = f"🎞 <b>{esc(coll['name'] if coll else m['title'])}</b>" + (f" ({min(years)}–{max(years)})" if years else "")
@@ -534,8 +716,8 @@ class TitlePosts:
                          "JOIN movie_sources s ON s.id=f.source_id WHERE f.tkey=? AND f.post=?", (tkey, pid))
         seps = {r["label"]: r["msg_id"] for r in self.db.q("SELECT label, msg_id FROM vp_seps WHERE tkey=? AND movie_id=?", (tkey, pid))}
         order = {m["id"]: i for i, m in enumerate(mem)}
-        rows = sorted(rows, key=lambda r: (order.get(r["movie_id"], 0), r["season"], r["episode"], r["part"],
-                                           -q_rank(r["quality"])))
+        d = F.direction()
+        rows = sorted(rows, key=lambda r: F.file_key({**dict(r), "id": r["source_id"]}, order, d))
         lines = [f"📑 <b>תוכן עניינים</b> · {len(rows)} קבצים"]
         groups: dict[str, list] = {}
         for r in rows:
@@ -570,7 +752,7 @@ class TitlePosts:
         if not post:
             return False
         n = self.db.one("SELECT COUNT(*) c FROM vp_files WHERE tkey=? AND post=?", (tkey, pid))["c"]
-        cap, _photo = self.caption(pid, mem, coll, n)
+        cap, _photo = self.caption(pid, mem, coll, n, t)
         text = self.toc(t, pid, mem)
         csig = hashlib.sha1((cap.rsplit("עודכן:", 1)[0] + text).encode()).hexdigest()[:16]
         if not force and post["toc_id"] and post["csig"] == csig:
@@ -642,8 +824,8 @@ class TitlePosts:
         srcs = {s["id"]: s for s in self.sources([m["id"] for m in mem])}
         order = {m["id"]: i for i, m in enumerate(mem)}
         have = [r["source_id"] for r in self.db.q("SELECT source_id FROM vp_files WHERE tkey=? AND post=? ORDER BY msg_id", (tkey, pid))]
-        keys = [(order.get(s["movie_id"], 0), s["season"], s["episode"], s["part"], -q_rank(s["quality"]))
-                for s in (srcs.get(x) for x in have) if s is not None]
+        d = F.direction()                    # 2.39.0: two copies of the same quality never count (only the quality, not id/size)
+        keys = [F.file_key({**s, "id": 0, "size": 0}, order, d) for s in (srcs.get(x) for x in have) if s is not None]
         return any(a > b for a, b in zip(keys, keys[1:]))
 
     async def reorder(self, tkey: str, pid: int) -> dict:
@@ -656,6 +838,15 @@ class TitlePosts:
             post = self.db.one("SELECT * FROM vp_posts WHERE tkey=? AND movie_id=?", (tkey, pid))
             if not post:
                 return {"moved": 0}
+            if t.get("layout") == "stream":                    # a channel: the whole block again at the end, in order
+                old = self._block_msgs(tkey, pid)
+                self._forget_block(tkey, pid)
+                mem = self.members(t, pid)
+                coll = self.collection_of(mem[0]["id"]) if mem and pid < 0 else None
+                moved = await self._send_block(t, pid, mem, coll, self.sources([m["id"] for m in mem]), True) if mem else 0
+                await self._delete_many(chat, old)
+                self._toc_dirty(tkey)
+                return {"moved": moved}
             old_files = {r["source_id"]: r for r in self.db.q("SELECT * FROM vp_files WHERE tkey=? AND post=?", (tkey, pid))}
             old_msgs = [post["post_id"], post["toc_id"]] + [r["msg_id"] for r in self.db.q(
                 "SELECT msg_id FROM vp_seps WHERE tkey=? AND movie_id=?", (tkey, pid))] + [r["msg_id"] for r in old_files.values()]
@@ -736,6 +927,8 @@ class TitlePosts:
                 n += 1
             except Exception as e:  # noqa: BLE001
                 log.info("quality sweep %s: %s", pid, e)
+        if n:                                                  # 2.39.0: the admin's counter
+            self.db.meta_set("vp:sweep_done", str(int(self.db.meta_get("vp:sweep_done", "0") or 0) + n))
         return n
 
     async def refresh_all(self, progress=None) -> int:
@@ -821,14 +1014,25 @@ class TitlePosts:
                 self.db.meta_set(OWNER_META, "{}")
             self.db.x("DELETE FROM genre_mirrors WHERE chat_id=?", (cid,))
             return False                                    # (the storage group handles its own leave too)
+        async def ask_vault() -> bool:                       # 2.39.0 (ט.6): "📼 האם זה המחסן שלי?" - @yy15yy26 only, after the rest
+            ui = getattr(getattr(self.hub, "bot_ref", None), "adult_ui", None)
+            if ui is None or new.get("status") != "administrator" or not who:
+                return False
+            try:
+                return await ui.ask_vault(upd, cid, title, chat.get("type") or "supergroup")
+            except TGError as e:
+                log.info("adult vault question: %s", e)
+                return False
         if new.get("status") != "administrator" or not who or not self.hub.is_admin(who):
-            return False
+            await ask_vault()
+            return False                                    # (the storage group's own offer still comes after)
         rows = []
         if features.on("restricted_vault") and self.hub.restrict.is_owner(who):
             rows.append([{"text": "🔒 הקבוצה הפרטית לתוכן מוגבל", "callback_data": f"vr:o:{cid}"}])
         if features.on("genre_mirror"):
             rows.append([{"text": "🎭 קבוצה של ז'אנרים נבחרים", "callback_data": f"vr:m:{cid}"}])
         if not rows:
+            await ask_vault()
             return False
         v = getattr(self.hub, "vault", None)
         if chat.get("is_forum") and v is not None and v.enabled():
@@ -838,6 +1042,7 @@ class TitlePosts:
         self.offers[cid] = title
         await self.hub.tg.send_message(who, f"הוספת אותי כמנהל בקבוצה «{title}». מה היא תהיה?",
                                        reply_markup={"inline_keyboard": rows})
+        await ask_vault()
         return True
 
     async def _role_callback(self, uid: int, chat: int, p: list, cb_id: str, msg_id: int | None = None) -> None:
@@ -869,6 +1074,13 @@ class TitlePosts:
             gs = set(m["genres"])
             gs = gs - {gid} if gid in gs else gs | {gid}
             self.set_mirror_genres(cid, sorted(gs))
+            await tg.call("answerCallbackQuery", callback_query_id=cb_id, text="✅")
+            return await self.mirror_screen(chat, cid, edit=msg_id)
+        if act == "pg" and len(p) > 3:                      # 2.39.0: pages of genres
+            await tg.call("answerCallbackQuery", callback_query_id=cb_id)
+            return await self.mirror_screen(chat, cid, edit=msg_id, page=int(p[3]) if p[3].isdigit() else 0)
+        if act in ("all", "none"):
+            self.set_mirror_genres(cid, self.mirror_genres() if act == "all" else [])
             await tg.call("answerCallbackQuery", callback_query_id=cb_id, text="✅")
             return await self.mirror_screen(chat, cid, edit=msg_id)
         if act == "x":
@@ -903,19 +1115,15 @@ class TitlePosts:
             forum = 1 if ch.get("is_forum") else 0
         except TGError:
             pass
-        if forum:
-            for kind, name, color in (("movie", "🎬 סרטים", 0xFF93B2), ("series", "📺 סדרות", 0xCB86DB)):
-                try:
-                    r = await self.hub.tg.call("createForumTopic", chat_id=cid, name=name, icon_color=color)
-                    topics[kind] = int(r["message_thread_id"])
-                except (TGError, KeyError, TypeError) as e:
-                    log.info("mirror topic: %s", e)
+        if forum:                                             # 2.39.0 (ד): a topic per genre, made when first needed
+            topics = {"by": "genre"}
         self.db.x("INSERT OR REPLACE INTO genre_mirrors(chat_id,title,genres,forum,topics,added) VALUES(?,?,COALESCE("
                   "(SELECT genres FROM genre_mirrors WHERE chat_id=?),'[]'),?,?,?)",
                   (cid, title[:80], cid, forum, json.dumps(topics), time.time()))
 
     def set_mirror_genres(self, cid: int, genres: list[int]) -> None:
-        self.db.x("UPDATE genre_mirrors SET genres=? WHERE chat_id=?", (json.dumps([int(g) for g in genres][:12]), cid))
+        self.db.x("UPDATE genre_mirrors SET genres=? WHERE chat_id=?",          # 2.39.0: no ceiling (was 12)
+                  (json.dumps(list(dict.fromkeys(int(g) for g in genres))), cid))
 
     def fill_mirror(self, cid: int) -> int:
         t = self.target(f"m{cid}")
@@ -928,24 +1136,54 @@ class TitlePosts:
             n += 1
         return n
 
-    async def mirror_screen(self, chat: int, cid: int, edit=None) -> None:
+    def mirror_genres(self) -> list[int]:
+        """Every genre a mirror can take (2.39.0: all of TMDB's and ours, no ceiling): ORDER first, the rest by count."""
+        from .movies import genres as G
+        counts = {g["id"]: g["count"] for g in self.hub.movies.genre_counts()}
+        hidden = self.hub.restrict.hidden_genres(0) | set(G.ADULT_IDS)
+        rest = sorted((g for g in set(G.ALL_TMDB) | set(G.CUSTOM) | set(counts) if g not in G.ORDER and G.name(g)),
+                      key=lambda g: (-counts.get(g, 0), g))
+        return [g for g in list(G.ORDER) + rest if g not in hidden and g != G.ADULT_ID and counts.get(g) and G.name(g)]
+
+    def fill_adult(self) -> int:
+        """Every adult title of the catalog goes into the adult vault's queue. -> how many."""
+        t = self.target("a")
+        if t is None:
+            return 0
+        n = 0
+        ad = self.hub.adult
+        for mid in sorted(ad.adult_ids()):
+            if self.wants(t, mid):
+                self.db.x("INSERT OR IGNORE INTO vp_queue(tkey,movie_id,prio,added) VALUES('a',?,0,?)", (mid, time.time()), mark_dirty=False)
+                n += 1
+        return n
+
+    async def mirror_screen(self, chat: int, cid: int, edit=None, page: int = 0) -> None:
         from .movies import genres as G
         m = next((x for x in self.mirrors() if x["chat_id"] == cid), None)
         if not m:
             return
-        counts = {g["id"]: g["count"] for g in self.hub.movies.genre_counts()}
-        hidden = self.hub.restrict.hidden_genres(0)
-        gids = [g for g in G.ORDER + sorted(G.CUSTOM) if g not in hidden and g != G.ADULT_ID and counts.get(g)]
+        gids = self.mirror_genres()
+        per = 24
+        pages = max(1, (len(gids) + per - 1) // per)
+        page = max(0, min(page, pages - 1))
         chosen = set(m["genres"])
         rows, row = [], []
-        for g in gids[:30]:
+        for g in gids[page * per:(page + 1) * per]:
             row.append({"text": ("✅ " if g in chosen else "") + G.name(g), "callback_data": f"vr:g:{cid}:{g}"})
             if len(row) == 3:
                 rows.append(row)
                 row = []
         if row:
             rows.append(row)
+        if pages > 1:
+            rows.append([{"text": "⬅️", "callback_data": f"vr:pg:{cid}:{max(0, page - 1)}"},
+                         {"text": f"{page + 1}/{pages}", "callback_data": f"vr:pg:{cid}:{page}"},
+                         {"text": "➡️", "callback_data": f"vr:pg:{cid}:{min(pages - 1, page + 1)}"}])
+        rows.append([{"text": "✅ כולם", "callback_data": f"vr:all:{cid}"}, {"text": "❎ כלום", "callback_data": f"vr:none:{cid}"}])
         rows.append([{"text": "▶️ למלא עכשיו", "callback_data": f"vr:s:{cid}"}, {"text": "🗑 להפסיק", "callback_data": f"vr:x:{cid}"}])
+        if features.on("send_all_catalog"):
+            rows.append([{"text": "📤 שלח את כל הקטלוג", "callback_data": f"sa:ask:m{cid}"}])
         names = ", ".join(G.name(g) for g in m["genres"] if G.name(g)) or "עוד לא נבחרו"
         text = (f"🎭 «{m['title']}»: קבוצה של ז'אנרים נבחרים\nז'אנרים: {names}\n\nכל כותר מהז'אנרים האלה נשלח לקבוצה עם פוסט, "
                 "תוכן עניינים ומפרידי עונות, ומתעדכן לבד כמו קבוצת המחסן. תוכן מוגבל לא נשלח אליה.")

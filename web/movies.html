@@ -1445,8 +1445,11 @@ async function viewGenres() {
         return h("button", { class: "tile", onclick: () => openBrowse({ genre: g.id, title: g.name }) }, pic, h("div", { class: "shade" }),
           h("div", { class: "lbl" }, h("b", {}, g.name), h("small", {}, `${fmt(g.count)} כותרים`)));
       })),
-      empty.length ? h("div", { class: "bar" }, h("h3", { style: "margin:0;font-size:var(--t16);color:var(--muted)" }, "עוד אין כותרים בז'אנרים"),
-        h("div", { class: "chips", style: "flex-wrap:wrap" }, empty.map((g) => h("span", { class: "chip", "aria-disabled": "true", style: "opacity:.6" }, g.name)))) : null));
+      empty.length ? (() => {               // 2.39.0: empty genres are hidden behind a switch
+        const box = h("div", { class: "chips", style: "flex-wrap:wrap;display:none" }, empty.map((g) => h("span", { class: "chip", "aria-disabled": "true", style: "opacity:.6" }, g.name)));
+        const btn = h("button", { class: "chip", onclick: () => { const open = box.style.display === "none"; box.style.display = open ? "flex" : "none"; btn.textContent = open ? "🙈 להסתיר ריקים" : `👁 להציג גם ריקים (${fmt(empty.length)})`; } }, `👁 להציג גם ריקים (${fmt(empty.length)})`);
+        return h("div", { class: "bar" }, btn, box);
+      })() : null));
   } catch (e) { fail(v, e, viewGenres); }
 }
 async function viewGroups() {

@@ -221,6 +221,9 @@ class Restrict:
             out.add(ADULT_GENRE)
             if features.on(GV_KEY):
                 out |= {g for g, auds in self.genre_rules().items() if aud in auds}
+        ad = getattr(self.hub, "adult", None)             # 2.39.0: the adult module exists for @yy15yy26 only
+        if ad is not None:
+            out |= ad.hidden(uid)
         return out
 
     def may_adult(self, uid: int | None) -> bool:
@@ -239,7 +242,9 @@ class Restrict:
         """Ids of titles this viewer must not get (by flags and by hidden genres)."""
         uid = viewer() if uid is None else uid
         aud = self.audience(uid)
-        key = (aud, uid if aud == "user" and self.may_adult(uid) else 0, self._rev)
+        ad = getattr(self.hub, "adult", None)
+        adv = bool(ad is not None and ad.visible_uid(uid))
+        key = (aud, uid if aud == "user" and self.may_adult(uid) else 0, adv, self._rev)
         with self._lock:
             hit = self._cache.get(key)
             if hit is not None:

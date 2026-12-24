@@ -391,6 +391,10 @@ def _sql_functions(conn) -> None:
     conn.create_function("gvis", 1, lambda _gid: 1)
 
 
+PRAGMAS = ("PRAGMA synchronous=NORMAL", "PRAGMA cache_size=-65536", "PRAGMA temp_store=MEMORY",
+           "PRAGMA mmap_size=268435456", "PRAGMA busy_timeout=10000")
+
+
 class DB:
     """Tiny thread-safe sqlite wrapper (single connection, WAL)."""
 
@@ -404,6 +408,11 @@ class DB:
         _sql_functions(self.conn)                 # 2.31.0 restrict: rvis() / gvis() exist on every connection
         if path != ":memory:":
             self.conn.execute("PRAGMA journal_mode=WAL")
+            for pragma in PRAGMAS:                # 2.39.0 (b.6): WAL + NORMAL = no fsync per commit, a big page cache
+                try:
+                    self.conn.execute(pragma)
+                except sqlite3.DatabaseError:
+                    pass
         self.conn.execute("PRAGMA foreign_keys=ON")
         self.conn.executescript(SCHEMA)
         self._migrate()
@@ -451,6 +460,11 @@ class DB:
             c = sqlite3.connect(self.path, check_same_thread=False, timeout=10)
             c.row_factory = sqlite3.Row
             c.execute("PRAGMA query_only=ON")
+            for pragma in PRAGMAS[1:]:
+                try:
+                    c.execute(pragma)
+                except sqlite3.DatabaseError:
+                    pass
             _sql_functions(c)
             if self.on_reader is not None:
                 self.on_reader(c)
@@ -491,11 +505,42 @@ class DB:
                 pass
         return self.q(sql, args)
 
+    def batch(self):
+        """2.39.0: many writes in ONE transaction (x() inside does not commit; the end of the block does)."""
+        import contextlib
+
+        @contextlib.contextmanager
+        def cm():
+            with self._lock:
+                depth = getattr(self, "_batch", 0)
+                self._batch = depth + 1
+                try:
+                    yield self
+                    if depth == 0:
+                        self.conn.commit()
+                except BaseException:
+                    if depth == 0:
+                        self.conn.rollback()
+                    raise
+                finally:
+                    self._batch = depth
+        return cm()
+
+    def analyze(self) -> None:
+        """After a big build: fresh statistics for the query planner."""
+        with self._lock:
+            try:
+                self.conn.execute("ANALYZE")
+                self.conn.commit()
+            except sqlite3.DatabaseError:
+                pass
+
     def x(self, sql: str, args: tuple = (), mark_dirty: bool = True) -> int:
         t0 = time.perf_counter()
         with self._lock:
             cur = self.conn.execute(sql, args)
-            self.conn.commit()
+            if not getattr(self, "_batch", 0):
+                self.conn.commit()
             if mark_dirty:
                 self.dirty = True
             rid = cur.lastrowid

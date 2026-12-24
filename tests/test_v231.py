@@ -263,7 +263,7 @@ class LinkFlowTests(unittest.TestCase):
 class MediaScanTests(unittest.TestCase):
     def test_parallel_lane_size(self):
         hub = make_hub()
-        self.assertEqual(hub.jobs.lane_size("scan"), 3)
+        self.assertEqual(hub.jobs.lane_size("scan"), 4)                     # 2.39.0: 4 by default
         hub.features.set_cfg("scan_parallel", n=5)
         self.assertEqual(hub.jobs.lane_size("scan"), 5)
         self.assertEqual(hub.jobs.lane_size("sync"), 1)

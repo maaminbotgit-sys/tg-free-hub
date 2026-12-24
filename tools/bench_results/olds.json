@@ -1,0 +1,8 @@
+{
+ "version": "2.38.1",
+ "titles": 150000,
+ "queries": 302,
+ "p50_ms": 19.16,
+ "p95_ms": 22.01,
+ "defective_spelling_found": "0/2"
+}

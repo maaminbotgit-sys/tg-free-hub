@@ -99,13 +99,13 @@ class CoreApiTests(unittest.TestCase):
 
     def test_export_import_health(self):
         st, exp = self.req("GET", "/api/admin/features/export")
-        self.assertEqual(len(exp["states"]), 752)                 # 684 + 2 + 19 + 16 + 14 + 15 (2.34.0) + 2 (2.35.0)
+        self.assertEqual(len(exp["states"]), 761)                 # 684 + 2 + 19 + 16 + 14 + 15 (2.34.0) + 2 (2.35.0) + 9 (2.39.0)
         st, res = self.req("POST", "/api/admin/features/import", body={"data": exp})
         self.assertEqual(res["changed"], 0)
         st, h = self.req("GET", "/api/admin/features/health")
         self.assertTrue(h["ok"], h)
         st, a = self.req("GET", "/api/admin/features")
-        self.assertEqual(len(a["items"]), 754)                    # + 2 + 19 + 16 + 14 + 15 (2.34.0) + 2 (2.35.0)
+        self.assertEqual(len(a["items"]), 763)                    # + 2 + 19 + 16 + 14 + 15 (2.34.0) + 2 (2.35.0) + 9 (2.39.0)
         self.assertIn("banner", a)
 
     def test_registry_rollback_switch(self):

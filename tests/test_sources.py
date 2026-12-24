@@ -214,7 +214,7 @@ class NewDefaultsTests(unittest.TestCase):
     def test_quick(self):
         hub = make_hub()
         q = newdefaults.quick(hub)
-        self.assertEqual([g["id"] for g in q["groups"]], ["v235", "v234", "v233", "v232", "v231", "v231s", "recent", "w10", "w9"])
+        self.assertEqual([g["id"] for g in q["groups"]], ["v239", "v235", "v234", "v233", "v232", "v231", "v231s", "recent", "w10", "w9"])
         items = {i["key"]: i for g in q["groups"] for i in g["items"]}
         self.assertEqual(items["apk_shrink"]["state"], "off")
         self.assertTrue(items["apk_shrink"]["off_reason"])
@@ -261,7 +261,7 @@ class WebTests(unittest.TestCase):
     def test_quick_route(self):
         st, res = self.req("GET", "/api/admin/quick-features")
         self.assertEqual(st, 200)
-        self.assertEqual(len(res["groups"]), 9)
+        self.assertEqual(len(res["groups"]), 10)
 
 
 if __name__ == "__main__":

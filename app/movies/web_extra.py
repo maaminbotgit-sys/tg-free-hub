@@ -405,7 +405,7 @@ def register_admin_tools(app, hub_of, current_user, admin_user) -> None:
 
     @app.get("/api/movies/genres-list")
     async def genres_list(request: Request, user: dict = Depends(current_user)):
-        return {"items": [{"id": g, "name": G.name(g)} for g in G.ORDER if G.name(g)]}
+        return {"items": [{"id": g, "name": G.name(g)} for g in G.all_ids()]}            # 2.39.0: every genre
 
     @app.get("/api/admin/movies/tools")
     async def tools(request: Request, user: dict = Depends(admin_user)):

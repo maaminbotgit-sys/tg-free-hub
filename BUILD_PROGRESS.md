@@ -2,7 +2,7 @@
 
 ## מצב נוכחי
 - גל נוכחי: 10
-- פריט אחרון שנבנה: בחירת קבוצות למקורות (content_sources), ברירות מחדל חדשות (newdefaults), ✨ מתגים מהירים – 2.30.0
+- פריט אחרון שנבנה: 2.39.0 – כל ז'אנרי TMDB, מודול מבוגרים (@yy15yy26), עדכון קטלוג מהיר, פוסטים חכמים עם לוגו, שליחת כל הקטלוג, ערוץ ז'אנרים, בחירת קבוצות לסריקה
 - פריט הבא: אין. כל הגלים הושלמו
 
 ## הושלם
@@ -47,6 +47,7 @@
 | גל 10: 30 רעיונות APK + 3 מגל 3 (קיצורים, שיתוף אל האפליקציה, מסך פתיחה) | 2.28.0 | app/apk_x.py, apk_x_web.py, app/apk/native.py, template.py, factory._tpl, web/core/apk-x.js, web/sw.js, music/movies/index, adv-x.js (📱) | tests/test_wave10.py + דפדפן + javac |
 | panel_prev_next + MANUAL_HE.txt + תיקון updater | 2.29.0 | app/panelnav.py (ב-TG.call), bot._panel_nav, prevNext() ב-index.html, admin-x.js, admin-core.js, updater.allowed, tests/_tree.py | tests/test_panelnav.py + דפדפן + הרצה בתיקיית עדכון מדומה |
 | content_sources + newdefaults + ✨ quick | 2.30.0 | app/sources.py, sources_web.py, newdefaults.py, catalog._build (movies_off, hidden=2), admin_ui a_src*/a_new*, web/core/sources.js, web/core/quick.js, apk_x (push guard), store.health | tests/test_sources.py + דפדפן (w30) + הרצה בתיקיית עדכון מדומה |
+| 2.39.0: ז'אנרים מ-TMDB, מודול מבוגרים, קטלוג מהיר, פוסטים חכמים, שליחת קטלוג, ערוץ ז'אנרים, באנר סריקה | 2.39.0 | movies/tmdb_genres.py, movies/adult.py + adult_seed.py, adult_ui.py, movies/fastpool.py, vp_format.py, vp_stream.py, catalog_send.py, genre_channel.py, scan_select.py, images.py, movies/hesearch.py, v239.py, tools/bench_catalog.py · החלטות: DECISIONS.md | tests/test_v239.py (54) + tools/bench_catalog.py |
 | core_native_gate | 2.7.0 | X-App-Version/X-App-Caps, needs_update | AdapterTests |
 
 ## נתקע / דורש אישור

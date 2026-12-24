@@ -168,6 +168,9 @@ class Bot:
         self.keypaste = KeyPaste(self)                    # 2.36.0: an AI key pasted alone (Groq, Cloudflare + Account ID...)
         from .restrict_ui import RestrictUI
         self.rui = RestrictUI(hub, self)                  # 2.31.0: visible genres, 18+ (the owner)
+        from .adult_ui import AdultUI
+        self.adult_ui = AdultUI(hub, self)
+        hub.bot_ref = self                                # (the hub's modules reach the bot's screens through this)                # 2.39.0: every genre with pages (a), the adult module (ט)
         from .review_ui import ReviewUI
         self.review = ReviewUI(hub, self)                 # 2.32.0: the review queue, 🛡 filter rules
         from .groups_v232 import GroupsUI
@@ -193,6 +196,9 @@ class Bot:
             from .restrict import set_viewer
             set_viewer(frm.get("id"))
             rs.see_user(frm)
+        ad = getattr(self.hub, "adult", None)
+        if ad is not None and frm:                                 # 2.39.0: the id of @yy15yy26, for id-only places
+            ad.see({"from": frm})
         fast = getattr(self.hub, "fast", None)                     # 2.31.0 fast_replies
         _ack = fast.begin_callback(cb.get("id"), chat) if fast is not None and cb else None
         _typing = None
@@ -299,6 +305,19 @@ class Bot:
                 except TGError:
                     pass
             return
+        self._from = cb.get("from") or {}
+        if data.startswith("adl:"):                                    # 2.39.0 (ט): its own gate on every button
+            return await self.adult_ui.callback(cb)
+        if data.startswith("gc:") and self.hub.is_admin(uid):          # 2.39.0 (ד): a genre channel
+            return await self.hub.genre_channel.callback(uid, chat, data, cb["id"], (cb.get("message") or {}).get("message_id"))
+        if data.startswith("ss:") and self.hub.is_admin(uid):          # 2.39.0 (ו): groups to scan
+            return await self.hub.scan_select.callback(uid, chat, data, cb["id"], (cb.get("message") or {}).get("message_id"))
+        if data.startswith("sa:") and self.hub.is_admin(uid):          # 2.39.0 (ה): send the whole catalog
+            if data.startswith("sa:no"):
+                return await self.tg.call("answerCallbackQuery", callback_query_id=cb["id"], text="בסדר")
+            return await self.hub.catalog_send.callback(uid, chat, data, cb["id"])
+        if data.startswith(("mvg:", "mvgl:")) and self.hub.is_allowed(uid):     # 2.39.0 (a): the genres screen
+            return await self.adult_ui.genres_callback(cb)
         if data.startswith("idm:") and self.hub.is_allowed(uid):        # 2.35.0: identify a movie from a picture / video
             return await self.hub.ident.on_callback(uid, chat, data, cb["id"])
         if data.startswith(("vp:", "vr:")):                            # 2.34.0: title posts, the owner's group, genre groups
@@ -884,6 +903,8 @@ class Bot:
             cmd = wave3.ALIASES[cmd]
         if rest and cmd in ("/search", "/movies", "/dl", "/music"):
             wave3.remember(self.hub.db, uid, f"{cmd} {rest}")
+        if cmd == "/adult":                                            # 2.39.0 (ט): @yy15yy26 only, by username
+            return await self.adult_ui.command(uid, chat, getattr(self, "_from", None) or {})
         owner = regsf.command_owner(cmd[1:])
         if owner and not self.hub.core.policy.effective(uid, owner, "bot"):
             return await self._send(chat, "התכונה כבויה כרגע.")
@@ -1492,6 +1513,7 @@ class Bot:
             rows.append([{"text": "🎬 פתח את אפליקציית הסרטים", "web_app": {"url": self.s.public_url + "/movies.html"}}])
         rows.append([{"text": "🔎 חיפוש סרט או סדרה", "callback_data": "mvl:search"},
                      {"text": "🆕 נוספו לאחרונה", "callback_data": "mvl:recent"}])
+        rows.append([{"text": "🎭 ז'אנרים", "callback_data": "mvg:0"}])            # 2.39.0: every genre, with pages
         if admin:
             rows.append([{"text": "🛠 עדכון הקטלוג", "callback_data": "ad:cat"}])
         return rows
@@ -1596,6 +1618,8 @@ class Bot:
         if kind == "mvl":
             if arg.startswith("q:"):                              # "did you mean": search the suggested name
                 return await self.movies_search(uid, chat, arg[2:])
+            if arg == "home":
+                return await self.movies_home(uid, chat)
             if arg == "search":
                 self.pending[uid] = "movies"
                 return await self._send(chat, "🔎 איזה סרט או סדרה לחפש? כתוב שם (בעברית או באנגלית).")

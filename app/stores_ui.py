@@ -8,6 +8,7 @@ Setting one up: add the bot to the channel as an admin (posting is enough). The 
 Another way: ⚙️ ניהול ← 🎬 תוכן ← 📦 ערוצי המחסן, then forward any post from the channel."""
 import logging
 
+from . import features
 from .telegram import TGError
 
 log = logging.getLogger("stores")
@@ -64,6 +65,12 @@ class StoresUI:
             return
         cid, title = chat.get("id"), chat.get("title", "")
         if new.get("status") in ("left", "kicked"):
+            gc = getattr(self.hub, "genre_channel", None)        # 2.39.0 (ד.3): a genre channel is cleaned like a group
+            if gc is not None and gc.mirror(cid):
+                gc.remove(cid)
+            ad = getattr(self.hub, "adult", None)
+            if ad is not None and (ad.vault() or {}).get("chat_id") == cid:
+                ad.clear_vault()
             for kind in ("mv", "mu"):
                 if self._get(kind).is_store(cid):
                     self._get(kind).clear_store()
@@ -71,15 +78,20 @@ class StoresUI:
                         f"⚠️ הבוט הוסר מערוץ {KIND_HE[kind]} «{title}». קבצים חדשים לא יישמרו שם עד שתגדירו ערוץ "
                         "חדש (⚙️ ניהול ← 🎬 תוכן ← 📦 ערוצי המחסן). מה שכבר שמור ממשיך לעבוד.")
             return
+        ui = getattr(self.bot, "adult_ui", None)
         if new.get("status") != "administrator" or not who or not self.hub.is_admin(who):
+            if ui is not None and new.get("status") == "administrator" and who:      # (ט.6) him only, even if not a bot admin
+                await ui.ask_vault(upd, cid, title or "ערוץ", "channel")
             return
         if not new.get("can_post_messages", True):
             await self.hub.tg.send_message(who, f"הוספת אותי לערוץ «{title}», אבל בלי הרשאת פרסום. "
                                                 "כדי לשמור שם קבצים צריך לתת לי \"פרסום הודעות\".")
             return
-        await self.offer(who, cid, title or "ערוץ")
+        await self.offer(who, cid, title or "ערוץ", can_post=bool(new.get("can_post_messages", True)))
+        if ui is not None:                                  # (ד.4 / ט.6) after the existing question: is it my vault?
+            await ui.ask_vault(upd, cid, title or "ערוץ", "channel")
 
-    async def offer(self, uid: int, cid: int, title: str, kind: str = "") -> None:
+    async def offer(self, uid: int, cid: int, title: str, kind: str = "", can_post: bool = True) -> None:
         self.offers[cid] = title
         cur = [f"{KIND_HE[k]} עכשיו: «{self._get(k).store()['title']}»" for k in ("mv", "mu")
                if self._get(k).store() and self._get(k).store()["id"] != cid]
@@ -87,7 +99,10 @@ class StoresUI:
             rows = [[_b("✅ כן", f"sc:{kind}:{cid}"), _b("❌ לא", "sc:no")]]
             text = f"📦 אני מנהל בערוץ «{title}». להשתמש בו כ{KIND_HE[kind][2:]}?"
         else:
-            rows = [[_b("🎬 סרטים", f"sc:mv:{cid}"), _b("🎵 שירים", f"sc:mu:{cid}")], [_b("❌ ערוץ רגיל", "sc:no")]]
+            rows = [[_b("🎬 סרטים", f"sc:mv:{cid}"), _b("🎵 שירים", f"sc:mu:{cid}")]]
+            if can_post and features.on("genre_channel"):          # 2.39.0 (ד): a channel of chosen genres
+                rows.append([_b("🎭 ערוץ ז'אנרים", f"sc:gx:{cid}")])
+            rows.append([_b("❌ ערוץ רגיל", "sc:no")])
             text = f"📦 הוספת אותי לערוץ «{title}». הוא מחסן?\nבחרו מה יישמר בו (בשקט, בלי התראות)."
         if cur:
             text += "\n\n" + "\n".join(cur) + "\nמה שכבר שמור שם ממשיך לעבוד."
@@ -126,6 +141,13 @@ class StoresUI:
             return ""
         if act == "no":
             await self.bot._send(chat, "בסדר, לא שיניתי כלום.")
+            return ""
+        if act == "gx" and len(parts) > 2:                   # 2.39.0 (ד): a genre channel
+            cid = int(parts[2])
+            gc = getattr(self.hub, "genre_channel", None)
+            if gc is None:
+                return "לא זמין"
+            await gc.start(uid, chat, cid, self.offers.pop(cid, "ערוץ"))
             return ""
         if act in ("mv", "mu") and len(parts) > 2:
             cid = int(parts[2])

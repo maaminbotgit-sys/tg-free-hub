@@ -2,7 +2,7 @@
 
 custom_categories  categories of our own next to TMDB's genres. "חרדי" is there from the start: the groups the admin
                    marks, words in the caption ("סרט חרדי", "לציבור החרדי", ...) and a manual mark per title. More can
-                   be added (classics, stand-up, Judaism ...). Each one is a genre id from 91000 on, so every screen
+                   be added (classics, stand-up, Judaism ...). Each one is a genre id from 92000 on (2.39.0; was 91000), so every screen
                    that knows genres knows them (rows, the genres page, filters, the phone's copy of the catalog).
 genre_combo        2 to 4 genres together ("וגם"): only titles TMDB marked with every one of them. A typed search that
                    is only genre names ("דרמה קומדיה") is read as such a combination.
@@ -38,10 +38,54 @@ CREATE TABLE IF NOT EXISTS custom_cat_marks(  -- by hand: 1 in the category, 0 n
   PRIMARY KEY(cat_id, movie_id)
 );
 """
-BASE = 91000
+BASE = 92000                   # 2.39.0: was 91000; 91001-91016 belong to the adult module now (see migrate_base)
+OLD_BASE = 91000
+MIGRATED_META = "cats:base92000"
 SEED = [("חרדי", "סרט חרדי, סרטים חרדיים, סדרה חרדית, לציבור החרדי, למגזר החרדי, מותאם לציבור החרדי, כשר לצפייה")]
 ASIA_LANGS = {"ko", "zh", "cn", "ja", "th", "vi", "id", "ms", "tl", "fil", "hi", "ta", "te", "ml", "kn", "bn", "mr", "pa",
               "ur", "my", "km", "lo", "mn", "ne", "si", "gu"}
+
+
+def migrate_base(db) -> int:
+    """2.39.0, once: our own categories move from 91000+n to 92000+n (the adult module took 91001-91016). Every place
+    that keeps a genre id moves with them: the titles' genres, genre groups, the owner's genre rules, users' genres."""
+    if db.meta_get(MIGRATED_META, ""):
+        return 0
+    n = 0
+    lo, hi, d = OLD_BASE + 1, OLD_BASE + 999, BASE - OLD_BASE
+
+    def mv(g):
+        g = int(g)
+        return g + d if lo <= g <= hi else g
+    with db._lock:
+        cur = db.conn.execute("UPDATE OR IGNORE movie_genres SET genre=genre+? WHERE genre BETWEEN ? AND ?", (d, lo, hi))
+        n += cur.rowcount or 0
+        db.conn.execute("DELETE FROM movie_genres WHERE genre BETWEEN ? AND ?", (lo, hi))
+        if db.conn.execute("SELECT 1 FROM sqlite_master WHERE name='genre_mirrors'").fetchone():
+            for r in db.conn.execute("SELECT chat_id, genres FROM genre_mirrors").fetchall():
+                try:
+                    gs = [mv(g) for g in json.loads(r[1] or "[]")]
+                except (TypeError, ValueError):
+                    continue
+                db.conn.execute("UPDATE genre_mirrors SET genres=? WHERE chat_id=?", (json.dumps(gs), r[0]))
+        if db.conn.execute("SELECT 1 FROM sqlite_master WHERE name='users'").fetchone():
+            cols = {c[1] for c in db.conn.execute("PRAGMA table_info(users)")}
+            if "genres" in cols:
+                for r in db.conn.execute("SELECT id, genres FROM users WHERE genres!=''").fetchall():
+                    gs = [str(mv(g)) for g in str(r[1]).split(",") if g.strip().lstrip("-").isdigit()]
+                    db.conn.execute("UPDATE users SET genres=? WHERE id=?", (",".join(gs), r[0]))
+        db.conn.commit()
+    raw = db.meta_get("restrict:genres", "")
+    if raw:
+        try:
+            rules = {str(mv(k)): v for k, v in json.loads(raw).items()}
+            db.meta_set("restrict:genres", json.dumps(rules))
+        except (TypeError, ValueError):
+            pass
+    db.meta_set(MIGRATED_META, "1")
+    if n:
+        log.info("custom categories moved to %s+ (%s title genres)", BASE, n)
+    return n
 
 
 class CatError(ValueError):
@@ -60,6 +104,7 @@ class Cats:
         with self.db._lock:
             self.db.conn.executescript(SCHEMA)
             self.db.conn.commit()
+        migrate_base(self.db)
         if not self.db.one("SELECT 1 FROM custom_cats LIMIT 1") and not self.db.meta_get("cats_seeded", ""):
             for name, words in SEED:
                 self.db.x("INSERT OR IGNORE INTO custom_cats(name,words,added) VALUES(?,?,?)", (name, words, time.time()))
@@ -188,7 +233,7 @@ class Cats:
         orig = re.sub(r"\s+", " ", orig)
         rest = orig
         found: list[tuple[int, int]] = []
-        names = sorted(((g, norm(n)) for g, n in {**G.NAMES, **G.CUSTOM}.items() if g != G.ADULT_ID), key=lambda x: -len(x[1]))
+        names = sorted(((g, norm(n)) for g, n in {**G.NAMES, **G.CUSTOM}.items() if g != G.ADULT_ID and g not in G.ADULT_IDS), key=lambda x: -len(x[1]))
         for g, n in names:
             pat = f" {n} "
             if n and pat in rest:

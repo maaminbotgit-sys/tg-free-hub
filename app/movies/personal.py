@@ -576,6 +576,11 @@ class Personal:
                               include_video_language="he,en,null")
         except Exception:  # noqa: BLE001 - offline / bad key: what we had
             return cached
+        return self.store_extra(mid, res, kind)
+
+    def store_extra(self, mid: int, res: dict, kind: str) -> dict:
+        """2.39.0: the details answer of the enrichment (one call with append_to_response) fills this cache too, so
+        posts and the title page have the cast / collection / age without another call."""
         data = self._digest(res, kind)
         self.db.x("INSERT OR REPLACE INTO movie_extra(movie_id,data,fetched) VALUES(?,?,?)",
                   (mid, json.dumps(data, ensure_ascii=False), time.time()), mark_dirty=False)

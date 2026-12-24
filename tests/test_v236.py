@@ -35,6 +35,7 @@ class QualityOrderTests(Fast, unittest.TestCase):
         self.hub = hub_with_vault()
         self.db, self.tg, self.vp = self.hub.db, self.hub.tg, self.hub.vault_posts
         self.hub.stickers.ensure = mock.AsyncMock(return_value={})
+        self.hub.features.set_cfg("quality_order_dir", dir="desc")        # 2.39.0: asc is the default; these test desc
 
     def test_rank(self):
         self.assertGreater(q_rank("4K"), q_rank("1080p"))

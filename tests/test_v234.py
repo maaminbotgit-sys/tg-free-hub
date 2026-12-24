@@ -83,6 +83,9 @@ class TG:
         self.n += 1
         return {"message_id": self.n}
 
+    async def call_files(self, method, files, **p):          # 2.39.0: uploads (the logo banner)
+        return await self.call(method, **p, **{k: "UPLOAD:" + v[0] for k, v in files.items()})
+
     async def download(self, fid):
         return b""
 
@@ -143,9 +146,9 @@ class PostsTests(Fast, unittest.TestCase):
         self.assertEqual(n, 3)
         photo = self.tg.of("sendPhoto")[0]
         self.assertEqual((photo["chat_id"], photo["message_thread_id"]), (-1009, self.hub.vault.topic("series")))
-        self.assertTrue(photo["photo"].startswith("https://image.tmdb.org/"))
-        self.assertIn("<b>Show</b> (2010)", photo["caption"])
-        self.assertIn("דרמה", photo["caption"])
+        self.assertEqual(photo["photo"], "UPLOAD:banner.jpg")                     # 2.39.0: the logo banner, uploaded once
+        self.assertIn("<b>Show</b> · Show EN · 2010", photo["caption"])
+        self.assertIn("#דרמה", photo["caption"])                                   # genres as hashtags
         self.assertEqual([b["callback_data"] for b in photo["reply_markup"]["inline_keyboard"][0]], [f"vp:r:v:{mid}", f"vp:o:v:{mid}"])
         seps = [p["text"] for p in self.tg.of("sendMessage") if "━" in p.get("text", "")]
         self.assertEqual(seps, ["━━━━  עונה 1  ━━━━", "━━━━  עונה 2  ━━━━"])
@@ -240,8 +243,10 @@ class PostsTests(Fast, unittest.TestCase):
                       (m, json.dumps({"collection": {"id": 55, "name": "סטפ אפ"}, "cast": []}, ensure_ascii=False), time.time()))
         run(self.vp.place_title("v", b))
         run(self.vp.place_title("v", a))
-        self.assertEqual(len(self.tg.of("sendPhoto")), 1)
-        self.assertIn("סטפ אפ", self.tg.of("sendPhoto")[0]["caption"])
+        photos = self.tg.of("sendPhoto")
+        self.assertEqual(len(photos), 3)                       # 2.39.0: the collection's post + a logo block per movie
+        self.assertIn("סטפ אפ", photos[0]["caption"])
+        self.assertTrue(all("🎞 קולקציה: סטפ אפ" in p["caption"] for p in photos[1:]))
         seps = {r["label"] for r in self.db.q("SELECT label FROM vp_seps WHERE movie_id=-55")}
         self.assertEqual(seps, {"סרט 1", "סרט 2"})
 

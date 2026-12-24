@@ -27,6 +27,7 @@ TOPICS = {
         [("🎬 קטלוג הסרטים", "ad:movies"), ("🎵 מוזיקה", "ad:music")],
         [("📚 בחירת קבוצות לסרטים ולמוזיקה", "ad:src")],
         [("👥 קבוצות טלגרם", "ad:groups"), ("📦 ערוצי המחסן", "ad:stores")],
+        [("🔍 בחירת קבוצות לסריקה", "ad:scansel")],
         [("⬇️ איכות הורדות", "ad:dlprefs")]]),
     "build": ("🛠 בנייה ועדכונים", "גרסאות, אפליקציות, גיבויים ובדיקות.", [
         [("⬆️ עדכון גרסה", "ad:update"), ("🧪 בדיקה אמיתית", "st:run")],
@@ -557,6 +558,10 @@ class AdminUI:
         if job:
             lines.append(f"\n⏳ עדכון רץ עכשיו: {job.detail}")
         rows = [[_b("🛠 עדכון הקטלוג", "ad:cat"), _b("♻️ בנייה מחדש", "ad:catfull")]]
+        rows.append([_b("🔄 עדכן ז'אנרים", "ad:tgen"), _b("🖼 פוסטים חכמים", "ad:smart")])     # 2.39.0
+        from .movies.adult import visible as _adult_visible
+        if features.on("adult_module") and _adult_visible(getattr(self.bot, "_from", None) or {}):   # @yy15yy26 only
+            rows.append([_b("📼 המחסן שלי", "adl:vault"), _b("🔄 רענן תגיות מבוגרים", "adl:refresh")])
         if self.hub.s.public_url:
             rows.append([{"text": "🎬 פתח את אפליקציית הסרטים", "web_app": {"url": self.hub.s.public_url + "/movies.html"}}])
         await self.say(chat, "\n".join(lines), rows + [BACK])
@@ -570,6 +575,78 @@ class AdminUI:
 
     async def a_catfull(self, uid, chat, arg):
         return await self.a_cat(uid, chat, "full")
+
+    # ------------------------------------------------------------------ 2.39.0
+    async def a_scansel(self, uid, chat, arg):
+        await self.hub.scan_select.screen(chat)
+
+    async def a_tgen(self, uid, chat, arg):
+        """🔄 עדכן ז'אנרים (section א.2)."""
+        from .movies import genres as G
+        r = await self.hub.genre_sync.safe_refresh("admin")
+        if r.get("skipped"):
+            text = "⚠️ אין חיבור ל-TMDB (מפתח חסר או שגיאה). הז'אנרים הקיימים נשארים: " + f"{len(G.ALL_TMDB)}."
+        else:
+            text = (f"🎭 ז'אנרי TMDB עודכנו: {r['total']} ז'אנרים" + (f" · חדשים: {', '.join(G.name(g) for g in r['added'])}" if r["added"] else "")
+                    + (f" · שמות שהשתנו: {', '.join(G.name(g) for g in r['renamed'])}" if r["renamed"] else ""))
+        await self.say(chat, text, [BACK])
+        return "עודכן"
+
+    async def a_smart(self, uid, chat, arg):
+        """Smart posts (section ח): where the banners came from, the one-time sweep, the storage channel, send all."""
+        vp = self.hub.vault_posts
+        if arg == "chan":
+            on = self.hub.db.meta_get("vp:store_channel", "") == "1"
+            self.hub.db.meta_set("vp:store_channel", "" if on else "1")
+        if arg == "stopsweep":
+            self.hub.v239.stop_sweep()
+        st = vp.banners.stats()
+        done, total, stopped = self.hub.v239.sweep_progress()
+        on = vp.store_channel() is not None
+        lines = ["🖼 פוסטים חכמים", "",
+                 "מקור הבאנרים: " + " · ".join(f"{k} {v:,}" for k, v in (("לוגו TMDB", st["tmdb_logo"]), ("תמונה מהקבוצה", st["group_photo"]),
+                                                                       ("thumbnail", st["group_thumb"]), ("טקסט", st["text"]))),
+                 "סדר איכויות: " + ("מהנמוכה ועולה" if self._qdir() == "asc" else "מ-4K ויורד"),
+                 f"סידור פוסטים ישנים: {done:,}/{total:,}" + (" (נעצר)" if stopped else ""),
+                 "ערוץ המחסן: " + ("פוסטים חכמים פעילים ✅" if on else "כבוי")]
+        im = getattr(self.hub, "images", None)
+        if im is not None:
+            lines.append("תמונות (פוסטר, רקע, לוגו): " + im.counter() + (f" · 429 מה-CDN: {im.hits_429}" if im.hits_429 else ""))
+        rows = [[_b(("🔴 לכבות" if on else "📣 להפעיל") + " פוסטים חכמים בערוץ המחסן", "ad:smart:chan")]]
+        if not stopped and total:
+            rows.append([_b("⏹ לעצור את סידור הישנים", "ad:smart:stopsweep")])
+        targets = [t for t in vp.targets() if t["key"] in ("v", "c")]
+        for t in targets:
+            name = "קבוצת המחסן" if t["key"] == "v" else "ערוץ המחסן"
+            rows.append([_b(f"📤 שלח את כל הקטלוג ל{name}", f"sa:ask:{t['key']}")])
+            if t["key"] == "c":
+                rows.append([_b("🔁 בנה את כל הערוץ מחדש לפי הסדר", "ad:rebuild:c")])
+        await self.say(chat, "\n".join(lines), rows + [BACK])
+
+    def _qdir(self) -> str:
+        from .vp_format import direction
+        return direction()
+
+    async def a_rebuild(self, uid, chat, arg):
+        """🔁 the whole channel again, in order (with a confirmation and a real time estimate)."""
+        cs = self.hub.catalog_send
+        if arg.endswith(":ok"):
+            tkey = arg.split(":")[0]
+            ids = [r["movie_id"] for r in self.hub.db.q("SELECT movie_id FROM vp_posts WHERE tkey=?", (tkey,))]
+            t = self.hub.vault_posts.target(tkey)
+            old = []
+            for pid in ids:
+                old += self.hub.vault_posts._block_msgs(tkey, pid)
+                self.hub.vault_posts._forget_block(tkey, pid)
+            if t is not None and old:
+                await self.hub.vault_posts._delete_many(t["chat_id"], old)
+            cs.start(tkey, "genre", chat)
+            await cs.card(tkey)
+            return "התחיל"
+        pv = cs.preview(arg or "c")
+        await self.say(chat, f"🔁 לבנות את כל הערוץ מחדש לפי הסדר?\nכל הפוסטים הקיימים יימחקו ויישלחו מחדש.\n"
+                             f"{pv['titles'] + pv['already']:,} כותרים · {pv['text']}",
+                       [[_b("✅ כן, לבנות מחדש", f"ad:rebuild:{arg or 'c'}:ok")], BACK])
 
     async def a_routing(self, uid, chat, arg):
         cur = self.hub.router.mode()

@@ -1,0 +1,20 @@
+{
+ "version": "2.39.0",
+ "rows": 150000,
+ "groups": 61,
+ "titles_generated": 30000,
+ "stages_sec": {
+  "scan": 62.2,
+  "build": 6.9,
+  "enrich": 833.1
+ },
+ "total_sec": 902.3,
+ "telegram_requests": 1532,
+ "tmdb_requests": 33885,
+ "tmdb_429": 4,
+ "catalog_titles": 30000,
+ "with_poster": 25451,
+ "search_p50_ms": 2.26,
+ "search_p95_ms": 2.65,
+ "summary": "25,555 סרטים · 4,445 סדרות"
+}
