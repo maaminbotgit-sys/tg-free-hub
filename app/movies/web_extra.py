@@ -38,6 +38,10 @@ class WatchReq(BaseModel):
     mode: str = "auto"
 
 
+class RevealReq(BaseModel):
+    movie_id: int = 0
+
+
 class ListReq(BaseModel):
     title: str = ""
 
@@ -210,6 +214,13 @@ def register(app, hub_of, current_user, admin_user) -> None:
         except ValueError as e:
             bad(e)
 
+    @app.post("/api/movies/series-reveal")
+    async def mv_series_reveal(body: RevealReq, request: Request, user: dict = Depends(current_user)):
+        """2.43.0: "👁 להציג בכל זאת" - this user sees a series that is still missing an episode."""
+        sxn = hub_of(request).seasons
+        sxn.reveal(user["id"], int(body.movie_id))
+        return {"ok": True}
+
     @app.post("/api/movies/watchmode")
     async def mv_watchmode(body: WatchReq, request: Request, user: dict = Depends(current_user)):
         """2.40.4 watch_choice: auto / telegram / player."""
@@ -373,6 +384,9 @@ def register(app, hub_of, current_user, admin_user) -> None:
             if not out["items"] and features.on("did_you_mean"):
                 out["did_you_mean"] = await asyncio.to_thread(sx.did_you_mean, q)
             out["can_alert"] = not out["items"] and features.on("search_alert")
+            sxn = getattr(hub, "seasons", None)              # 2.43.0: series hidden until whole, shown with the reason
+            if sxn is not None and sxn.on() and not offset:
+                out["partial"] = [{**p, "status": sxn.status(p["id"])} for p in await asyncio.to_thread(sxn.matches, q, user["id"])]
         return hub.more.demo(user["id"], out)                 # wave 7: demo_mode
 
 

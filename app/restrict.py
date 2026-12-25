@@ -246,7 +246,10 @@ class Restrict:
         aud = self.audience(uid)
         ad = getattr(self.hub, "adult", None)
         adv = bool(ad is not None and ad.visible_uid(uid))
-        key = (aud, uid if aud == "user" and self.may_adult(uid) else 0, adv, self._rev)
+        sx = getattr(self.hub, "seasons", None)                  # 2.43.0: series with a missing episode
+        sx_on = sx is not None and sx.on()
+        key = (aud, uid if aud == "user" and self.may_adult(uid) else 0, adv, self._rev,
+               (uid if sx_on and sx.revealed(uid or 0) else 0) if sx_on else -1)
         with self._lock:
             hit = self._cache.get(key)
             if hit is not None:
@@ -257,6 +260,8 @@ class Restrict:
         if hg and self.titles_too():
             marks = ",".join("?" * len(hg))
             ids |= {r[0] for r in self.db.q(f"SELECT DISTINCT movie_id FROM movie_genres WHERE genre IN ({marks})", tuple(hg))}
+        if sx_on:
+            ids |= sx.hidden_for(uid or 0)
         fs = frozenset(ids)
         with self._lock:
             if len(self._cache) > 64:

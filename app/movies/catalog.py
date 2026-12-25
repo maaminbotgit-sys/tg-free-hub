@@ -291,6 +291,12 @@ class Movies:
                 cats.refresh(touched)
             except Exception:  # noqa: BLE001
                 log.exception("categories")
+        sx = getattr(self.hub, "seasons", None)
+        if sx is not None and touched:                      # 2.43.0: which series have every episode
+            try:
+                sx.refresh(touched)
+            except Exception:  # noqa: BLE001
+                log.exception("seasons")
         vp = getattr(self.hub, "vault_posts", None)
         if vp is not None and touched and vp.active():      # 2.34.0: posts that exist / groups of genres are updated
             try:

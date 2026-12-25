@@ -13,6 +13,7 @@ TMDB (cached per title): movie_synopsis (cast, crew, trailer), inline_trailer, s
 from __future__ import annotations
 
 import json
+import logging
 import math
 import random
 import re
@@ -22,6 +23,8 @@ from datetime import date
 
 from .. import features
 from . import genres as G
+
+log = logging.getLogger("movies.personal")
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS sent_log(id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INTEGER NOT NULL, movie_id INTEGER NOT NULL,
@@ -589,6 +592,12 @@ class Personal:
         for p in data["people"]:
             self.db.x("INSERT OR IGNORE INTO movie_people(movie_id,person_id,name,role,ord) VALUES(?,?,?,?,?)",
                       (mid, p["id"], p["name"], p["role"], p["ord"]), mark_dirty=False)
+        sx = getattr(getattr(self.mv, "hub", None), "seasons", None)
+        if sx is not None and kind == "tv":                 # 2.43.0: the seasons as TMDB knows them now
+            try:
+                sx.refresh([mid])
+            except Exception:  # noqa: BLE001
+                log.exception("seasons %s", mid)
         return {**data, "_fetched": time.time()}
 
     @staticmethod
@@ -624,7 +633,12 @@ class Personal:
                 "trailer": vids[0]["key"] if vids else "", "similar": [s["id"] for s in (res.get("similar") or {}).get("results", [])[:20]],
                 "collection": {"id": coll["id"], "name": coll.get("name", "")} if coll else None, "age": age,
                 "runtime": int(runtime or 0), "providers": providers, "seasons": seasons,
-                "imdb": (res.get("external_ids") or {}).get("imdb_id") or "", "tagline": res.get("tagline", "")}
+                "imdb": (res.get("external_ids") or {}).get("imdb_id") or "", "tagline": res.get("tagline", ""),
+                # 2.43.0 series_complete: the last episode that was on the air (a season being shown is not "missing")
+                "last_aired": ({"s": int((res.get("last_episode_to_air") or {}).get("season_number") or 0),
+                                "e": int((res.get("last_episode_to_air") or {}).get("episode_number") or 0)}
+                               if kind == "tv" else None),
+                "status": res.get("status") or ""}
 
     async def collection(self, cid: int) -> list:
         t = self.mv.tmdb()

@@ -310,6 +310,10 @@ class Bot:
             return await self.adult_ui.callback(cb)
         if data.startswith("gc:") and self.hub.is_admin(uid):          # 2.39.0 (ד): a genre channel
             return await self.hub.genre_channel.callback(uid, chat, data, cb["id"], (cb.get("message") or {}).get("message_id"))
+        if data.startswith("ag:"):                                     # 2.43.0: 🍿 what was added
+            return await self.hub.added.callback(uid, chat, data, cb["id"], (cb.get("message") or {}).get("message_id"))
+        if data.startswith("sx:"):                                     # 2.43.0: a series with a missing episode
+            return await self.series_callback(uid, chat, data, cb["id"], (cb.get("message") or {}).get("message_id"))
         if data.startswith("hs:"):                                     # 2.42.0: which movie is this file (huge titles)
             return await self.hub.split.callback(uid, chat, data, cb["id"], (cb.get("message") or {}).get("message_id"))
         if data.startswith("hb:") and self.hub.is_admin(uid):          # 2.40.4: helper bots
@@ -962,6 +966,13 @@ class Bot:
             vc = self.hub.vault_copy
             return await self._send(chat, vc.status_text() + "\n(‎/speed למהירות. התקרה היומית של החשבון האישי: "
                                           "⚙️ ניהול ← 🧩 תכונות ← vault_bg_copy)")
+        if cmd == "/added" and admin:                                    # 2.43.0: 🍿 what was added
+            if rest.strip() == "now":                           # the ones waiting until they are whole
+                n = await self.hub.added.send(force=True, waiting=True)
+                return await self._send(chat, f"✅ נשלחו {n:,} כותרים ל-📣" if n else "אין משהו חדש לשלוח.")
+            return await self.hub.added.show(chat)
+        if cmd == "/series" and admin:                                   # 2.43.0: series with a missing episode
+            return await self.series_admin(chat, 0)
         if cmd == "/helpers" and admin and features.on("helper_bots"):   # 2.40.4
             return await self.hub.helpers.show(chat)
         if cmd == "/addhelper" and admin and features.on("helper_bots"):
@@ -1594,7 +1605,18 @@ class Bot:
         state["task"].add_done_callback(lambda _t: self.hub.cards.poke(f"movies:{chat}"))   # the numbers as soon as ready
 
     async def movies_search(self, uid: int, chat: int, q: str) -> None:
+        self.__dict__.setdefault("_last_q", {})[uid] = q
         found = self.hub.movies.search(q, 10)
+        sxn = self.hub.seasons
+        partial = sxn.matches(q, uid) if sxn.on() else []          # 2.43.0: hidden until whole - shown with the reason
+        if partial and not found:
+            return await self._send(chat, sxn.card_text(partial[0]["id"]), reply_markup=sxn.card_keyboard(partial[0]["id"], uid))
+        if partial:
+            kb = _kb_movies(found)
+            kb["inline_keyboard"] += [[{"text": f"📺 {p['title'][:34]}" + (f" ({p['year']})" if p["year"] else "") + " · ❌ חסרים פרקים",
+                                        "callback_data": f"sx:card:{p['id']}"}] for p in partial[:3]]
+            self.hub.admin.log_search(uid, q, len(found), "bot")
+            return await self._send(chat, f"🔎 {len(found)} תוצאות עבור \"{q}\". בחר:", reply_markup=kb)
         sx = self.hub.movies.searchx
         if not found and features.on("translit_search"):          # wave 6: the AI's guess for a Hebrew spelling
             guess = await sx.ai_translit(self.hub.router, q)
@@ -1657,6 +1679,9 @@ class Bot:
             rows = [[{"text": f"📥 {x['label']}" + (f" · {x['quality']}" if x["quality"] else "") +
                       (f" · {x['size']}" if x["size"] else ""), "callback_data": f"mvs:{x['id']}"}] for x in eps]
             return await self._send(chat, f"📺 {it['title']} · עונה {season}", reply_markup={"inline_keyboard": rows})
+        sxn = self.hub.seasons
+        if kind == "mv" and arg.isdigit() and sxn.on() and int(arg) in sxn.hidden_for(uid):   # 2.43.0
+            return await self._send(chat, sxn.card_text(int(arg)), reply_markup=sxn.card_keyboard(int(arg), uid))
         it = self.hub.account.sort_sources(uid, mv.item(int(arg)))      # content_lang_pref
         if not it:
             return await self._send(chat, "הכותר לא נמצא.")
@@ -1665,6 +1690,10 @@ class Bot:
         body = (it["overview"] or "")[:700]
         text = "\n".join(x for x in (head, it["title_en"] if it["title_en"] and it["title_en"] != it["title"] else "", meta,
                                       "", body) if x is not None).strip()
+        st = sxn.status(it["id"]) if it["type"] == "series" else None    # 2.43.0: every season, how many of how many
+        if st and st["seasons"]:
+            lines = sxn.season_lines(st, limit=8)
+            text = text[:1020 - sum(len(x) + 1 for x in lines) - 2] + "\n\n" + "\n".join(lines)
         if it["type"] == "series" and len(it["sources"]) > 8 and it["seasons"]:
             rows = [[{"text": f"📂 עונה {n} ({sum(1 for x in it['sources'] if x['season'] == n)} פרקים)",
                       "callback_data": f"mvss:{it['id']}:{n}"}] for n in it["seasons"][:20]]
@@ -1681,6 +1710,83 @@ class Bot:
             except TGError:
                 pass
         await self._send(chat, text or it["title"], reply_markup=kb)
+
+    # ------------------------------------------------------------------ 2.43.0: series with a missing episode
+    async def series_callback(self, uid: int, chat: int, data: str, cb_id: str, msg_id: int | None = None) -> None:
+        sxn = self.hub.seasons
+        p = data.split(":")
+        act = p[1] if len(p) > 1 else ""
+        mid = int(p[2]) if len(p) > 2 and p[2].lstrip("-").isdigit() else 0
+        ans = lambda t="": self.tg.call("answerCallbackQuery", callback_query_id=cb_id, **({"text": t} if t else {}))  # noqa: E731
+        if act == "card":
+            await ans()
+            return await self._send(chat, sxn.card_text(mid), reply_markup=sxn.card_keyboard(mid, uid))
+        if act == "show":
+            sxn.reveal(uid, mid)
+            await ans("👁 מוצגת לך")
+            return await self.movie_callback(uid, chat, f"mv:{mid}", "")
+        if act == "chk":
+            await self.hub.movies.personal.extra(mid, force=True)
+            sxn.refresh([mid])
+            st = sxn.status(mid) or {}
+            if st.get("state") != "missing":
+                await ans("✅ הסדרה מלאה עכשיו")
+                return await self.movie_callback(uid, chat, f"mv:{mid}", "")
+            await ans("עדיין חסרים פרקים")
+            return await self._send(chat, sxn.card_text(mid), reply_markup=sxn.card_keyboard(mid, uid))
+        if act == "more":
+            await ans()
+            q = self.__dict__.get("_last_q", {}).get(uid) or (self.hub.db.one("SELECT title FROM movies WHERE id=?", (mid,)) or {"title": ""})["title"]
+            found = self.hub.movies.search(q, 10)
+            others = [x for x in sxn.matches(q, uid, 8) if x["id"] != mid]
+            kb = _kb_movies(found)
+            kb["inline_keyboard"] += [[{"text": f"📺 {x['title'][:34]} · ❌ חסרים פרקים", "callback_data": f"sx:card:{x['id']}"}]
+                                      for x in others[:4]]
+            if not kb["inline_keyboard"]:
+                return await self._send(chat, f"🔎 אין תוצאות נוספות עבור \"{q}\".")
+            return await self._send(chat, f"🔎 עוד תוצאות עבור \"{q}\":", reply_markup=kb)
+        if act in ("all", "hide") and self.hub.is_admin(uid):
+            sxn.force(mid, uid, show=act == "all")
+            await ans("🌍 מוצגת לכולם" if act == "all" else "🙈 מוסתרת שוב עד שתהיה מלאה")
+            if msg_id and len(p) > 3 and p[3] == "adm":
+                return await self.series_admin_card(chat, mid)
+            return await self.movie_callback(uid, chat, f"mv:{mid}", "") if act == "all" else None
+        if act == "adm" and self.hub.is_admin(uid):
+            await ans()
+            return await self.series_admin_card(chat, mid)
+        if act == "pg" and self.hub.is_admin(uid):
+            await ans()
+            return await self.series_admin(chat, mid)
+        await ans()
+
+    async def series_admin(self, chat: int, page: int) -> None:
+        sxn = self.hub.seasons
+        rows, n = sxn.admin_list(page)
+        if not n:
+            return await self._send(chat, "📺 אין סדרות שחסרים בהן פרקים ✨")
+        state = "מוסתרות עד שיהיו מלאות" if sxn.on() else "מוצגות (המתג כבוי)"
+        kb = [[{"text": ("🌍 " if r["forced"] else "❌ ") + f"{r['title'][:30]}" + (f" ({r['year']})" if r["year"] else "")
+                + f" · חסרים {r['need'] - r['have']}", "callback_data": f"sx:adm:{r['movie_id']}"}] for r in rows]
+        nav = []
+        if page > 0:
+            nav.append({"text": "➡️ הקודם", "callback_data": f"sx:pg:{page - 1}"})
+        if (page + 1) * 10 < n:
+            nav.append({"text": "הבא ⬅️", "callback_data": f"sx:pg:{page + 1}"})
+        if nav:
+            kb.append(nav)
+        await self._send(chat, f"📺 סדרות שחסרים בהן פרקים: {n:,}\n{state}. 🌍 = מוצגת לכולם בכל זאת.",
+                         reply_markup={"inline_keyboard": kb})
+
+    async def series_admin_card(self, chat: int, mid: int) -> None:
+        sxn = self.hub.seasons
+        st = sxn.status(mid) or {"seasons": [], "forced": False}
+        m = self.hub.db.one("SELECT title, year FROM movies WHERE id=?", (mid,))
+        head = f"📺 {m['title']}" + (f" ({m['year']})" if m and m["year"] else "") if m else "📺"
+        kb = [[{"text": "🙈 להסתיר עד שתהיה מלאה" if st["forced"] else "🌍 להציג לכולם",
+                "callback_data": f"sx:{'hide' if st['forced'] else 'all'}:{mid}:adm"}],
+              [{"text": "🔄 לבדוק שוב", "callback_data": f"sx:chk:{mid}"}],
+              [{"text": "⬅️ לרשימה", "callback_data": "sx:pg:0"}]]
+        await self._send(chat, head + "\n\n" + "\n".join(sxn.season_lines(st, 20)), reply_markup={"inline_keyboard": kb})
 
     async def menu(self, uid: int, chat: int) -> None:
         await self.home.more(uid, chat)              # one menu: "⋯ עוד"

@@ -1305,8 +1305,33 @@ function viewSearch(focus, preset) {
     if (!r.items.length && r.can_alert) parts.push(h("button", { class: "btn ghost block", onclick: async (e) => {
       try { await api("/api/movies/search-alert", { method: "POST", body: { q } }); e.currentTarget.disabled = true; e.currentTarget.textContent = "🔔 נקבל הודעה בבוט כשזה ייכנס"; } catch (er) { toast(er.message); } } }, "🔔 תודיעו לי כשזה ייכנס"));
     if (!r.items.length && window.AIX && !r.translit) parts.push(AIX.searchHelp(q, card, openItem));      // wave 8: TMDB + the AI
+    if (r.partial && r.partial.length) parts.push(h("div", { class: "bar" }, head3("❌ סדרות שעוד חסרים בהן פרקים"),   // 2.43.0
+      h("div", { style: "display:grid;gap:var(--s2)" }, r.partial.map((p) => h("button", { class: "btn ghost block", style: "justify-content:space-between",
+        onclick: () => partialSheet(p) }, h("span", {}, "📺 " + p.title + (p.year ? ` (${p.year})` : "")),
+        h("small", {}, p.status ? `חסרים ${fmt(p.status.need - p.status.have)}` : ""))))));
     box.replaceChildren(...parts);
     return box;
+  }
+  /* 2.43.0 series_complete: a series that is missing an episode - season by season, and "show it anyway" */
+  function partialSheet(p) {
+    tap();
+    const st = p.status || { seasons: [], need: 0, have: 0 };
+    const miss = st.need - st.have;
+    const rows = (st.seasons || []).map((s) => h("div", { class: "file", style: "padding:var(--s2) 0" },
+      h("span", { "aria-hidden": "true" }, s.n_missing ? "❌" : "✅"),
+      h("div", { class: "l" }, h("b", {}, `עונה ${s.n}: יש ${fmt(s.have)} מתוך ${fmt(s.need)}`),
+        s.n_missing ? h("small", {}, "חסרים: " + s.missing.slice(0, 12).join(", ") + (s.n_missing > 12 ? "…" : "")) : null)));
+    openSheet([h("button", { class: "d-close", "aria-label": "סגירה", onclick: userBack }, icon("x")), h("div", { style: "height:40px" }),
+      h("div", { style: "padding:var(--s4);display:grid;gap:var(--s3)" },
+        h("h2", {}, "📺 " + p.title + (p.year ? ` (${p.year})` : "")),
+        p.title_en && p.title_en !== p.title ? h("div", { class: "en", dir: "auto" }, p.title_en) : null,
+        h("p", { class: "note", style: "margin:0" }, `הסדרה לא מוצגת, כי ${miss === 1 ? "חסר פרק אחד" : `חסרים ${fmt(miss)} פרקים`}. מוצגות רק סדרות מלאות.`),
+        h("div", {}, rows),
+        h("button", { class: "btn primary block", onclick: async (e) => {
+          e.currentTarget.disabled = true;
+          try { await api("/api/movies/series-reveal", { method: "POST", body: { movie_id: p.id } }); userBack(); openItem(p.id); }
+          catch (er) { toast(er.message); e.currentTarget.disabled = false; }
+        } }, "👁 להציג בכל זאת"))]);
   }
   async function grouped(q, host) {
     if (!fon("grouped_results") || !q) return;

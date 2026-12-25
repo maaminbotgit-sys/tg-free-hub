@@ -195,6 +195,9 @@ class ScanSelect:
                     self.db.meta_set(RUN, "")
                 if features.on("scan_live_banner"):
                     self.hub._spawn(self.news(label, (job.result or job.detail or "")[:1500], ids, done=True))
+                ag = getattr(self.hub, "added", None)
+                if ag is not None:                         # 2.43.0: "🍿 נוספו" after every scan, when chosen so
+                    self.hub._spawn(ag.after_scan())
         label = ("סריקה מלאה" if full else "סריקת חדשים") + f" · {len(ids)} קבוצות"
         return self.hub.jobs._start("catalog", uid, label, run, heavy=False, lane="catalog")
 

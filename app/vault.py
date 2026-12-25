@@ -248,6 +248,8 @@ class Vault:
             rows.append(row2)
         if features.on("scan_live_banner") and features.on("scan_select"):              # 2.40.4
             rows.append([{"text": "🔍 סריקה מלאה", "callback_data": "ss:pm"}])
+        if features.on("added_digest"):                                                 # 2.43.0
+            rows.append([{"text": "🍿 מה נוסף", "callback_data": "ag:menu"}])
         return rows
 
     async def control_message(self, pin: bool = False, extra: str = "") -> int | None:

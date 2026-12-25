@@ -180,8 +180,11 @@ class Relayout:
             n += await self.recaption(t)
             await posts.empty_trash(t["chat_id"])
             await self.sleep(0.2)
+        sx = getattr(self.hub, "seasons", None)
         for r in self.db.q("SELECT movie_id FROM vp_resort WHERE tkey=? ORDER BY at LIMIT 20", (tkey,)):
             self.db.x("DELETE FROM vp_resort WHERE tkey=? AND movie_id=?", (tkey, r["movie_id"]), mark_dirty=False)
+            if sx is not None and sx.airing(int(r["movie_id"])):
+                continue                                   # 2.43.0: on the air - sorted once, when the season ends
             if posts.scattered(tkey, r["movie_id"]) and await self.rebuild(t, r["movie_id"]):
                 n += 1
         if n:

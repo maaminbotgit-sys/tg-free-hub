@@ -120,6 +120,10 @@ class Hub:
         self.adultmove = AdultMove(self)                 # 2.41.0: adult titles live only in the adult vault
         from .huge_split import HugeSplit
         self.split = HugeSplit(self)                     # 2.42.0: huge titles split into the real movies
+        from .seasons import Seasons
+        self.seasons = Seasons(self)                     # 2.43.0: every season: how many episodes out of how many
+        from .added_digest import AddedDigest
+        self.added = AddedDigest(self)                   # 2.43.0: "🍿 נוספו N סרטים וסדרות" in 📣
         from .identify import Identify
         self.ident = Identify(self)                      # 2.35.0: which movie is this picture / video from
         self.updater = Updater(self)

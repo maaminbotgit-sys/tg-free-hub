@@ -191,7 +191,9 @@ LIVE = {"feature_flags_core", "title_clean_extra", "title_split_dual", "search_t
         # 2.42.0: huge titles split into the real movies
         "huge_split",
         # 2.42.1: the table of contents inside a post (off: the counts instead)
-        "posts_toc"}
+        "posts_toc",
+        # 2.43.0: whole series only, what was added
+        "series_complete", "added_digest"}
 # bugs that were fixed in the code itself (no switch needed)
 FIXED = {"bug_unused_imports", "bug_fstring_noplace",
          # 2.23.0 - wave 8 (part D): fixed in the code itself, tests, CI and developer files
