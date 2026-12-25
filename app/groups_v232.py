@@ -206,6 +206,9 @@ class Groups2:
             b = await self.hub.movies.build_async() or {}
             if b.get("new_titles"):
                 await self.hub.movies.enrich(limit=40)
+            vc = getattr(self.hub, "vault_copy", None)
+            if vc is not None:                          # 2.40.4: the new files go to the storage group right away
+                vc.wake()
         except Exception as e:  # noqa: BLE001
             log.info("live build: %s", e)
 

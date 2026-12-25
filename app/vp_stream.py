@@ -150,6 +150,7 @@ class StreamMixin:
         dd = getattr(self.hub, "dedupe", None)
         if dd is not None and dd.on():                      # 2.40.0: twins never go out (and never make a block go again)
             tw = dd.twins_among(tkey, [x["id"] for x in srcs]) - placed
+            tw |= dd.samples_among({x["movie_id"] for x in srcs}) - placed      # 2.40.4: samples / trailers
             srcs = dd.unique(t, [s for s in srcs if s["id"] not in tw], prefer=placed)
         todo = [s for s in srcs if s["id"] not in placed]
         post = self.db.one("SELECT * FROM vp_posts WHERE tkey=? AND movie_id=?", (tkey, pid))
@@ -312,20 +313,10 @@ class StreamMixin:
     async def _copy_many(self, chat: int, from_chat: int, ids: list[int], thread: int = 0) -> list[int] | None:
         """-> the new ids in order, or None: Telegram skipped one (which one is unknown), so what it did copy is
         deleted again and the files go one by one (never a copy without its record)."""
-        await self._check_owner_only(chat)
-        await self._pace(chat)
-        await self.global_bucket.acquire()
-        p = {"chat_id": chat, "from_chat_id": from_chat, "message_ids": ids, "disable_notification": True}
+        p = {"from_chat_id": from_chat, "message_ids": ids, "disable_notification": True}
         if thread:
             p["message_thread_id"] = thread
-        try:
-            r = await self.hub.tg.call("copyMessages", **p)
-        except TGError as e:
-            if e.code == 429 and e.retry_after and e.retry_after <= 300:
-                await asyncio.sleep(e.retry_after + 0.5)
-                r = await self.hub.tg.call("copyMessages", **p)
-            else:
-                raise
+        r = await self.send(chat, "copyMessages", **p)          # 2.40.4: pace, 429 and the helper bots in one place
         out = [int((x or {}).get("message_id") or 0) for x in (r or [])] if isinstance(r, list) else []
         if len(out) == len(ids) and all(out):
             return out

@@ -69,6 +69,8 @@ class Movies:
         self._build_lock = None
         self._store_build: asyncio.Task | None = None
         self._copying: set[int] = set()
+        from . import watch_mode
+        watch_mode.ensure_column(self.db)        # 2.40.4: TMDB's original language (watch_choice)
         from .personal import Personal
         self.personal = Personal(self)          # wave 4: lists, marks, votes, requests, TMDB extras
         from .search_x import SearchX
@@ -430,6 +432,72 @@ class Movies:
              src["ts"], src.get("flags", "")))
         return mid
 
+    REPARSE_META = "reparse_eps:2.40.3"
+
+    def reparse_episodes(self, force: bool = False) -> dict:
+        """2.40.3 episode_short_he: episodes named "ע3 פ41" were read as movies (each episode its own title, in 🎬). Once
+        after the update: every movie title whose name has such a mark gets its files read again; a file that is now an
+        episode moves to its series (created when needed), and a title left without files is hidden (never deleted).
+        -> {moved, series, hidden}. Synchronous: run it through asyncio.to_thread."""
+        db = self.db
+        if not _feat_on("episode_short_he") or (db.meta_get(self.REPARSE_META, "") and not force):
+            return {"moved": 0, "series": 0, "hidden": 0}
+        mark = P._SEASON_HE_S, P._EP_HE_S
+        cands = [r for r in db.q("SELECT id, title, title_en, orig_title FROM movies WHERE type='movie' AND "
+                                 "(title LIKE '%ע%' OR title LIKE '%פ%' OR orig_title LIKE '%ע%' OR orig_title LIKE '%פ%')")
+                 if any(rx.search(" ".join(x or "" for x in (r["title"], r["orig_title"]))) for rx in mark)]
+        moved, touched, emptied = 0, set(), []
+        with db._lock:
+            cur = db.conn.cursor()
+            for m in cands:
+                srcs = cur.execute("SELECT * FROM movie_sources WHERE movie_id=?", (m["id"],)).fetchall()
+                cols = [d[0] for d in cur.description] if srcs else []
+                for row in srcs:
+                    s = dict(zip(cols, row))
+                    cap = ""
+                    if s["src"] == "grp":
+                        r = cur.execute("SELECT text FROM tg_messages WHERE chat_id=? AND msg_id=?", (s["chat_id"], s["msg_id"])).fetchone()
+                        cap = (r[0] if r else "") or ""
+                    elif s["file_row"]:
+                        r = cur.execute("SELECT caption FROM files WHERE id=?", (s["file_row"],)).fetchone()
+                        cap = (r[0] if r else "") or ""
+                    p = P.parse(self.admin.renamed(s["name"] or ""), self.admin.renamed(cap))
+                    if not p or p["type"] != "series":                  # the title itself holds the mark
+                        p = P.parse(self.admin.renamed(s["name"] or ""), self.admin.renamed(m["orig_title"] or m["title"] or ""))
+                    if not p or p["type"] != "series":
+                        continue
+                    src = {"ref": s["ref"], "src": s["src"], "chat_id": s["chat_id"], "msg_id": s["msg_id"], "file_row": s["file_row"],
+                           "name": s["name"] or p["title"], "size": s["size"] or 0, "duration": s["duration"] or 0, "ts": s["ts"] or 0,
+                           "flags": s.get("flags") or ""}
+                    sid = self._upsert(cur, p, [], src)
+                    if sid and sid != m["id"]:
+                        moved += 1
+                        touched.add(sid)
+                left = cur.execute("SELECT COUNT(*) FROM movie_sources WHERE movie_id=?", (m["id"],)).fetchone()[0]
+                if not left:
+                    cur.execute("UPDATE movies SET hidden=1 WHERE id=?", (m["id"],))
+                    emptied.append(m["id"])
+                    touched.add(m["id"])
+            db.conn.commit()
+        db.meta_set(self.REPARSE_META, str(time.time()))
+        if touched:
+            self._refresh(touched)
+            for hook in ("restrict", "cats"):
+                h = getattr(self.hub, hook, None)
+                if h is not None:
+                    try:
+                        h.refresh(touched)
+                    except Exception:  # noqa: BLE001
+                        log.exception("reparse %s", hook)
+            vp = getattr(self.hub, "vault_posts", None)
+            if vp is not None:
+                for mid in touched:
+                    if mid not in emptied:
+                        vp.touch(mid)
+            db.dirty = True
+        log.info("reparse episodes: %s moved, %s series, %s hidden", moved, len(touched) - len(emptied), len(emptied))
+        return {"moved": moved, "series": len(touched) - len(emptied), "hidden": len(emptied)}
+
     def _from_file_row(self, cur, f) -> int | None:
         if not P.is_video(f["kind"], f["mime"], f["name"]):
             return None
@@ -698,6 +766,8 @@ class Movies:
                     ad.classify(mid)
                 except Exception:  # noqa: BLE001
                     log.exception("adult classify %s", mid)
+        if res.get("lang"):                           # 2.40.4 watch_choice: a Hebrew title needs no subtitles
+            self.db.x("UPDATE movies SET orig_lang=? WHERE id=?", (str(res["lang"])[:8], mid), mark_dirty=False)
         rs = getattr(self.hub, "restrict", None)
         if rs is not None:                            # restrict: Korea / China / Japan / the rest of Asia, by TMDB
             try:
@@ -932,6 +1002,12 @@ class Movies:
             msgs = self.personal.after_build() + self.searchx.alerts_after_build()
         except Exception:  # noqa: BLE001
             return 0
+        rb = getattr(self.hub, "requests_banner", None)
+        if rb is not None and rb.on() and any(t.startswith("🎉") for _u, t in msgs):
+            try:
+                await rb.refresh()                 # 2.40.4: fulfilled requests leave the banner (an edit, no ring)
+            except Exception:  # noqa: BLE001
+                pass
         import re as _re
         nt = getattr(self.hub, "notifs", None)
         rs = getattr(self.hub, "restrict", None)
@@ -1436,6 +1512,12 @@ class Movies:
             fl = {x["id"]: x["flags"] for x in self.db.q("SELECT id, flags FROM movie_sources WHERE movie_id=?", (mid,))}
             for x in out_src:
                 x["tags"] = [{"dub": "מדובב", "sub": "מתורגם", "hard": "כתוביות צרובות"}[t] for t in (fl.get(x["id"]) or "").split(",") if t]
+        from . import watch_mode
+        if watch_mode.on():                           # 2.40.4: may this file open in Telegram's own player?
+            fl = {x["id"]: x["flags"] for x in self.db.q("SELECT id, flags FROM movie_sources WHERE movie_id=?", (mid,))}
+            mrow = dict(r)
+            for x in out_src:
+                x["tg"] = not watch_mode.needs_subs(mrow, fl.get(x["id"]) or "")
         if _f.on("genre_confirm"):
             card["genre_info"] = self.admin.genre_info(mid)
             card["genre_ids"] = gl

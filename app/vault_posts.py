@@ -15,7 +15,11 @@ Targets:
                 bot are members (checked before every send; with anyone else in it nothing is sent).
   "m<chat id>"  a group that mirrors chosen genres: titles every user may see, organized like the storage group.
 
-Everything goes through one queue: 20 messages a minute to a group (Telegram's limit)."""
+Everything goes through one queue: 20 messages a minute to a group (Telegram's limit).
+
+2.40.3 posts_flat (app/vp_layout.py): no replies any more - a post per season (a series), the files after it in order,
+the table of contents inside the post; posts made before are rebuilt that way in the background (app/vault_relayout.py).
+The replies layout above stays for when the switch is off."""
 from __future__ import annotations
 
 import asyncio
@@ -27,6 +31,7 @@ import time
 from . import features
 from . import vp_format as F
 from .telegram import TGError
+from .vp_layout import LAYOUT_FLAT, LayoutMixin
 from .vp_stream import StreamMixin
 
 log = logging.getLogger("vault.posts")
@@ -93,7 +98,7 @@ class PostsError(Exception):
     """Safe to show (Hebrew)."""
 
 
-class TitlePosts(StreamMixin):
+class TitlePosts(StreamMixin, LayoutMixin):
     def __init__(self, hub):
         self.hub = hub
         self.db = hub.db
@@ -109,6 +114,7 @@ class TitlePosts(StreamMixin):
                 self.db.conn.execute("ALTER TABLE vp_queue ADD COLUMN pos INTEGER NOT NULL DEFAULT 0")
             self.db.conn.commit()
         self._stream_schema()
+        self._layout_schema()                                   # 2.40.3: a post per season, no replies
         self.banners = F.Banners(hub)
         from .movies.fastpool import TokenBucket
         self.global_bucket = TokenBucket(30.0, burst=30)          # about 30 messages a second for the whole bot
@@ -294,21 +300,48 @@ class TitlePosts(StreamMixin):
         return done
 
     # ================================================================== sending (20 a minute to a group)
-    async def _pace(self, chat_id: int) -> None:
+    async def _pace(self, chat_id: int, who: int = 0) -> None:
+        """One pace per (bot, group): the main bot (who 0) and every helper bot (2.40.4) each have their own ~20 a
+        minute in a group."""
         if self._lock is None:
             self._lock = asyncio.Lock()
         v = getattr(self.hub, "vault", None)
-        if v is not None and v.chat_id() == chat_id:
+        if not who and v is not None and v.chat_id() == chat_id:
             await v._pace()                                         # the storage group: one pace with vault.news etc.
             return
-        lock = self._chat_locks.get(chat_id)
+        key = chat_id if not who else (who, chat_id)
+        lock = self._chat_locks.get(key)
         if lock is None:                                            # 2.40.0: a target never waits for another one's pace
-            lock = self._chat_locks[chat_id] = asyncio.Lock()
+            lock = self._chat_locks[key] = asyncio.Lock()
         async with lock:
-            wait = self._last.get(chat_id, 0) + self.gap(chat_id) - time.monotonic()
+            wait = self._last.get(key, 0) + self.gap(key) - time.monotonic()
             if wait > 0:
                 await asyncio.sleep(wait)
-            self._last[chat_id] = time.monotonic()
+            self._last[key] = time.monotonic()
+
+    def _free_at(self, chat_id: int, who: int) -> float:
+        """When this bot may send to this group next (for picking the bot that is free soonest)."""
+        if not who:
+            v = getattr(self.hub, "vault", None)
+            if v is not None and v.chat_id() == chat_id:
+                return getattr(v, "_last_send", 0.0) + self.gap(chat_id)
+            return self._last.get(chat_id, 0) + self.gap(chat_id)
+        key = (who, chat_id)
+        return self._last.get(key, 0) + self.gap(key)
+
+    async def _pick(self, chat_id: int, method: str, p: dict) -> tuple[int, object]:
+        """2.40.4 helper_bots: the bot (main 0, or a helper's id) that copies this one: whoever is free soonest."""
+        hb = getattr(self.hub, "helpers", None)
+        if hb is None or method not in ("copyMessage", "copyMessages") or not hb.on():
+            return 0, self.hub.tg
+        cands = await hb.candidates(chat_id, p.get("from_chat_id"))
+        if not cands:
+            return 0, self.hub.tg
+        best = min([0] + cands, key=lambda w: self._free_at(chat_id, w))
+        if not best:
+            return 0, self.hub.tg
+        c = hb.client(best)
+        return (best, c) if c is not None else (0, self.hub.tg)
 
     def gap(self, chat_id: int) -> float:
         """2.40.0: each target's own pace, measured: a 429 makes it slower (×1.5, up to 12 s), 40 quiet sends bring it
@@ -338,20 +371,38 @@ class TitlePosts(StreamMixin):
         return 60.0 / self.gap(chat_id)
 
     async def send(self, chat_id: int, method: str, **p) -> dict:
+        who, tg = await self._pick(chat_id, method, p)
+        key = chat_id if not who else (who, chat_id)
         if method.startswith(("send", "copy")):
             await self._check_owner_only(chat_id)
-            await self._pace(chat_id)
-            await self.global_bucket.acquire()                # 2.39.0: about 30 a second for the whole bot
+            await self._pace(chat_id, who)
+            await (self.global_bucket if not who else self.hub.helpers.bucket(who)).acquire()   # ~30 a second per bot
+        n = len(p.get("message_ids") or []) or 1
         try:
-            r = await self.hub.tg.call(method, chat_id=chat_id, **p) or {}
-            self._gap_ok(chat_id)
+            r = await tg.call(method, chat_id=chat_id, **p) or {}
+            self._gap_ok(key)
+            self._sent_by(who, n)
             return r
         except TGError as e:
             if e.code == 429 and e.retry_after and e.retry_after <= 300:   # exactly as long as asked (no fixed sleep)
-                self._gap_flood(chat_id, e.retry_after)
+                self._gap_flood(key, e.retry_after)
                 await asyncio.sleep(e.retry_after + 0.5)
-                return await self.hub.tg.call(method, chat_id=chat_id, **p) or {}
+                r = await tg.call(method, chat_id=chat_id, **p) or {}
+                self._sent_by(who, n)
+                return r
+            if who and e.code in (400, 403):                    # a helper that can't send here: the main bot does it
+                self.hub.helpers.forget(who, chat_id)
+                log.info("helper %s in %s: %s", who, chat_id, e)
+                await self._pace(chat_id, 0)
+                r = await self.hub.tg.call(method, chat_id=chat_id, **p) or {}
+                self._sent_by(0, n)
+                return r
             raise
+
+    def _sent_by(self, who: int, n: int) -> None:
+        hb = getattr(self.hub, "helpers", None)
+        if hb is not None and hb.on() and hb.rows():
+            hb.count(who, n)
 
     async def _check_owner_only(self, chat_id: int) -> None:
         og = self.owner_group()
@@ -364,7 +415,9 @@ class TitlePosts(StreamMixin):
             except TGError:
                 n = 0
             self._members[chat_id] = (time.time(), n)
-        if n > 2:
+        hb = getattr(self.hub, "helpers", None)
+        extra = await hb.members_in(chat_id) if hb is not None and hb.on() else 0     # 2.40.4: helper bots don't count
+        if n > 2 + extra:
             raise PostsError("בקבוצה הפרטית יש עוד חברים מלבד הבעלים והבוט, ולכן לא נשלח אליה כלום.")
 
     def thread_for(self, t: dict, kind: str, mid: int = 0) -> int:
@@ -499,15 +552,25 @@ class TitlePosts(StreamMixin):
         todo = [s for s in srcs_all if s["id"] not in placed]
         if dd is not None:
             todo = dd.filter_twins(t, pid, todo)
+            smp = dd.samples_among({x["movie_id"] for x in todo}) if todo else set()
+            if smp:                                            # 2.40.4: a sample / trailer of a movie is not sent
+                todo = [x for x in todo if x["id"] not in smp]
         if tkey != "v":
             in_v = {r["source_id"] for r in self.db.q("SELECT source_id FROM vp_files WHERE tkey='v'")}
         else:
             in_v = set()
-        can = [s for s in todo if s["file_row"] or s["id"] in in_v or (bridge and s["src"] == "grp")]
+        flat = self.flat_post(t, post)
+        existed = post is not None
+        moved = self.elsewhere(tkey, pid, [x["id"] for x in todo]) if self.flat(t) else {}
+        can = [s for s in todo if s["file_row"] or s["id"] in in_v or s["id"] in moved or (bridge and s["src"] == "grp")]
         if not post and not can:                       # no post until a file can go under it
             return 0
         if not post:
-            post = await self._new_post(t, pid, mem, coll, thread)
+            first = ""
+            if flat and can:
+                fi = next((k for k, m in enumerate(mem) if m["id"] == can[0]["movie_id"]), 0)
+                first = self.label_of(pid, fi, can[0], kind)
+            post = await self._new_post(t, pid, mem, coll, thread, label=first)
         n = 0
         stickers = getattr(self.hub, "stickers", None)
         batch_ok = self.batch_ok()
@@ -519,6 +582,8 @@ class TitlePosts(StreamMixin):
             parent = post["post_id"]
             if label:
                 parent = await self._separator(t, pid, label, post, thread, stickers)
+            if flat:
+                parent = 0                                    # 2.40.3: the files follow in order, not as replies
             vc = getattr(self.hub, "vault_copy", None)
             if bulk and vc is not None and vc.bulk_ok(t):     # 2.40.0 🚀: the scanning account forwards a batch
                 run2 = self._bulk_run(t, todo, i, pid, mem, kind, label, vc)
@@ -546,16 +611,20 @@ class TitlePosts(StreamMixin):
                         continue
             i += 1
             try:
-                mid = await self._copy_file(t, s, parent, thread, bridge, mem[mi])
+                mid = await self._copy_file(t, s, parent, thread, bridge, mem[mi], src_hint=moved.get(s["id"]))
             except PostsError as e:
                 log.info("place %s: %s", s["id"], e)
                 continue
             if not mid:
                 continue
+            if s["id"] in moved:                              # its old copy (under the other post) goes to the trash
+                self.to_trash(*moved[s["id"]])
             self._placed_row(t, s, pid, mid, label, kind)
             n += 1
-        if n or not post["toc_id"]:
+        if n or (not post["csig"] if flat else not post["toc_id"]):
             await self._update_post(t, pid, mem, coll, thread)
+        if flat and existed and n and self.scattered(tkey, pid):
+            self.mark_resort(tkey, pid)                       # a file that came later: the title again in one block, soon
         return n
 
     def _placed_row(self, t: dict, s: dict, pid: int, mid: int, label: str, kind: str) -> None:
@@ -645,27 +714,16 @@ class TitlePosts(StreamMixin):
         from_chat = run[0][1][0]
         own = run[0][1][2]
         ids = [src[1] for _s, src in run]
-        p = {"chat_id": chat, "from_chat_id": from_chat, "message_ids": ids, "disable_notification": True}
+        p = {"from_chat_id": from_chat, "message_ids": ids, "disable_notification": True}
         if thread:
             p["message_thread_id"] = thread
         if not own:
             p["remove_caption"] = True
-        await self._check_owner_only(chat)
-        await self._pace(chat)
-        await self.global_bucket.acquire()
         try:
-            r = await self.hub.tg.call("copyMessages", **p)
+            r = await self.send(chat, "copyMessages", **p)      # 2.40.4: pace, 429 and the helper bots in one place
         except TGError as e:
-            if e.code == 429 and e.retry_after and e.retry_after <= 300:
-                await asyncio.sleep(e.retry_after + 0.5)
-                try:
-                    r = await self.hub.tg.call("copyMessages", **p)
-                except TGError as e2:
-                    log.info("batch copy: %s", e2)
-                    return None
-            else:
-                log.info("batch copy: %s", e)
-                return None
+            log.info("batch copy: %s", e)
+            return None
         out = [int((x or {}).get("message_id") or 0) for x in (r or [])] if isinstance(r, list) else []
         if len(out) != len(ids) or not all(out):
             # Telegram skipped a message it could not copy: which one is unknown, so the batch is taken back and the
@@ -688,8 +746,10 @@ class TitlePosts(StreamMixin):
             dd.start()
         return res
 
-    async def _new_post(self, t: dict, pid: int, mem: list[dict], coll: dict | None, thread: int) -> dict:
+    async def _new_post(self, t: dict, pid: int, mem: list[dict], coll: dict | None, thread: int, label: str = "") -> dict:
         tkey, chat = t["key"], t["chat_id"]
+        if self.flat(t):
+            return await self._new_flat_post(t, pid, mem, coll, thread, label)
         cap, photo = self.caption(pid, mem, coll, 0, t)
         kb = self.keyboard(tkey, pid)
         p = {"parse_mode": "HTML", "reply_markup": kb, "disable_notification": True}
@@ -731,12 +791,65 @@ class TitlePosts(StreamMixin):
             self._extra(tkey, pid, int(om.get("message_id") or 0), "overview")
         return self.db.one("SELECT * FROM vp_posts WHERE tkey=? AND movie_id=?", (tkey, pid))
 
+    async def _new_flat_post(self, t: dict, pid: int, mem: list[dict], coll: dict | None, thread: int, label: str) -> dict:
+        """2.40.3: the first post of a title in the flat layout. A series: the post of the season of its first file
+        (each later season gets its own post). The table of contents is filled in once the files are there."""
+        tkey, chat = t["key"], t["chat_id"]
+        series = pid > 0 and mem[0]["type"] == "series"
+        if series:
+            label = label or "עונה 1"
+            mid = await self.season_post(t, pid, label, mem, thread)
+            sig = (self.db.one("SELECT sig FROM vp_seps WHERE tkey=? AND movie_id=? AND label=?", (tkey, pid, label)) or {"sig": "photo"})["sig"]
+            self.db.x("INSERT OR REPLACE INTO vp_posts(tkey,movie_id,chat_id,thread,post_id,toc_id,updated,sig,layout) "
+                      "VALUES(?,?,?,?,?,0,?,?,?)", (tkey, pid, chat, thread, mid, time.time(), sig, LAYOUT_FLAT), mark_dirty=False)
+            return self.db.one("SELECT * FROM vp_posts WHERE tkey=? AND movie_id=?", (tkey, pid))
+        cap, _rest = self.flat_caption(t, pid, mem, coll, "")
+        kb = self.keyboard(tkey, pid)
+        m = None
+        if features.on("smart_posts"):
+            data, key, _src = await self.title_banner(t, mem[0])
+            if data is not None:
+                try:
+                    m = await self.send_photo(t, data=data, caption=cap, key=key, thread=thread, reply_markup=kb)
+                except TGError as e:
+                    if e.code == 429:
+                        raise
+                    log.info("flat banner post: %s", e)
+                    m = None
+        p = {"parse_mode": "HTML", "reply_markup": kb, "disable_notification": True}
+        if thread:
+            p["message_thread_id"] = thread
+        if not m:
+            _c, photo = self.caption(pid, mem, coll, 0, t)
+            if photo:
+                try:
+                    m = await self.send(chat, "sendPhoto", photo=photo, caption=cap, **p)
+                except TGError as e:
+                    log.info("flat post photo: %s", e)
+        if not m:
+            m = await self.send(chat, "sendMessage", text=cap, disable_web_page_preview=True, **p)
+        post_id = int((m or {}).get("message_id") or 0)
+        if not post_id:
+            raise PostsError("טלגרם לא החזירה מספר הודעה")
+        self.db.x("INSERT OR REPLACE INTO vp_posts(tkey,movie_id,chat_id,thread,post_id,toc_id,updated,sig,layout) "
+                  "VALUES(?,?,?,?,?,0,?,?,?)", (tkey, pid, chat, thread, post_id, time.time(),
+                                                "photo" if m.get("photo") is not None else "text", LAYOUT_FLAT), mark_dirty=False)
+        return self.db.one("SELECT * FROM vp_posts WHERE tkey=? AND movie_id=?", (tkey, pid))
+
     async def _separator(self, t: dict, pid: int, label: str, post, thread: int, stickers) -> int:
         tkey, chat = t["key"], t["chat_id"]
         r = self.db.one("SELECT msg_id FROM vp_seps WHERE tkey=? AND movie_id=? AND label=?", (tkey, pid, label))
         if r:
             return r["msg_id"]
+        flat = self.flat_post(t, post)
+        if flat and pid > 0:
+            mem = self.members(t, pid)
+            if mem and mem[0]["type"] == "series":                 # 2.40.3: every season its own post
+                return await self.season_post(t, pid, label, mem, thread)
+            return post["post_id"]                                 # parts of a movie: no separator, the caption says it
         p = {"reply_parameters": {"message_id": post["post_id"], "allow_sending_without_reply": True}, "disable_notification": True}
+        if flat:
+            p.pop("reply_parameters")
         if thread:
             p["message_thread_id"] = thread
         if pid < 0 and features.on("smart_posts") and label.startswith("סרט ") and label.split()[-1].isdigit():
@@ -748,7 +861,8 @@ class TitlePosts(StreamMixin):
                 cap, _over = self.smart_caption(t, mem[i], coll, i, mem)
                 data, key, _src = await self.title_banner(t, mem[i])
                 try:
-                    m = await self.send_photo(t, data=data, caption=cap, key=key, thread=thread, reply_to=post["post_id"])
+                    m = await self.send_photo(t, data=data, caption=cap, key=key, thread=thread,
+                                              reply_to=0 if flat else post["post_id"])
                     mid = int((m or {}).get("message_id") or 0)
                     if mid:
                         self.db.x("INSERT OR REPLACE INTO vp_seps(tkey,movie_id,label,msg_id) VALUES(?,?,?,?)", (tkey, pid, label, mid),
@@ -795,12 +909,14 @@ class TitlePosts(StreamMixin):
             text = strip_links(text)
         return text[:1000]
 
-    async def _copy_file(self, t: dict, s: dict, parent: int, thread: int, bridge: bool, m: dict) -> int:
-        """A copy of the file under its parent. The bot needs a copy it can see: its own library / an earlier copy;
-        otherwise the account bridges it (only when allowed: in the background, slowly, under the governor)."""
+    async def _copy_file(self, t: dict, s: dict, parent: int, thread: int, bridge: bool, m: dict,
+                         src_hint: tuple[int, int] | None = None) -> int:
+        """A copy of the file under its parent (parent 0: no reply). The bot needs a copy it can see: its own library /
+        an earlier copy; otherwise the account bridges it (only when allowed: in the background, slowly, under the
+        governor). src_hint: a copy already in this target (an episode that was under another post)."""
         chat = t["chat_id"]
-        src = None
-        if t["key"] != "v":                                          # another group: copy from the storage group first
+        src = src_hint
+        if src is None and t["key"] != "v":                          # another group: copy from the storage group first
             r = self.db.one("SELECT chat_id, msg_id FROM vp_files WHERE tkey='v' AND source_id=?", (s["id"],))
             if r:
                 src = (r["chat_id"], r["msg_id"])
@@ -841,7 +957,8 @@ class TitlePosts(StreamMixin):
         return {"inline_keyboard": [[{"text": "🔄", "callback_data": f"vp:r:{tkey}:{pid}"},
                                      {"text": "🔁 סידור מחדש", "callback_data": f"vp:o:{tkey}:{pid}"}]]}
 
-    def smart_caption(self, t: dict | None, m: dict, coll: dict | None, index: int, mem: list[dict]) -> tuple[str, str]:
+    def smart_caption(self, t: dict | None, m: dict, coll: dict | None, index: int, mem: list[dict], limit: int = 0,
+                      force_cut: bool = False) -> tuple[str, str]:
         """2.39.0 (ח.2): name · original · year · rating · length, genres as hashtags (+ #מבוגרים in the adult vault),
         the collection line, 🌍 countries, 🎭 five actors, 📖 the overview -> (caption ≤ 1024, overflow overview)."""
         from .movies import genres as G
@@ -864,7 +981,8 @@ class TitlePosts(StreamMixin):
             cline = f"🎞 קולקציה: {F.esc(coll.get('name') or '')} ({n}/{total})" + (f" {ctag}" if ctag else "")
         m2 = {**m, "runtime": m.get("runtime") or ex.get("runtime") or 0}
         return F.build_caption(m2, genres=[G.name(g) for g in gids], tags=tags, countries=F.countries_he(countries, F.countries_table(self.db)),
-                               cast=cast, overview=m.get("overview") or "", collection=cline, extra_tag=extra)
+                               cast=cast, overview=m.get("overview") or "", collection=cline, extra_tag=extra, limit=limit,
+                               force_cut=force_cut)
 
     def collection_number(self, coll: dict, m: dict, mem: list[dict], index: int) -> tuple[int, int]:
         """The movie's place in the WHOLE collection on TMDB (a movie without files still counts), by release date."""
@@ -985,6 +1103,8 @@ class TitlePosts(StreamMixin):
         post = self.db.one("SELECT * FROM vp_posts WHERE tkey=? AND movie_id=?", (tkey, pid))
         if not post:
             return False
+        if self.flat_post(t, post):                             # 2.40.3: the table of contents is inside the post(s)
+            return await self._update_flat(t, pid, mem, coll, thread, force)
         n = self.db.one("SELECT COUNT(*) c FROM vp_files WHERE tkey=? AND post=?", (tkey, pid))["c"]
         cap, _photo = self.caption(pid, mem, coll, n, t)
         text = self.toc(t, pid, mem)
@@ -1072,6 +1192,8 @@ class TitlePosts(StreamMixin):
             post = self.db.one("SELECT * FROM vp_posts WHERE tkey=? AND movie_id=?", (tkey, pid))
             if not post:
                 return {"moved": 0}
+            if self.flat(t):                                   # 2.40.3: a post per season, no replies
+                return await self._reorder_flat(t, pid)
             if t.get("layout") == "stream":                    # a channel: the whole block again at the end, in order
                 old = self._block_msgs(tkey, pid)
                 self._forget_block(tkey, pid)
@@ -1332,6 +1454,9 @@ class TitlePosts(StreamMixin):
             n = int(await self.hub.tg.call("getChatMemberCount", chat_id=cid) or 0)
         except TGError:
             n = 0
+        hb = getattr(self.hub, "helpers", None)
+        if n > 2 and hb is not None and hb.on():          # 2.40.4: helper bots in the group are allowed
+            n -= await hb.members_in(cid)
         if n > 2:
             raise PostsError(f"בקבוצה יש {n} חברים. בקבוצה הפרטית צריכים להיות רק את/ה והבוט: הוציאו את השאר ונסו שוב.")
         info = {"chat_id": int(cid), "title": title, "since": time.time(), "topics": {}}

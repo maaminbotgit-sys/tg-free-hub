@@ -51,10 +51,17 @@ CREATE TABLE IF NOT EXISTS vp_capfix(           -- captions to write (a batch co
   by_acct TEXT NOT NULL DEFAULT 'bot', PRIMARY KEY(chat_id, msg_id)
 );
 CREATE INDEX IF NOT EXISTS idx_vptw_t ON vp_twins(tkey);
+CREATE TABLE IF NOT EXISTS sample_sources(      -- 2.40.4: a short cut of a movie (sample / trailer), found by its length only
+  source_id INTEGER PRIMARY KEY, movie_id INTEGER NOT NULL, at REAL NOT NULL
+);
 """
+SAMPLE_KEY = "samples_by_length"
+SAMPLE_MAX = 0.10           # shorter than a tenth of the movie (TMDB's length)...
+FULL_MIN = 0.60             # ...while another copy of the same movie is at least 60% of it
 START = -(10 ** 15)                               # posts of collections have negative ids
 ROUND_POSTS = 40
-REASON_HE = {"doc": "אותו קובץ בטלגרם", "name_size": "אותו שם ואותו גודל", "size_fuzzy": "אותו גודל, שם דומה או חסר"}
+REASON_HE = {"doc": "אותו קובץ בטלגרם", "name_size": "אותו שם ואותו גודל", "size_fuzzy": "אותו גודל, שם דומה או חסר",
+             "sample": "קטע קצר מהסרט (דוגמית או טריילר)"}
 
 
 def esc(s) -> str:
@@ -170,6 +177,43 @@ class Dedupe:
     def record_twin(self, tkey: str, sid: int, twin_of: int, why: str) -> None:
         self.db.x("INSERT OR REPLACE INTO vp_twins(tkey,source_id,twin_of,reason,at) VALUES(?,?,?,?,?)",
                   (tkey, int(sid), int(twin_of), why, time.time()), mark_dirty=False)
+
+    # ------------------------------------------------------------------ samples and trailers, by length only (2.40.4)
+    def samples_among(self, movie_ids) -> set[int]:
+        """Sources that are a sample / trailer of a MOVIE: shorter than a tenth of its length on TMDB, while the same
+        movie has a full-length copy. Never by the name (names are often wrong), never in a series (real episodes can
+        be 7 minutes), never when the length on TMDB or the file's length is unknown, never the only copy."""
+        if not features.on(SAMPLE_KEY):
+            return set()
+        out: set[int] = set()
+        for mid in {int(m) for m in movie_ids}:
+            m = self.db.one("SELECT type, runtime FROM movies WHERE id=?", (mid,)) if self._col("movies", "runtime") else None
+            if not m or m["type"] != "movie" or not (m["runtime"] or 0):
+                continue
+            full_len = int(m["runtime"]) * 60
+            srcs = self.db.q("SELECT id, duration FROM movie_sources WHERE movie_id=?", (mid,))
+            if not any((s["duration"] or 0) >= full_len * FULL_MIN for s in srcs):
+                continue
+            for s in srcs:
+                d = s["duration"] or 0
+                if 0 < d < full_len * SAMPLE_MAX:
+                    out.add(int(s["id"]))
+        if out:
+            with self.db.batch():
+                for sid in out:
+                    r = self.db.one("SELECT movie_id FROM movie_sources WHERE id=?", (sid,))
+                    self.db.x("INSERT OR IGNORE INTO sample_sources(source_id,movie_id,at) VALUES(?,?,?)",
+                              (sid, int(r["movie_id"]) if r else 0, time.time()), mark_dirty=False)
+        return out
+
+    def _col(self, table: str, col: str) -> bool:
+        cache = self.__dict__.setdefault("_cols", {})
+        if table not in cache:
+            cache[table] = {r[1] for r in self.db.conn.execute(f"PRAGMA table_info({table})").fetchall()}
+        return col in cache[table]
+
+    def samples(self) -> set[int]:
+        return {int(r["source_id"]) for r in self.db.q("SELECT source_id FROM sample_sources")}
 
     # ------------------------------------------------------------------ before sending
     def filter_twins(self, t: dict, pid: int, todo: list[dict]) -> list[dict]:
@@ -289,6 +333,9 @@ class Dedupe:
         thr = self.threshold()
         all_rows: list = []
         for pid in pids:
+            if features.on(SAMPLE_KEY) and pid > 0:
+                async with posts._lock_for(tkey, pid):
+                    res["deleted"] += await self._drop_samples(t, pid)
             rows = self.db.q("SELECT * FROM vp_files WHERE tkey=? AND post=?", (tkey, pid))
             all_rows += rows
             if self.on() and len(rows) > 1:
@@ -359,6 +406,42 @@ class Dedupe:
         except Exception as e:  # noqa: BLE001
             log.info("dedupe alive check %s: %s", chat, e)
             return None
+
+    async def _drop_samples(self, t: dict, pid: int) -> int:
+        """Samples / trailers already in this target: deleted, but only while a full copy of the movie is here too."""
+        tkey, chat = t["key"], t["chat_id"]
+        rows = self.db.q("SELECT f.*, s.name, s.size, s.duration FROM vp_files f JOIN movie_sources s ON s.id=f.source_id "
+                         "WHERE f.tkey=? AND f.post=?", (tkey, pid))
+        if len(rows) < 2:
+            return 0
+        smp = self.samples_among({r["movie_id"] for r in rows})
+        drop = [r for r in rows if r["source_id"] in smp]
+        if not drop:
+            return 0
+        rt = {int(m["id"]): int(m["runtime"] or 0) * 60 for m in self.db.q(
+            f"SELECT id, runtime FROM movies WHERE id IN ({','.join('?' * len({r['movie_id'] for r in drop}))})",
+            tuple({r["movie_id"] for r in drop}))}
+        keep = [r for r in rows if r["source_id"] not in smp and (r["duration"] or 0) >= rt.get(int(r["movie_id"]), 0) * FULL_MIN > 0]
+        if not keep:                                    # the full copy is not in this target: nothing is deleted here
+            return 0
+        drop = [r for r in drop if any(k["movie_id"] == r["movie_id"] for k in keep)]
+        if not drop:
+            return 0
+        gone = await self.delete(chat, [r["msg_id"] for r in drop])
+        n = 0
+        with self.db.batch():
+            for r in drop:
+                if int(r["msg_id"]) not in gone:
+                    continue
+                self.db.x("DELETE FROM vp_files WHERE tkey=? AND source_id=?", (tkey, r["source_id"]), mark_dirty=False)
+                self.db.x("DELETE FROM vault_files WHERE chat_id=? AND msg_id=?", (chat, r["msg_id"]), mark_dirty=False)
+                self.db.x("INSERT INTO dd_log(tkey,chat_id,msg_id,source_id,kept_msg,name,size,reason,at) VALUES(?,?,?,?,?,?,?,?,?)",
+                          (tkey, chat, r["msg_id"], r["source_id"], keep[0]["msg_id"], (r["name"] or "")[:300], int(r["size"] or 0),
+                           "sample", time.time()), mark_dirty=False)
+                n += 1
+        if n:
+            await self._refresh_post(t, pid)
+        return n
 
     async def _refresh_post(self, t: dict, pid: int) -> None:
         posts = self.hub.vault_posts
@@ -437,9 +520,13 @@ class Dedupe:
         if scan_id and sender == scan_id:                  # forwarded by the scanning account (🚀): it edits it, later
             self.queue_caption(chat, int(m.id), new, by="scan")
             return True
+        hb = getattr(self.hub, "helpers", None)
+        helper = hb.client(sender) if hb is not None and sender and sender in hb.ids() else None
         await self._pace_edit(chat)
         try:
-            if bot_id and sender == bot_id:
+            if helper is not None:                     # 2.40.4: a file a helper bot copied - only it may edit it
+                await helper.call("editMessageCaption", chat_id=chat, message_id=int(m.id), caption=new[:1024])
+            elif bot_id and sender == bot_id:
                 await self.hub.tg.call("editMessageCaption", chat_id=chat, message_id=int(m.id), caption=new[:1024])
             elif getattr(m, "out", False):
                 await c.edit_message(ent, m.id, new[:1024], formatting_entities=[])

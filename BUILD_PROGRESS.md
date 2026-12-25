@@ -2,7 +2,7 @@
 
 ## מצב נוכחי
 - גל נוכחי: 10
-- פריט אחרון שנבנה: 2.40.1 (בדיקות שעוברות גם בעדכון מתוך הבוט) / 2.40.0 – בלי כפולים במחסנים (ניקוי הקיימים במקביל לשליחה), כיתובים בלי קישורים, איכות לפי הרזולוציה, מהירות 🐢/⚡/🚀 עם בלם PEER_FLOOD, מריץ לכל מחסן וחבילות לנושאים, העברה בחבילות מחשבון הסריקה, סריקה מלאה במסך אחד (טווחים, takeout), תגיות מבוגרים גמישות
+- פריט אחרון שנבנה: 2.40.5 (תמונות ישר מ-TMDB, ניקוי פטפוטים, דחיסה, ‎/slim) / 2.40.4 (פחות עומס על השרת, באנר אחד לבקשות, דוגמיות לפי האורך, חשבון הסריקה בזמן אמת, בוטים עוזרים, צפייה בטלגרם או בנגן) / 2.40.3 (פוסט לכל עונה, בלי תיוגים, תוכן עניינים בתוך הפוסט, פרקים "ע3 פ41" חוזרים לסדרות, בנייה מחדש של כל המחסנים) / 2.40.2 / 2.40.1 (בדיקות שעוברות גם בעדכון מתוך הבוט) / 2.40.0 – בלי כפולים במחסנים (ניקוי הקיימים במקביל לשליחה), כיתובים בלי קישורים, איכות לפי הרזולוציה, מהירות 🐢/⚡/🚀 עם בלם PEER_FLOOD, מריץ לכל מחסן וחבילות לנושאים, העברה בחבילות מחשבון הסריקה, סריקה מלאה במסך אחד (טווחים, takeout), תגיות מבוגרים גמישות
 - פריט הבא: אין. כל הגלים הושלמו
 
 ## הושלם
@@ -48,6 +48,8 @@
 | panel_prev_next + MANUAL_HE.txt + תיקון updater | 2.29.0 | app/panelnav.py (ב-TG.call), bot._panel_nav, prevNext() ב-index.html, admin-x.js, admin-core.js, updater.allowed, tests/_tree.py | tests/test_panelnav.py + דפדפן + הרצה בתיקיית עדכון מדומה |
 | content_sources + newdefaults + ✨ quick | 2.30.0 | app/sources.py, sources_web.py, newdefaults.py, catalog._build (movies_off, hidden=2), admin_ui a_src*/a_new*, web/core/sources.js, web/core/quick.js, apk_x (push guard), store.health | tests/test_sources.py + דפדפן (w30) + הרצה בתיקיית עדכון מדומה |
 | 2.39.0: ז'אנרים מ-TMDB, מודול מבוגרים, קטלוג מהיר, פוסטים חכמים, שליחת קטלוג, ערוץ ז'אנרים, באנר סריקה | 2.39.0 | movies/tmdb_genres.py, movies/adult.py + adult_seed.py, adult_ui.py, movies/fastpool.py, vp_format.py, vp_stream.py, catalog_send.py, genre_channel.py, scan_select.py, images.py, movies/hesearch.py, v239.py, tools/bench_catalog.py · החלטות: DECISIONS.md | tests/test_v239.py (54) + tools/bench_catalog.py |
+| 2.40.4: פחות עומס, באנר בקשות, דוגמיות, חשבון סריקה חי, בוטים עוזרים, איפה לצפות | 2.40.4 | vault_copy.py (waiting, wake), db.py, perf.py (db_upkeep), requests_banner.py, vault_dedupe.py (samples), tguser/manager.py (ensure_sensitive), scan_select.py (news), helper_bots.py, vault_posts.py (_pick), movies/watch_mode.py, web/movies.html | tests/test_v2404.py (34) |
+| 2.40.5: שרת קל – תמונות ישר מ-TMDB, ניקוי פטפוטים, דחיסה | 2.40.5 | slim.py, images.py, v239.py, perf.py | tests/test_v2405.py |
 | core_native_gate | 2.7.0 | X-App-Version/X-App-Caps, needs_update | AdapterTests |
 
 ## נתקע / דורש אישור

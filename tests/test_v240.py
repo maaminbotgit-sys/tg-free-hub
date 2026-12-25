@@ -850,6 +850,8 @@ class SwitchTests(unittest.TestCase):
             self.assertIn(k, features.CATALOG, k)
             self.assertIn(k, features.LIVE, k)
         self.assertEqual(len(newdefaults.V240_NEW), 12)
+        for k in newdefaults.V2403_NEW:
+            self.assertIn(k, features.LIVE, k)
         self.assertEqual(features.CFG_DEFAULTS["vault_speed"]["preset"], "fast")
 
 

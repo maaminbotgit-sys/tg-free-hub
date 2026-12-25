@@ -32,7 +32,6 @@ INDEXES = [
     ("idx_search_log_ts", "search_log(ts)"), ("idx_search_log_q", "search_log(q)"), ("idx_music_plays_user", "music_plays(user_id, ts)"),
     ("idx_movies_type", "movies(type, hidden)"), ("idx_movies_tmdb", "movies(tmdb_id)"), ("idx_ms_season", "movie_sources(movie_id, season, episode)"),
     ("idx_users_last", "users(last_seen)"), ("idx_users_first", "users(first_seen)"), ("idx_music_status", "music_tracks(status)"),
-    ("idx_tgmsg_chat", "tg_messages(chat_id, msg_id)"),
 ]
 NET_ERRORS = ("network error", "timed out", "timeout", "connection", "502", "503", "504", "bad gateway", "temporarily")
 SIZES = (154, 342, 500, 780)
@@ -545,6 +544,77 @@ class Perf:
                 pass
         return out
 
+    # ================================================================ 2.40.4 db_upkeep
+    VACUUM_META = "db:vacuum:2.40.5"
+    QUIET_HOURS = (3, 6)                    # Israel time: the one-time compaction runs only then
+
+    def _db_size(self) -> int:
+        p = self.hub.s.db_path
+        if p in (":memory:", ""):
+            return 0
+        return sum(os.path.getsize(x) for x in (p, p + "-wal") if os.path.exists(x))
+
+    def _quiet_now(self) -> bool:
+        from .adv import _now_il
+        return self.QUIET_HOURS[0] <= _now_il().hour < self.QUIET_HOURS[1]
+
+    def _optimize(self) -> None:
+        with self.db._lock:
+            self.db.conn.commit()
+            self.db.conn.execute("PRAGMA optimize")
+            self.db.conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+
+    def _vacuum(self) -> None:
+        with self.db._lock:
+            self.db.conn.commit()
+            self.db.conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+            self.db.conn.execute("VACUUM")
+            self.db.conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+
+    async def _say(self, text: str) -> None:
+        v = getattr(self.hub, "vault", None)
+        try:
+            if v is not None and v.ready():
+                await v.news(text, key="dbupkeep")
+            else:
+                await self.hub.notify_admins(text)
+        except Exception:  # noqa: BLE001
+            pass
+
+    async def db_upkeep(self, force: bool = False) -> dict:
+        """Every day: PRAGMA optimize and a WAL checkpoint (both quick). Once, after 2.40.5 cleaned the
+        group chatter (slim.py): VACUUM, so the freed space really goes back to the disk - only in the quiet hours (03:00-06:00) and only when
+        the disk has room for a copy of the database. The bot pauses for those few minutes (it says so in 📣)."""
+        out = {"optimized": False, "vacuumed": False}
+        if force or self.db.meta_get("db:optimize_day", "") != features.today():
+            self.db.meta_set("db:optimize_day", features.today())
+            await asyncio.to_thread(self._optimize)
+            out["optimized"] = True
+        if self.db.meta_get(self.VACUUM_META, "") or self.hub.s.db_path in (":memory:", ""):
+            return out
+        if on("chat_text_cleanup") and not self.db.meta_get("slim:first_done", ""):
+            return out                                       # 2.40.5: first the cleaning, then one compaction
+        if not (force or self._quiet_now()):
+            return out
+        size = self._db_size()
+        gb, _frac = self.disk_free()
+        if gb * 2**30 < size * 1.2 + 2**30:
+            if self.db.meta_get("db:vacuum_warned", "") != features.today():
+                self.db.meta_set("db:vacuum_warned", features.today())
+                await self._say(f"🗜 דחיסת מסד הנתונים נדחתה: אין מספיק מקום פנוי בדיסק ({gb:.1f}GB) לעותק זמני של "
+                                f"{size / 2**30:.1f}GB. אנסה שוב מחר בלילה.")
+            return out
+        await self._say(f"🗜 דוחס את מסד הנתונים ({size / 2**30:.2f}GB) כדי שהמקום שהתפנה יחזור לדיסק. הבוט ייעצר לכמה דקות.")
+        t0 = time.time()
+        await asyncio.to_thread(self._vacuum)
+        after = self._db_size()
+        self.db.meta_set(self.VACUUM_META, str(time.time()))
+        await self._say(f"✅ מסד הנתונים נדחס: {size / 2**30:.2f}GB ← {after / 2**30:.2f}GB "
+                        f"(התפנו {(size - after) / 2**20:,.0f}MB, לקח {int(time.time() - t0)} שניות).")
+        out["vacuumed"] = True
+        out["before"], out["after"] = size, after
+        return out
+
     # ================================================================ the background loop
     async def loop(self) -> None:
         await asyncio.sleep(90 if on("startup_stagger") else 30)
@@ -584,6 +654,8 @@ class Perf:
                 if on("tmp_cleanup_often") and tick % 3 == 0:
                     from . import tmpclean
                     await asyncio.to_thread(tmpclean.sweep, self.hub.s, 3600)
+                if on("db_upkeep"):
+                    await self.db_upkeep()
             except Exception as e:  # noqa: BLE001
                 log.warning("perf loop: %s", e)
             tick += 1

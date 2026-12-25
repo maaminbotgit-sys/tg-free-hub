@@ -120,8 +120,11 @@ def length_text(minutes: int) -> str:
 
 
 def build_caption(m: dict, *, genres: list[str], tags: str, countries: list[str], cast: list[str], overview: str,
-                  collection: str = "", extra_tag: str = "", head_icon: str = "") -> tuple[str, str]:
-    """-> (caption HTML ≤ 1024 visible, overflow overview text or '')."""
+                  collection: str = "", extra_tag: str = "", head_icon: str = "", limit: int = 0,
+                  force_cut: bool = False) -> tuple[str, str]:
+    """-> (caption HTML ≤ limit visible (1024), overflow overview text or ''). 2.40.3: limit leaves room for the table
+    of contents inside the post; force_cut: the overview is cut to fit (or left out), never a message of its own."""
+    cap_max = int(limit) if limit else CAPTION_MAX
     icon = head_icon or ("📺" if m.get("type") == "series" else "🎬")
     first = [f"{icon} <b>{esc(m.get('title'))}</b>"]
     orig = m.get("title_en") or ""
@@ -149,15 +152,17 @@ def build_caption(m: dict, *, genres: list[str], tags: str, countries: list[str]
     if not ov:
         return head, ""
     full = head + "\n\n📖 " + esc(ov)
-    if visible_len(full) <= CAPTION_MAX:
+    if visible_len(full) <= cap_max:
         return full, ""
-    room = CAPTION_MAX - visible_len(head) - len("\n\n📖 ") - 2
-    if room >= 120 and room >= len(ov) * 0.6:                 # most of it fits: cut with "…"
+    room = cap_max - visible_len(head) - len("\n\n📖 ") - 2
+    if (room >= 120 and room >= len(ov) * 0.6) or (force_cut and room >= 60):     # most of it fits: cut with "…"
         cut = ov[:room]
         cut = cut[:cut.rfind(" ")] if " " in cut[room // 2:] else cut
         return head + "\n\n📖 " + esc(cut.rstrip(" ,.;:") + "…"), ""
-    if visible_len(head) > CAPTION_MAX:                       # (never in practice: a very long cast / title)
-        head = head[:CAPTION_MAX - 1] + "…"
+    if visible_len(head) > cap_max:                           # (never in practice: a very long cast / title)
+        head = head[:cap_max - 1] + "…"
+    if force_cut:
+        return head, ""
     return head, "📖 " + esc(ov)                                   # the overview as its own message after the banner
 
 

@@ -990,16 +990,14 @@ async function groupsExtra(host, refInput, q = "") {
   host.replaceChildren(...parts);
 }
 async function openGroup(g, box) {
-  const q = h("input", { class: "field", type: "search", placeholder: "חיפוש בקבוצה…" });
   const list = h("div", { class: "convlog" });
   const load = async () => {
-    const r = await api(`/api/admin/groups/${g.chat_id}/messages?limit=80&q=` + encodeURIComponent(q.value));
+    const r = await api(`/api/admin/groups/${g.chat_id}/messages?limit=80`);
     list.replaceChildren(...(r.messages.length ? r.messages.map((m) => h("div", { class: "gm" },
       h("div", { class: "hint" }, new Date(m.ts * 1000).toLocaleString("he-IL") + " · " + (m.sender_name || m.sender_id || "?")), m.text || "[" + m.kind + "]"))
       : [h("p", { class: "empty" }, "אין הודעות.")]));
   };
-  let t; q.addEventListener("input", () => { clearTimeout(t); t = setTimeout(load, 300); });
-  box.replaceChildren(h("h3", { style: "margin:14px 0 6px" }, g.title || g.chat_id), q, list);
+  box.replaceChildren(h("h3", { style: "margin:14px 0 6px" }, g.title || g.chat_id), list);
   load();
 }
 /* ---------------- shell ---------------- */

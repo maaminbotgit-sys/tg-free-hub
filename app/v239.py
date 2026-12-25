@@ -100,16 +100,6 @@ class Upkeep239:
             out["backfill"] = await self.backfill_genres()
         except Exception as e:  # noqa: BLE001
             log.info("genre backfill: %s", e)
-        im = getattr(self.hub, "images", None)
-        if im is not None and features.on("image_pool"):
-            try:                                          # (ג) the home screen's titles first, then 300 more a round
-                home = [r["id"] for r in self.db.q("SELECT id FROM movies WHERE hidden=0 AND enriched=1 ORDER BY added DESC LIMIT 200")]
-                rest = [r["id"] for r in self.db.q("SELECT id FROM movies WHERE hidden=0 AND enriched=1 ORDER BY id LIMIT 300 OFFSET ?",
-                                                   (int(self.db.meta_get("images:offset", "0") or 0),))]
-                out["images"] = await im.prefetch(home) + await im.prefetch(rest)
-                self.db.meta_set("images:offset", str(int(self.db.meta_get("images:offset", "0") or 0) + len(rest) if rest else 0))
-            except Exception as e:  # noqa: BLE001
-                log.info("images: %s", e)
         try:                                              # (ז.2) the Hebrew search index, in the background
             from .movies import hesearch as HS
             await asyncio.to_thread(HS.ensure, self.db)

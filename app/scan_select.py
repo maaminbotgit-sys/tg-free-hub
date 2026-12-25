@@ -175,9 +175,14 @@ class ScanSelect:
         self.db.meta_set(RUN, json.dumps({"uid": uid, "groups": ids, "full": full, "auto": auto, "at": time.time()}))
         mv = self.hub.movies
 
+        banner = {"last": 0.0}
+
         async def run(job, _d):
             def say(t):
                 job.detail = t
+                if features.on("scan_live_banner") and time.monotonic() - banner["last"] > 15:
+                    banner["last"] = time.monotonic()
+                    self.hub._spawn(self.news(label, t, ids))           # 2.40.4: progress in 📣, edited in place
             try:
                 if auto:
                     rep = await mv.run_all(scan=True, progress=say, groups=ids)
@@ -188,8 +193,31 @@ class ScanSelect:
             finally:
                 if job.status != "cancelled":
                     self.db.meta_set(RUN, "")
+                if features.on("scan_live_banner"):
+                    self.hub._spawn(self.news(label, (job.result or job.detail or "")[:1500], ids, done=True))
         label = ("סריקה מלאה" if full else "סריקת חדשים") + f" · {len(ids)} קבוצות"
         return self.hub.jobs._start("catalog", uid, label, run, heavy=False, lane="catalog")
+
+    async def news(self, label: str, detail: str, ids: list[int], done: bool = False) -> None:
+        """2.40.4 scan_live_banner: the scan's progress in 📣 - every group being read with its percent, real rate and
+        time left - one message edited in place; a new scan starts a new one."""
+        v = getattr(self.hub, "vault", None)
+        if v is None or not v.ready():
+            return
+        names = [{"chat_id": g["chat_id"], "title": g["title"]} for g in self.groups() if g["chat_id"] in set(ids)]
+        live = self.live_lines(names)
+        head = ("✅ " if done else "🔍 ") + label + (" · הסתיימה" if done else "")
+        text = head + ("\n" + detail if detail else "") + ("\n\n" + "\n".join(live) if live and not done else "")
+        sp = getattr(self.hub, "speed", None)
+        if sp is not None and not done:
+            text += f"\n\nמהירות: {sp.label()}" + (" · מצב ייצוא" if sp.takeout_ok() else "")
+        try:
+            await v.news(text[:3900], key=f"scan:{int(self.db.meta_get('scan:banner_n', '0') or 0)}",
+                         markup=None if done else {"inline_keyboard": [[{"text": "🔍 פתיחת הסריקה", "callback_data": "ss:pm"}]]})
+            if done:
+                self.db.meta_set("scan:banner_n", str(int(self.db.meta_get("scan:banner_n", "0") or 0) + 1))
+        except Exception:  # noqa: BLE001
+            pass
 
     def resume(self) -> bool:
         raw = self.db.meta_get(RUN, "")
@@ -207,6 +235,10 @@ class ScanSelect:
     async def callback(self, uid: int, chat: int, data: str, cb_id: str, msg_id: int | None) -> None:
         tg = self.hub.tg
         p = data.split(":")
+        if len(p) > 1 and p[1] == "pm":                     # 2.40.4: from 📣 / the storage banner: the screen in private
+            await tg.call("answerCallbackQuery", callback_query_id=cb_id,
+                          **({} if chat == uid else {"text": "שלחתי לך את מסך הסריקה בפרטי"}))
+            return await self.screen(uid)
         act = p[1] if len(p) > 1 else ""
         page = int(p[-1]) if p[-1].isdigit() else 0
         if act == "t" and len(p) > 2:

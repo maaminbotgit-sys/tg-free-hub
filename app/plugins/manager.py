@@ -33,7 +33,7 @@ RESERVED_COMMANDS = {
     "start", "help", "reset", "search", "ai", "video", "dl", "clip", "jobs", "cancel", "providers", "addkey",
     "addprovider", "setmodel", "testai", "backup", "restore", "upgrade", "addcode", "versions", "rollback",
     "version", "check", "menu", "admin", "routing", "usage", "setprice", "setlimit", "settier", "addlitellm",
-    "history", "forgetme", "tguser", "setsession", "groups", "syncgroup", "groupstats", "groupsearch", "groupexport",
+    "history", "forgetme", "tguser", "setsession", "groups", "syncgroup", "groupstats", "groupexport",
     "forgetgroup", "doctor", "phone", "stop", "phonelog", "phonemode", "setvision",
 }
 

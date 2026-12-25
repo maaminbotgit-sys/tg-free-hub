@@ -1,26 +1,25 @@
-"""2.39.0 (section ג): posters, backdrops and logos of every title, fast.
+"""Pictures of titles (posters, backdrops, logos) for the posts the bot builds. 2.40.5: read straight from TMDB.
 
-* One details call per title already brings poster_path / backdrop_path / the best logo (append_to_response=images,
-  include_image_language=he,en,null) - no extra request (movies.tmdb.TMDB.details).
-* This pool downloads the pictures: about 16 at once (SPEED_IMAGES), kept on disk as WebP (Pillow), asked again with
-  If-None-Match / ETag, and only what is missing. Titles of the home screen first (a priority queue), the rest in the
-  background, with a counter "X/Y תמונות".
+* The movies app loads its pictures from TMDB by itself (phone_direct_images); they never pass through the server.
+* The bot needs the bytes only for the moment it draws a banner. Nothing is downloaded ahead and nothing is written to
+  the disk (2.39.0 - 2.40.4 kept every picture of the catalog in data/imgcache; slim.py deletes that folder).
+* image_pool: the last pictures used stay in memory for a few minutes, up to MEM_MB (a season's posts share a backdrop).
 * A 429 from the image CDN waits exactly Retry-After and slows the pool down (token bucket).
-* Pictures the bot uploaded to Telegram are sent again by their file_id (tg_file_ids, see vp_stream.send_photo).
+* Banners the bot uploaded to Telegram are sent again by their file_id (tg_file_ids, see vp_stream.send_photo).
 """
 from __future__ import annotations
 
 import asyncio
-import hashlib
-import io
 import logging
-import os
 import time
+from collections import OrderedDict
 
+from . import features
 from .movies.fastpool import TokenBucket, speed
 
 log = logging.getLogger("images")
-TTL = 30 * 86400
+MEM_MB = 24
+MEM_TTL = 900
 
 
 class ImagePool:
@@ -30,31 +29,35 @@ class ImagePool:
         self._sem: asyncio.Semaphore | None = None
         self.bucket = TokenBucket(60.0, burst=30)
         self.done = 0
-        self.total = 0
         self.fail: dict[str, float] = {}
         self.hits_429 = 0
+        self._mem: OrderedDict[str, tuple[float, bytes]] = OrderedDict()
+        self._mem_bytes = 0
 
-    def dir(self) -> str:
-        if self.db.path == ":memory:":
-            if not getattr(self, "_tmp", ""):
-                import tempfile
-                self._tmp = tempfile.mkdtemp(prefix="imgcache-")
-            return self._tmp
-        d = os.path.join(os.path.dirname(os.path.abspath(self.db.path)), "imgcache")
-        os.makedirs(d, exist_ok=True)
-        return d
-
-    def _paths(self, url: str) -> tuple[str, str]:
-        k = hashlib.sha1(url.encode()).hexdigest()
-        return os.path.join(self.dir(), k + ".webp"), os.path.join(self.dir(), k + ".etag")
+    # ---- the few pictures that were just used
+    def _drop(self, url: str) -> None:
+        _t, b = self._mem.pop(url)
+        self._mem_bytes -= len(b)
 
     def cached(self, url: str) -> bytes | None:
-        p, _e = self._paths(url)
-        try:
-            with open(p, "rb") as f:
-                return f.read()
-        except OSError:
+        hit = self._mem.get(url)
+        if hit is None:
             return None
+        if time.time() - hit[0] > MEM_TTL:
+            self._drop(url)
+            return None
+        self._mem.move_to_end(url)
+        return hit[1]
+
+    def _keep(self, url: str, data: bytes) -> None:
+        if not features.on("image_pool") or len(data) > MEM_MB * 2**20:
+            return
+        if url in self._mem:
+            self._drop(url)
+        self._mem[url] = (time.time(), data)
+        self._mem_bytes += len(data)
+        while self._mem_bytes > MEM_MB * 2**20:
+            self._drop(next(iter(self._mem)))
 
     def _sem_(self) -> asyncio.Semaphore:
         loop = asyncio.get_running_loop()
@@ -63,34 +66,25 @@ class ImagePool:
         return self._sem
 
     async def fetch(self, url: str, keep_png: bool = False) -> bytes | None:
-        """The picture's bytes (from the disk cache when fresh). Logos keep their transparency (PNG -> WebP lossless)."""
+        """The picture's bytes as TMDB sends them (a logo is a PNG and keeps its transparency)."""
         if not url:
             return None
-        p, e = self._paths(url)
-        try:
-            fresh = time.time() - os.path.getmtime(p) < TTL
-        except OSError:
-            fresh = False
-        if fresh:
-            return self.cached(url)
+        hit = self.cached(url)
+        if hit is not None:
+            return hit
         if self.fail.get(url, 0) > time.time():
-            return self.cached(url)
-        etag = ""
-        try:
-            with open(e) as f:
-                etag = f.read().strip()
-        except OSError:
-            pass
+            return None
         client = self.hub.router.client
+        code, r = 0, None
         async with self._sem_():
             for attempt in range(4):
                 await self.bucket.acquire()
                 try:
-                    r = await client.get(url, headers={"If-None-Match": etag} if etag and os.path.exists(p) else {}, timeout=30)
+                    r = await client.get(url, timeout=30)
                 except Exception as ex:  # noqa: BLE001
                     log.info("image %s: %s", url[-40:], ex)
-                    self.fail[url] = time.time() + 600
-                    return self.cached(url)
+                    self._failed(url, 600)
+                    return None
                 code = getattr(r, "status_code", 0)
                 if code == 429:
                     self.hits_429 += 1
@@ -101,58 +95,19 @@ class ImagePool:
                     await asyncio.sleep(self.bucket.too_many(ra or 2.0 * (attempt + 1)))
                     continue
                 break
-        if code == 304:
-            try:
-                os.utime(p)
-            except OSError:
-                pass
-            return self.cached(url)
-        if code != 200:
-            self.fail[url] = time.time() + 3600
-            return self.cached(url)
-        data = getattr(r, "content", b"") or b""
-        out = await asyncio.to_thread(to_webp, data, "logo" in url or url.endswith(".png") or keep_png)
-        try:
-            with open(p, "wb") as f:
-                f.write(out)
-            tag = (getattr(r, "headers", {}) or {}).get("etag") or ""
-            if tag:
-                with open(e, "w") as f:
-                    f.write(tag)
-        except OSError:
-            pass
+        data = (getattr(r, "content", b"") or b"") if code == 200 else b""
+        if not data:
+            self._failed(url, 600 if code == 429 else 3600)
+            return None
+        self._keep(url, data)
         self.done += 1
-        return out
+        return data
 
-    async def prefetch(self, mids: list[int], size: str = "w500") -> int:
-        """Posters / backdrops / logos of these titles that are not on disk yet (the home screen's first)."""
-        from .movies.tmdb import img
-        urls = []
-        for i in range(0, len(mids), 500):
-            part = mids[i:i + 500]
-            for r in self.db.q(f"SELECT poster, backdrop, logo FROM movies WHERE id IN ({','.join('?' * len(part))})", tuple(part)):
-                for path, sz in ((r["poster"], size), (r["backdrop"], "w1280"), (r["logo"], "w500")):
-                    if path:
-                        u = img(path, sz)
-                        if not os.path.exists(self._paths(u)[0]):
-                            urls.append(u)
-        self.total += len(urls)
-        await asyncio.gather(*(self.fetch(u) for u in urls))
-        return len(urls)
+    def _failed(self, url: str, wait: float) -> None:
+        now = time.time()
+        if len(self.fail) > 5000:
+            self.fail = {u: t for u, t in self.fail.items() if t > now}
+        self.fail[url] = now + wait
 
     def counter(self) -> str:
-        return f"{self.done:,}/{max(self.total, self.done):,} תמונות"
-
-
-def to_webp(data: bytes, lossless: bool = False) -> bytes:
-    try:
-        from PIL import Image
-        im = Image.open(io.BytesIO(data))
-        im.load()
-        if im.mode not in ("RGB", "RGBA"):
-            im = im.convert("RGBA" if "A" in im.getbands() or im.mode == "P" else "RGB")
-        b = io.BytesIO()
-        im.save(b, "WEBP", quality=85, lossless=lossless, method=4)
-        return b.getvalue()
-    except Exception:  # noqa: BLE001 - a picture Pillow cannot read: kept as it came
-        return data
+        return f"נקראו {self.done:,} ישר מ-TMDB מאז ההפעלה, 0 שמורות בשרת"

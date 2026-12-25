@@ -2,7 +2,6 @@
 import csv
 import io
 import json
-import re
 import time
 
 from ..db import DB
@@ -88,31 +87,9 @@ def group(db: DB, chat_id: int) -> dict | None:
 
 
 def messages(db: DB, chat_id: int, after_id: int = 0, limit: int = 100, q: str = "") -> list[dict]:
+    """Chronological, paginated. 2.40.4: no text search here any more (its index was removed); q is ignored."""
     limit = min(max(limit, 1), 1000)
-    if q:
-        match = _fts(q)
-        if not match:
-            return []
-        rows = db.q("SELECT m.* FROM tg_messages_fts f JOIN tg_messages m ON m.rowid=f.rowid "
-                    "WHERE tg_messages_fts MATCH ? AND m.chat_id=? AND m.msg_id>? ORDER BY m.msg_id LIMIT ?",
-                    (match, chat_id, after_id, limit))
-    else:
-        rows = db.q("SELECT * FROM tg_messages WHERE chat_id=? AND msg_id>? ORDER BY msg_id LIMIT ?",
-                    (chat_id, after_id, limit))
-    return [dict(r) for r in rows]
-
-
-def _fts(q: str) -> str:
-    return " ".join(f'"{t}"*' for t in re.findall(r"\w+", q, re.UNICODE)[:8])
-
-
-def search_all(db: DB, q: str, limit: int = 15) -> list[dict]:
-    match = _fts(q)
-    if not match:
-        return []
-    rows = db.q("SELECT m.*, g.title FROM tg_messages_fts f JOIN tg_messages m ON m.rowid=f.rowid "
-                "LEFT JOIN tg_groups g ON g.chat_id=m.chat_id WHERE tg_messages_fts MATCH ? "
-                "ORDER BY bm25(tg_messages_fts) LIMIT ?", (match, limit))
+    rows = db.q("SELECT * FROM tg_messages WHERE chat_id=? AND msg_id>? ORDER BY msg_id LIMIT ?", (chat_id, after_id, limit))
     return [dict(r) for r in rows]
 
 

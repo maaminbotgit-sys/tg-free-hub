@@ -143,15 +143,8 @@ CREATE TABLE IF NOT EXISTS tg_messages(
   PRIMARY KEY(chat_id, msg_id)
 );
 CREATE INDEX IF NOT EXISTS idx_tgm_ts ON tg_messages(chat_id, ts);
-CREATE VIRTUAL TABLE IF NOT EXISTS tg_messages_fts USING fts5(
-  text, content='tg_messages', content_rowid='rowid', tokenize='unicode61'
-);
-CREATE TRIGGER IF NOT EXISTS tgm_ai AFTER INSERT ON tg_messages BEGIN
-  INSERT INTO tg_messages_fts(rowid, text) VALUES (new.rowid, new.text);
-END;
-CREATE TRIGGER IF NOT EXISTS tgm_ad AFTER DELETE ON tg_messages BEGIN
-  INSERT INTO tg_messages_fts(tg_messages_fts, rowid, text) VALUES('delete', old.rowid, old.text);
-END;
+-- 2.40.4: the full-text index of the scanned messages (tg_messages_fts) is gone with /groupsearch and the search box
+-- inside a group: it was the biggest index on the disk and slowed every scan. Dropped in DB._migrate.
 CREATE TABLE IF NOT EXISTS movies(           -- קטלוג הסרטים והסדרות (נבנה מהקבוצות ומהספרייה)
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   key TEXT UNIQUE NOT NULL,                  -- type:normalized-title[:year]
@@ -392,7 +385,8 @@ def _sql_functions(conn) -> None:
 
 
 PRAGMAS = ("PRAGMA synchronous=NORMAL", "PRAGMA cache_size=-65536", "PRAGMA temp_store=MEMORY",
-           "PRAGMA mmap_size=268435456", "PRAGMA busy_timeout=10000")
+           "PRAGMA mmap_size=268435456", "PRAGMA busy_timeout=10000",
+           "PRAGMA journal_size_limit=67108864")      # 2.40.4: the WAL file is cut back to 64MB after each checkpoint
 
 
 class DB:
@@ -430,6 +424,8 @@ class DB:
                 if col == "vision":   # providers that already exist: the well-known multimodal ones
                     self.conn.execute("UPDATE providers SET vision=1 WHERE type IN ('gemini','anthropic') OR name='openai'")
         # file details of group messages (name, size, type, length) - needed by the movie catalog
+        for ddl in ("DROP TRIGGER IF EXISTS tgm_ai", "DROP TRIGGER IF EXISTS tgm_ad", "DROP TABLE IF EXISTS tg_messages_fts"):
+            self.conn.execute(ddl)                     # 2.40.4: no full-text index on the scanned messages any more
         have = {r["name"] for r in self.conn.execute("PRAGMA table_info(tg_messages)")}
         for col, ddl in (("file_name", "TEXT NOT NULL DEFAULT ''"), ("size", "INTEGER NOT NULL DEFAULT 0"),
                          ("mime", "TEXT NOT NULL DEFAULT ''"), ("duration", "INTEGER NOT NULL DEFAULT 0"),

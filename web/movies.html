@@ -669,7 +669,7 @@ const ME = { data: null };
 async function loadMe() { try { ME.data = await api("/api/movies/me"); } catch { ME.data = null; } syncMeBtn(); return ME.data; }
 function syncMeBtn() {
   const b = $("#meBtn"); if (!b) return;
-  const any = ["my_list", "send_history", "watch_time_stats", "year_in_review", "kids_mode", "shared_watchlist", "movie_requests", "resend_last"].some(fon)
+  const any = ["my_list", "send_history", "watch_time_stats", "year_in_review", "kids_mode", "shared_watchlist", "movie_requests", "resend_last", "watch_choice"].some(fon)
     || !!(window.UX && UX.settings(document.createElement("div"), null, true));
   b.classList.toggle("hidden", !any);
   if (any && !b.childNodes.length) b.append(icon("users"));
@@ -818,6 +818,19 @@ async function openMe() {
   if (d.stats) body.append(h("div", { class: "facts" }, h("span", { class: "fact" }, `השבוע: ${d.stats.week_files} קבצים · ~${d.stats.week_hours} שעות`), h("span", { class: "fact" }, `החודש: ~${d.stats.month_hours} שעות`)), h("p", { class: "note", style: "margin:0" }, "הערכה לפי אורך הקבצים שנשלחו."));
   if (fon("year_in_review")) body.append(h("button", { class: "btn ghost block", onclick: async () => { try { const y = await api("/api/movies/year-review"); toast(`${y.year}: ${y.titles} כותרים, ~${y.hours} שעות` + (y.top_genre ? `, הכי הרבה ${y.top_genre}` : "")); } catch (e) { toast(e.message); } } }, "🗓 הסיכום השנתי שלי"));
   if (fon("resend_last")) body.append(h("button", { class: "btn ghost block", onclick: async () => { try { await api("/api/movies/resend-last", { method: "POST" }); toast("נשלח שוב לצ'אט"); } catch (e) { toast(e.message); } } }, "🔁 שלח שוב את הקובץ האחרון"));
+  if (fon("watch_choice")) {
+    const opts = [["auto", "אוטומטי"], ["telegram", "טלגרם"]].concat(hasPlayer() ? [["player", "האפליקציה"]] : []);
+    const hint = h("p", { class: "note", style: "margin:6px 0 0" });
+    const explain = (v) => hint.replaceChildren(v === "telegram" ? "כל קובץ נשלח לצ'אט עם הבוט ונפתח בנגן של טלגרם."
+      : v === "player" ? "כל קובץ נפתח בנגן של האפליקציה, עם כתוביות, חיפוש כתוביות, מהירות והמשך מאיפה שעצרתם."
+      : "קובץ שלא צריך כתוביות (בעברית, מדובב או מתורגם בתוך התמונה) נפתח בנגן של טלגרם. כל השאר נפתחים בנגן של האפליקציה, עם הכתוביות.");
+    const cur = d.watch || "auto";
+    explain(cur);
+    body.append(h("div", {}, h("b", {}, "▶️ איפה לצפות"), seg(opts, cur, async (v) => {
+      try { await api("/api/movies/watchmode", { method: "POST", body: { mode: v } }); if (ME.data) ME.data.watch = v; explain(v); toast("נשמר"); }
+      catch (e) { toast(e.message); }
+    }, "איפה לצפות"), hint));
+  }
   if (fon("kids_mode")) {
     const bands = fon("kids_age_groups") ? [["", "כבוי"], ["0-4", "0-4"], ["5-8", "5-8"], ["9-12", "9-12"]] : [["", "כבוי"], ["on", "פעיל"]];
     body.append(h("div", {}, h("b", {}, "🧸 מצב ילדים"), seg(bands, d.kids || "", async (v) => { try { await api("/api/movies/kids", { method: "POST", body: { band: v } }); state.home = null; toast(v ? "מצב ילדים פעיל" : "מצב ילדים כבוי"); } catch (e) { toast(e.message); } }, "מצב ילדים")));
@@ -1551,7 +1564,7 @@ function drawItem(it, id = it.id) {
       s.minutes ? `${s.minutes} דק׳` : null, s.where, ...(s.tags || [])]))),
     h("div", { class: "acts" },
       fon("report_broken_file") ? h("button", { class: "icon-btn", "aria-label": "הקובץ לא עובד", title: "הקובץ לא עובד", onclick: () => reportFile(s) }, "⚠️") : null,
-      fon("stream_api") && window.Player ? h("button", { class: "send watch", "aria-label": `צפייה בלי להוריד: ${s.label}`, title: "צפייה", onclick: () => watch(s.id) }, icon("play")) : null,
+      watchBtn(s),
       sendIcon(s)));
   let seasonBar = null;
   if (it.type === "series" && it.seasons.length) {
@@ -1594,6 +1607,38 @@ function drawItem(it, id = it.id) {
   if (it.genre_info && it.genre_info.guessed && state.home && state.home.is_admin) toast("הז'אנר של הכותר הזה נוחש. אפשר לאשר או לתקן בתחתית המסך.");
   moreFor(it, moreBox);
   if (!location.hash.includes("m=" + it.id)) history.replaceState(null, "", "#m=" + it.id);
+}
+/* 2.40.4 watch_choice: Telegram's own player for a file that needs no subtitles, the app's player for the rest
+   (each user can pick one of them for everything, in "האזור שלי") */
+const hasPlayer = () => fon("stream_api") && !!window.Player;
+function watchRoute(s) {
+  if (!fon("watch_choice")) return hasPlayer() ? "player" : "";
+  const mode = (ME.data && ME.data.watch) || "auto";
+  if (mode === "player" && hasPlayer()) return "player";
+  if (mode === "telegram" || !hasPlayer()) return "telegram";
+  return s.tg ? "telegram" : "player";
+}
+function watchBtn(s) {
+  const route = watchRoute(s);
+  if (!route) return null;
+  const label = route === "telegram" ? "צפייה בנגן של טלגרם" : "צפייה בנגן של האפליקציה";
+  return h("button", { class: "send watch", "aria-label": `${label}: ${s.label}`, title: label,
+    onclick: (e) => route === "telegram" ? watchInTelegram(s, e.currentTarget) : watch(s.id) }, icon("play"));
+}
+async function watchInTelegram(s, btn) {
+  tap();
+  const keep = btn ? [...btn.childNodes] : null;
+  if (btn) { btn.disabled = true; btn.setAttribute("aria-busy", "true"); btn.replaceChildren(h("span", { class: "spin", "aria-hidden": "true" })); }
+  try {
+    await api("/api/movies/send", { method: "POST", body: { source_id: s.id } });
+    haptic("success");
+    const alt = hasPlayer() ? { label: "בנגן של האפליקציה", run: () => watch(s.id) } : null;
+    if (window.UX) UX.toast("נשלח לצ'אט עם הבוט. לוחצים על הקובץ והוא נפתח בנגן של טלגרם", alt ? { action: alt } : undefined);
+    else toast("נשלח לצ'אט עם הבוט. לוחצים על הקובץ והוא נפתח בנגן של טלגרם");
+    const b = await botName();
+    if (b) setTimeout(() => { try { tg && tg.openTelegramLink ? tg.openTelegramLink("https://t.me/" + b) : window.open("https://t.me/" + b, "_blank"); } catch {} }, 900);
+  } catch (e) { haptic("error"); toast(e.message); }
+  finally { if (btn) { btn.replaceChildren(...keep); btn.disabled = false; btn.removeAttribute("aria-busy"); } }
 }
 /* 2.33.0 stream_api: watching without downloading, in the app's own player */
 function watch(sid) {

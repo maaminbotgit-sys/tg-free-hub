@@ -94,6 +94,10 @@ class Hub:
         from .vault_dedupe import Dedupe
         self.speed = Speed(self)                         # 2.40.0 vault_speed: 🐢 / ⚡ / 🚀 and the PEER_FLOOD brake
         self.dedupe = Dedupe(self)                       # 2.40.0: twins never sent, old ones cleaned, captions without links
+        from .helper_bots import HelperBots
+        self.helpers = HelperBots(self)                  # 2.40.4: more bots the main bot sends copies through
+        from .vault_relayout import Relayout
+        self.relayout = Relayout(self)                   # 2.40.3: a post per season, no replies - old posts rebuilt
         from .movies.tmdb_genres import GenreSync
         from .movies.adult import Adult
         self.genre_sync = GenreSync(self)                # 2.39.0 (a): every TMDB genre, kept up to date by the bot
@@ -107,7 +111,9 @@ class Hub:
         self.scan_select = ScanSelect(self)              # 2.39.0 (ו): choosing groups for a full scan
         self.v239 = Upkeep239(self)                      # 2.39.0: genres daily, adult weekly, backfill, resumes
         from .images import ImagePool
-        self.images = ImagePool(self)                    # 2.39.0 (ג): posters, backdrops, logos: 16 at once, WebP, ETag
+        self.images = ImagePool(self)                    # 2.40.5: posters, backdrops, logos read straight from TMDB
+        from .slim import Slim
+        self.slim = Slim(self)                           # 2.40.5: no kept pictures, no group chatter, a small database
         from .identify import Identify
         self.ident = Identify(self)                      # 2.35.0: which movie is this picture / video from
         self.updater = Updater(self)
@@ -172,7 +178,10 @@ class Hub:
         self.router.task_hook = self.aix.task_model
         self.core.policy.override_hook = self._override
         self.router.on_cooldown = lambda prov, secs, err: self._spawn(self.community.key_cooldown(prov, secs, err))
-        self.movies.personal.on_request = lambda uid, q: self._spawn(self.community.on_request(uid, q))
+        from .requests_banner import RequestsBanner
+        self.requests_banner = RequestsBanner(self)      # 2.40.4: every request in one banner
+        self.movies.personal.on_request = lambda uid, q: self._spawn(
+            self.requests_banner.post() if self.requests_banner.on() else self.community.on_request(uid, q))
         try:                                             # 2.30.0: waves 9 and 10 on by default (once, never over an admin's choice)
             from .newdefaults import apply as _new_defaults
             _new_defaults(self)

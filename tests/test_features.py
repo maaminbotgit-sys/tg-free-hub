@@ -366,14 +366,14 @@ class StoreAndManagerTests(unittest.TestCase):
         self.assertEqual((stats2.stored, g2["total"], stats2.first_id), (5, 30, 26))   # only the new ones are fetched
         self.assertEqual(len(tgstore.messages(self.hub.db, cid, limit=1000)), 30)
         self.assertEqual(tgstore.messages(self.hub.db, cid, after_id=28)[0]["msg_id"], 29)   # pagination
-        hits = tgstore.search_all(self.hub.db, "הודעה 17")
-        self.assertTrue(any(h["msg_id"] == 17 for h in hits))
+        self.assertFalse(hasattr(tgstore, "search_all"))                         # 2.40.4: the text search is gone
+        self.assertFalse(self.hub.db.one("SELECT 1 FROM sqlite_master WHERE name='tg_messages_fts'"))
         name, data = tgstore.export(self.hub.db, cid, "csv")
         self.assertTrue(data.startswith(b"\xef\xbb\xbf") and "הודעה 3".encode() in data)
         self.assertEqual(json.loads(tgstore.export(self.hub.db, cid, "json")[1])[0]["msg_id"], 1)
         self.assertEqual(tgstore.top_senders(self.hub.db, cid)[0]["n"], 30)
         self.assertEqual(tgstore.forget(self.hub.db, cid), 30)
-        self.assertEqual(tgstore.search_all(self.hub.db, "הודעה"), [])
+        self.assertEqual(tgstore.messages(self.hub.db, cid), [])
 
     def test_sync_job_notifies_admin_with_summary(self):
         async def go():

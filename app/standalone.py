@@ -14,7 +14,7 @@ from .hub import Hub
 from .jobs import Jobs
 from .polling import poll_loop, setup_commands
 from .telegram import TG
-from . import tmpclean
+from . import features, tmpclean
 from .upkeep import apk_loop, catalog_loop, startup_models
 
 log = logging.getLogger("standalone")
@@ -45,6 +45,8 @@ async def main() -> None:
         log.info("bot @%s is running (polling). Ctrl+C to stop.", me.get("username"))
         admin = sorted(s.admin_ids)[0]
         asyncio.create_task(hub.tguser.resume_live())
+        if features.on("scan_account_live") and hub.g2.scan_user.configured():
+            asyncio.create_task(hub.g2.scan_user.resume_live())
         asyncio.create_task(bot.remote.announce_restart())
         asyncio.create_task(hub.cards.orphans())           # cards that were live before the restart say so
         asyncio.create_task(hub.tguser.autosync(admin))      # scans TG_SYNC_GROUPS in the background

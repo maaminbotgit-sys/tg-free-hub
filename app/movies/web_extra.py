@@ -9,6 +9,7 @@ from pydantic import BaseModel
 from .. import features
 from .personal import MOODS, browse_where
 from . import genres as G
+from . import watch_mode
 
 
 class MarkReq(BaseModel):
@@ -31,6 +32,10 @@ class ReportReq(BaseModel):
 
 class KidsReq(BaseModel):
     band: str = ""
+
+
+class WatchReq(BaseModel):
+    mode: str = "auto"
 
 
 class ListReq(BaseModel):
@@ -77,6 +82,8 @@ def register(app, hub_of, current_user, admin_user) -> None:
                "tonight": features.on("tonight_picker"), "random": features.on("random_movie")}
         if features.on("watch_time_stats"):
             out["stats"] = p.stats(user["id"])
+        if watch_mode.on():
+            out["watch"] = watch_mode.get(hub_of(request).db, user["id"])     # 2.40.4
         return out
 
     @app.get("/api/movies/item/{mid}/more")
@@ -200,6 +207,14 @@ def register(app, hub_of, current_user, admin_user) -> None:
     async def mv_kids(body: KidsReq, request: Request, user: dict = Depends(current_user)):
         try:
             return {"band": P(request).set_kids(user["id"], body.band)}
+        except ValueError as e:
+            bad(e)
+
+    @app.post("/api/movies/watchmode")
+    async def mv_watchmode(body: WatchReq, request: Request, user: dict = Depends(current_user)):
+        """2.40.4 watch_choice: auto / telegram / player."""
+        try:
+            return {"mode": watch_mode.put(hub_of(request).db, user["id"], body.mode)}
         except ValueError as e:
             bad(e)
 

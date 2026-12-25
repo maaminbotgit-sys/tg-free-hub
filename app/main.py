@@ -214,7 +214,9 @@ def create_app(settings: Settings | None = None, client: httpx.AsyncClient | Non
             bg.append(asyncio.create_task(later(hub.g2.loop())))      # 2.32.0: slow joins, dead groups
             bg.append(asyncio.create_task(later(hub.vault_copy.loop())))   # 2.34.0: posts and copies into the storage group
             bg.append(asyncio.create_task(later(hub.dedupe.loop())))       # 2.40.0: twins and links cleaned, next to sending
+            bg.append(asyncio.create_task(later(hub.relayout.loop())))     # 2.40.3: episodes back to series, posts rebuilt
             bg.append(asyncio.create_task(later(hub.v239.loop())))         # 2.39.0: genres, adult, backfill, resumes
+            bg.append(asyncio.create_task(later(hub.slim.loop())))         # 2.40.5: old pictures and group chatter are deleted
             bg.append(asyncio.create_task(hub.perf.loop()))          # wave 8 B: guards, file checks, cache prune
             bg.append(asyncio.create_task(hub.more.loop()))          # wave 7 C: scheduled broadcasts
             bg.append(asyncio.create_task(hub.aix.loop()))           # wave 8 A: weekly digests, night mood tags
@@ -227,6 +229,8 @@ def create_app(settings: Settings | None = None, client: httpx.AsyncClient | Non
             bg.append(asyncio.create_task(hub.selfsync.loop()))
         if s.admin_ids:
             bg.append(asyncio.create_task(hub.tguser.resume_live()))
+            if features.on("scan_account_live") and hub.g2.scan_user.configured():     # 2.40.4: new files the second it
+                bg.append(asyncio.create_task(hub.g2.scan_user.resume_live()))        # is posted, from its groups too
             bg.append(asyncio.create_task(app.state.bot.remote.announce_restart()))
             bg.append(asyncio.create_task(hub.cards.orphans()))     # cards that were live before the restart
             bg.append(asyncio.create_task(later(hub.tguser.autosync(sorted(s.admin_ids)[0]))))
@@ -975,10 +979,10 @@ def create_app(settings: Settings | None = None, client: httpx.AsyncClient | Non
         return {"configured": hub.tguser.configured(), "groups": tgstore.groups(hub.db)}
 
     @app.get("/api/admin/groups/{chat_id}/messages")
-    async def group_messages(chat_id: int, request: Request, after_id: int = 0, limit: int = 100, q: str = "",
+    async def group_messages(chat_id: int, request: Request, after_id: int = 0, limit: int = 100,
                              user: dict = Depends(admin_user)):
         """Chronological, paginated: pass the last msg_id you received as after_id to get the next page."""
-        return {"messages": tgstore.messages(hub_of(request).db, chat_id, after_id, limit, q)}
+        return {"messages": tgstore.messages(hub_of(request).db, chat_id, after_id, limit)}
 
     @app.post("/api/admin/groups/sync")
     async def group_sync(body: DownloadReq, request: Request, user: dict = Depends(admin_user)):

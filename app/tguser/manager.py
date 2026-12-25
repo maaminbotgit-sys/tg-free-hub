@@ -580,7 +580,7 @@ class TgUser:
                 if chat_id in self.live_chats and event.message and not (gx and gx.paused(chat_id)):
                     msg = normalize_message(event.message, chat_id)
                     store.insert_batch(self.hub.db, chat_id, [msg])
-                    if gx:
+                    if gx and self is getattr(self.hub, "tguser", None):        # forward rules: the personal account only
                         await gx.on_new_message(chat_id, event.message, msg)      # channel_forward_rules
                     g2 = getattr(self.hub, "g2", None)
                     if g2 is not None:
@@ -591,10 +591,46 @@ class TgUser:
         self._live_handler = on_new
         c.add_event_handler(on_new, events.NewMessage(chats=list(self.live_chats)))
 
+    async def ensure_sensitive(self) -> bool:
+        """2.40.4 account_sensitive: Telegram's own setting "show sensitive content" turned on for this account (once), so
+        groups that Telegram hides on phones or marks as sensitive can be read too. Only where Telegram allows the
+        change; groups blocked for everyone stay blocked. -> True when it is on."""
+        from .. import features as _f
+        if not _f.on("account_sensitive") or not self.configured():
+            return False
+        mk = f"{self.meta_key}:sensitive"
+        state = self.hub.db.meta_get(mk, "")
+        if state == "on":
+            return True
+        if state == "no" and time.time() - float(self.hub.db.meta_get(mk + ":at", "0") or 0) < 7 * 86400:
+            return False
+        try:
+            from telethon.tl.functions.account import GetContentSettingsRequest, SetContentSettingsRequest
+        except ImportError:
+            return False
+        try:
+            c = await self.client()
+            st = await c(GetContentSettingsRequest())
+            if getattr(st, "sensitive_enabled", False):
+                self.hub.db.meta_set(mk, "on")
+                return True
+            if not getattr(st, "sensitive_can_change", False):
+                self.hub.db.meta_set(mk, "no")
+                self.hub.db.meta_set(mk + ":at", str(time.time()))
+                return False
+            await c(SetContentSettingsRequest(sensitive_enabled=True))
+            self.hub.db.meta_set(mk, "on")
+            log.info("sensitive content turned on for %s", self.meta_key)
+            return True
+        except Exception as e:  # noqa: BLE001 - tried again next start
+            log.info("sensitive content (%s): %s", self.meta_key, e)
+            return False
+
     async def resume_live(self) -> None:
         """After a restart: keep every already-synced group current again."""
         if not self.configured():
             return
+        await self.ensure_sensitive()
         ids = {g["chat_id"] for g in store.groups(self.hub.db)}
         g2 = getattr(self.hub, "g2", None)
         if g2 is not None:

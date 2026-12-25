@@ -246,6 +246,8 @@ class Vault:
             row2.append({"text": "🧹 ניקוי כפולים", "callback_data": "dd:show"})
         if row2:
             rows.append(row2)
+        if features.on("scan_live_banner") and features.on("scan_select"):              # 2.40.4
+            rows.append([{"text": "🔍 סריקה מלאה", "callback_data": "ss:pm"}])
         return rows
 
     async def control_message(self, pin: bool = False, extra: str = "") -> int | None:

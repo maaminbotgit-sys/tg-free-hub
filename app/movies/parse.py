@@ -21,6 +21,10 @@ _SXE = re.compile(r"(?<![a-z0-9])s(\d{1,2})[ ._-]?e(\d{1,3})(?![0-9])", re.I)
 _NXN = re.compile(r"(?<![\d])(\d{1,2})x(\d{2,3})(?![\d])")
 _SEASON_HE = re.compile(r"עונה\s*(\d{1,2})")
 _EP_HE = re.compile(r"פרק\s*(\d{1,3})")
+# 2.40.3 episode_short_he: the short forms groups use - "ע3 פ41", "ע'3 פ'41", "ע׳3", "ע-3", "ע3פ41". The letter must stand
+# alone (not the end of a word: "שבוע 3" is not a season) and a number follows at once (spaces / ' / - between are fine)
+_SEASON_HE_S = re.compile(r"(?<![א-ת])ע\s*['׳\"״]?\s*[-.]?\s*(\d{1,2})(?!\d)")
+_EP_HE_S = re.compile(r"(?<![א-ת])פ\s*['׳\"״]?\s*[-.]?\s*(?!(?:19|20)\d\d(?!\d))(\d{1,4})(?!\d)")   # (never a year)
 _SEASON_EN = re.compile(r"\bseason\s*(\d{1,2})\b", re.I)
 _EP_EN = re.compile(r"\b(?:episode|ep)\s*(\d{1,3})\b", re.I)
 _PART = re.compile(r"(?:\bpart|\bcd|\bpt|חלק)\s*[._-]?\s*(\d)\b", re.I)
@@ -69,7 +73,10 @@ def _tidy(t: str) -> str:
 def _cut(t: str) -> str:
     """Keep only the title part: cut at the year, at SxxEyy, at release words."""
     cuts = [len(t)]
-    for rx in (_SXE, _NXN, _JUNK, _JUNK_HE, _SEASON_HE, _EP_HE, _SEASON_EN, _EP_EN, _PART):
+    rxs = [_SXE, _NXN, _JUNK, _JUNK_HE, _SEASON_HE, _EP_HE, _SEASON_EN, _EP_EN, _PART]
+    if features.on("episode_short_he"):
+        rxs += [_SEASON_HE_S, _EP_HE_S]
+    for rx in rxs:
         m = rx.search(t)
         if m:
             cuts.append(m.start())
@@ -190,6 +197,9 @@ def parse(file_name: str = "", caption: str = "") -> dict | None:
         season, episode = int(m.group(1)), int(m.group(2))
     else:
         ms, me = _SEASON_HE.search(both) or _SEASON_EN.search(both), _EP_HE.search(both) or _EP_EN.search(both)
+        if features.on("episode_short_he"):
+            ms = ms or _SEASON_HE_S.search(both)
+            me = me or _EP_HE_S.search(both)
         if ms:
             season = int(ms.group(1))
         if me:

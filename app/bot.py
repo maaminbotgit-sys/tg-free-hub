@@ -310,6 +310,10 @@ class Bot:
             return await self.adult_ui.callback(cb)
         if data.startswith("gc:") and self.hub.is_admin(uid):          # 2.39.0 (ד): a genre channel
             return await self.hub.genre_channel.callback(uid, chat, data, cb["id"], (cb.get("message") or {}).get("message_id"))
+        if data.startswith("hb:") and self.hub.is_admin(uid):          # 2.40.4: helper bots
+            return await self.hub.helpers.callback(uid, chat, data, cb["id"], (cb.get("message") or {}).get("message_id"))
+        if data.startswith("rq:") and self.hub.is_admin(uid):          # 2.40.4: the requests banner
+            return await self.hub.requests_banner.callback(uid, chat, data, cb["id"], (cb.get("message") or {}).get("message_id"))
         if data.startswith("sp:") and self.hub.is_admin(uid):          # 2.40.0: the speed (🐢 / ⚡ / 🚀)
             return await self.hub.speed.callback(uid, chat, data, cb["id"], (cb.get("message") or {}).get("message_id"))
         if data.startswith("dd:") and self.hub.is_admin(uid):          # 2.40.0: twins and links in the storage targets
@@ -665,6 +669,7 @@ class Bot:
             if text.lower().split()[0].split("@")[0] not in ("/apk", "/github"):
                 self.apk_ui.cancel(uid)
             self._from = m.get("from") or {}
+            self._msg_id = int(m.get("message_id") or 0)     # 2.40.4: /addhelper deletes the message with the token
             await self.command(uid, chat, text)
             await self._tidy(chat, m)          # secrets first of all, but every command: the chat keeps only answers
             return
@@ -955,6 +960,10 @@ class Bot:
             vc = self.hub.vault_copy
             return await self._send(chat, vc.status_text() + "\n(‎/speed למהירות. התקרה היומית של החשבון האישי: "
                                           "⚙️ ניהול ← 🧩 תכונות ← vault_bg_copy)")
+        if cmd == "/helpers" and admin and features.on("helper_bots"):   # 2.40.4
+            return await self.hub.helpers.show(chat)
+        if cmd == "/addhelper" and admin and features.on("helper_bots"):
+            return await self.hub.helpers.command(uid, chat, int(getattr(self, "_msg_id", 0) or 0), rest)
         if cmd == "/speed" and admin and features.on("vault_speed"):     # 2.40.0
             return await self.hub.speed.show(chat)
         if cmd == "/dedupe" and admin and (features.on("vault_smart_dedupe") or features.on("caption_links_clean")):
@@ -1228,6 +1237,11 @@ class Bot:
         parts = rest.split()
         if cmd == "/admin":
             await self.admin.home(chat)
+        elif cmd == "/slim":                                      # 2.40.5
+            if parts and parts[0].lower() == "now":
+                self.hub._spawn(self.hub.slim.now(chat))
+            else:
+                await self._send(chat, await asyncio.to_thread(self.hub.slim.report))
         elif cmd == "/feat":
             await self.admin.feat_command(uid, chat, rest)
         elif cmd == "/routing":
@@ -1316,10 +1330,6 @@ class Bot:
                 await self.admin.a_gstats(uid, chat, parts[0])
             else:
                 await self.admin.a_groups(uid, chat, "")
-        elif cmd == "/groupsearch":
-            res = tgstore.search_all(db, rest, 10) if rest else []
-            await self._send(chat, "\n".join(f"[{r['title'] or r['chat_id']}] {r['date'][:10]} {r['sender_name'] or r['sender_id']}: "
-                                              f"{r['text'][:160]}" for r in res) or "לא נמצאו הודעות. (/groupsearch מילים)")
         elif cmd == "/groupexport":
             if not parts or not parts[0].lstrip("-").isdigit():
                 await self._send(chat, "שימוש: /groupexport מזהה_קבוצה [csv|json]")

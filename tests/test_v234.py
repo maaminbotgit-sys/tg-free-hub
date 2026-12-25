@@ -140,6 +140,7 @@ class PostsTests(Fast, unittest.TestCase):
         self.hub.stickers.ensure = mock.AsyncMock(return_value={})        # text separators unless a test says otherwise
 
     def test_series_post_separators_files_and_toc(self):
+        self.hub.features.set_state("posts_flat", "off")      # the layout before 2.40.3 (still there when switched off)
         mid, sids = add_title(self.db, "Show", "series", ((1, 2), (1, 1), (2, 1)))
         self.db.x("INSERT INTO movie_genres(movie_id,genre) VALUES(?,18)", (mid,))
         n = run(self.vp.place_title("v", mid))
@@ -163,6 +164,7 @@ class PostsTests(Fast, unittest.TestCase):
         self.assertEqual(run(self.vp.place_title("v", mid)), 0)                          # nothing twice
 
     def test_new_file_edits_post_and_toc_and_sticker_separators(self):
+        self.hub.features.set_state("posts_flat", "off")      # the layout before 2.40.3 (still there when switched off)
         self.hub.stickers.ensure = mock.AsyncMock(return_value={"עונה 1": "S1", "עונה 2": "S2"})
         mid, sids = add_title(self.db, "Show", "series", ((1, 1),))
         run(self.vp.place_title("v", mid))

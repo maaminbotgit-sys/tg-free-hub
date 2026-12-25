@@ -74,6 +74,7 @@ class VaultCopy:
         dd = getattr(self.hub, "dedupe", None)
         if dd is not None:
             placed |= dd.twins("v")
+            placed |= dd.samples()                     # 2.40.4: samples / trailers are never sent
         return placed
 
     def pace(self) -> dict:
@@ -88,18 +89,31 @@ class VaultCopy:
             return {"per_round": max(per_round, 120), "every_min": max(1.0, every / 4), "gap": 2.0}
         return {"per_round": per_round, "every_min": every, "gap": float(features.cfg("vault_bg_copy", "gap", 4) or 4)}
 
-    def waiting(self) -> dict:
-        """How many titles and songs still wait to be copied into the storage group."""
+    WAIT_TTL = 300                     # 2.40.4: the count is worked out in the database, at most every 5 minutes
+
+    def waiting(self, fresh: bool = False) -> dict:
+        """How many titles and songs still wait to be copied into the storage group. 2.40.4: counted inside the
+        database (2.40.2 loaded every source into memory, every round) and kept for 5 minutes."""
         posts = self.hub.vault_posts
         t = posts.target("v")
         if t is None:
             return {"titles": 0, "songs": 0}
-        placed = self.placed_v()
-        rows = self.db.q("SELECT s.id, s.movie_id FROM movie_sources s JOIN movies m ON m.id=s.movie_id WHERE m.hidden=0 AND m.rflags=0")
-        titles = {r["movie_id"] for r in rows if r["id"] not in placed}
+        cached = getattr(self, "_wait_cache", None)
+        if cached and not fresh and time.monotonic() - cached[0] < self.WAIT_TTL:
+            return dict(cached[1])
+        twins = "AND NOT EXISTS (SELECT 1 FROM vp_twins w WHERE w.tkey='v' AND w.source_id=s.id) " if self._has("vp_twins") else ""
+        samples = "AND NOT EXISTS (SELECT 1 FROM sample_sources x WHERE x.source_id=s.id) " if self._has("sample_sources") else ""
+        titles = self.db.one("SELECT COUNT(DISTINCT s.movie_id) c FROM movie_sources s JOIN movies m ON m.id=s.movie_id "
+                             "WHERE m.hidden=0 AND m.rflags=0 AND NOT EXISTS (SELECT 1 FROM vp_files f WHERE f.tkey='v' "
+                             "AND f.source_id=s.id) " + twins + samples)["c"]
         songs = self.db.one("SELECT COUNT(*) c FROM music_tracks WHERE status='ready' AND file_id!='' AND id NOT IN "
                             "(SELECT track_id FROM vault_songs)")["c"]
-        return {"titles": len(titles), "songs": songs}
+        out = {"titles": int(titles or 0), "songs": int(songs or 0)}
+        self._wait_cache = (time.monotonic(), out)
+        return dict(out)
+
+    def _has(self, table: str) -> bool:
+        return bool(self.db.one("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (table,)))
 
     # ------------------------------------------------------------------ one batch
     async def run_batch(self, limit: int = 40, progress=None) -> int:
@@ -219,7 +233,26 @@ class VaultCopy:
                 got = await self.round()
             except Exception as e:  # noqa: BLE001
                 log.warning("bg copy round: %s", e)
-            await asyncio.sleep(self.rest(got))
+            await self.nap(self.rest(got))
+
+    async def nap(self, seconds: float) -> bool:
+        """The break between rounds; a new file that arrived live (wake) ends it at once. -> True when woken."""
+        ev = self.__dict__.get("_wake_ev")
+        if ev is None:
+            ev = self._wake_ev = asyncio.Event()
+        try:
+            await asyncio.wait_for(ev.wait(), timeout=max(0.0, seconds))
+            woke = True
+        except asyncio.TimeoutError:
+            woke = False
+        ev.clear()
+        return woke
+
+    def wake(self) -> None:
+        """2.40.4: new files came in live (the personal account or the scan account): the next round starts now."""
+        ev = self.__dict__.get("_wake_ev")
+        if ev is not None:
+            ev.set()
 
     def rest(self, got: int) -> float:
         """Seconds until the next round. 2.40.2: with ⚡ / 🚀 the next round starts at once while there is work (the
@@ -265,6 +298,9 @@ class VaultCopy:
         if self.bulk_ok(self.hub.vault_posts.target("v")) or self.fwd_used_today():
             lines.append(f"🚀 מחשבון הסריקה היום: {self.fwd_used_today():,}")
         lines.append(f"ממתינים: {w['titles']:,} כותרים · {w['songs']:,} שירים")
+        hb = getattr(self.hub, "helpers", None)
+        if hb is not None and hb.stats_line():
+            lines.append(hb.stats_line())                        # 2.40.4: how much each bot sent today
         return "\n".join(lines)
 
     def hours_to_new_day(self) -> int:
