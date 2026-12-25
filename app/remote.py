@@ -1,6 +1,7 @@
 """Everything you used to do on the server, from inside the bot.
 
 * /login      - connect YOUR Telegram account (phone -> code on an inline keypad -> 2-step password). No make_session.py.
+* /scanlogin  - 2.45.0: the same, for the SEPARATE scan account (a second Telegram account; never the personal one).
 * /setapi     - TG_API_ID / TG_API_HASH without touching environment variables.
 * /settings   - change the common settings (toggles, limits) and keep them across restarts.
 * /users      - allow / remove users; strangers' access requests arrive with Approve / Deny buttons.
@@ -180,9 +181,11 @@ class Remote:
             await self._drop_client(st)
         self._forget_login(uid)
 
-    async def login_start(self, uid: int, chat: int) -> None:
+    async def login_start(self, uid: int, chat: int, target: str = "me") -> None:
+        """target "me": the personal account; "scan" (2.45.0): the separate scan account."""
         await self.cancel_login(uid)
-        self.login[uid] = {"step": "phone", "chat": chat, "t": time.time(), "digits": "", "msg": 0}
+        self.login[uid] = {"step": "phone", "chat": chat, "t": time.time(), "digits": "", "msg": 0,
+                           "target": "scan" if target == "scan" else "me"}
         if not self.api_ready():
             self.login[uid]["step"] = "api"
             self.bot.pending[uid] = "login_api"
@@ -197,6 +200,11 @@ class Remote:
         st = self.login[uid]
         st["step"] = "phone"
         self.bot.pending[uid] = "login_phone"
+        if st.get("target") == "scan":                       # 2.45.0: another number - never "send my number"
+            return await self.bot._send(
+                chat, "🧑‍💻 חיבור חשבון סריקה\n\nשלח את מספר הטלפון של החשבון השני (לא של החשבון שלך), עם קידומת מדינה, "
+                      "למשל +972501234567.\nהקוד יגיע לאפליקציית טלגרם שבה החשבון השני מחובר (או ב-SMS).",
+                reply_markup={"keyboard": [[{"text": "❌ ביטול חיבור"}]], "resize_keyboard": True, "one_time_keyboard": True})
         await self.bot._send(
             chat, "📲 שלח את מספר הטלפון של החשבון (עם קידומת מדינה, למשל +972501234567),\nאו לחץ על הכפתור כדי לשלוח את המספר שלך.",
             reply_markup={"keyboard": [[{"text": "📲 שלח את המספר שלי", "request_contact": True}],
@@ -331,8 +339,41 @@ class Remote:
             raise TgUserError(self._login_error(e)) from None
         await self._finish(uid, chat)
 
+    async def _finish_scan(self, uid: int, chat: int) -> None:
+        """2.45.0: the scan account. Never the personal account (the same person twice would put everything back on it)."""
+        st = self.login[uid]
+        c = st["client"]
+        me = await c.get_me()
+        mine = await self.hub.tguser.status() if self.hub.tguser.configured() else {}
+        if mine.get("id") and int(mine["id"]) == int(getattr(me, "id", 0) or 0):
+            try:
+                await c.log_out()                             # only this new login goes; the personal account stays connected
+            except Exception:  # noqa: BLE001
+                pass
+            self._forget_login(uid)
+            return await self.bot._send(chat, "❌ זה החשבון האישי שלך. חשבון סריקה צריך להיות חשבון טלגרם אחר, עם מספר אחר.",
+                                        reply_markup=self.bot.main_keyboard(True))
+        su = self.hub.g2.scan_user
+        su.set_session(c.session.save())
+        gov = getattr(self.hub, "governor", None)
+        from . import features as _f
+        if gov is not None and _f.on("tg_governor"):
+            gov.wrap(c)
+        su._client = c                                        # connected already: no second login
+        self._forget_login(uid)
+        name = " ".join(x for x in (getattr(me, "first_name", ""), getattr(me, "last_name", "")) if x)
+        await self.bot._send(chat, f"✅ חשבון הסריקה חובר: {name}\n"
+                                   "עכשיו הוא נכנס לבד למחסן ולקבוצות ולערוצי המקור, לאט, ומשם מעביר קבצים ישר למחסן.\n"
+                                   "המצב: /scanaccount", reply_markup=self.bot.main_keyboard(True))
+        ss = getattr(self.hub, "scansetup", None)
+        if ss is not None:
+            import asyncio
+            asyncio.get_running_loop().create_task(ss.after_login(chat))
+
     async def _finish(self, uid: int, chat: int) -> None:
         st = self.login[uid]
+        if st.get("target") == "scan":
+            return await self._finish_scan(uid, chat)
         c = st["client"]
         session = c.session.save()
         tgu = self.hub.tguser
@@ -379,7 +420,7 @@ class Remote:
             await self.bot._send(chat, "בוטל.", reply_markup={"remove_keyboard": True})
             return "בוטל"
         if act == "re0":
-            await self.login_start(uid, chat)
+            await self.login_start(uid, chat, target=(self.login.get(uid) or {}).get("target", "me"))
             return ""
         st = self._alive(uid)
         if not st or st.get("step") != "code":

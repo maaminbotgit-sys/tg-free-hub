@@ -223,6 +223,12 @@ class Bot:
                     filelib.index_message(self.hub.db, post)
             elif "my_chat_member" in update:              # added to / removed from a channel (storage channels)
                 mcm = update["my_chat_member"]
+                bj = getattr(self.hub, "botjoin", None)
+                if bj is not None:                                          # 2.45.0: added by hand to a source group / channel
+                    try:
+                        bj.on_my_chat_member(mcm)
+                    except Exception as e:  # noqa: BLE001
+                        log.info("bot join: %s", e)
                 if await self.hub.vault_posts.on_my_chat_member(mcm):       # 2.34.0: the owner's group / a genre group
                     pass
                 elif not await self.hub.vault.on_my_chat_member(mcm):       # 2.31.0: the storage group
@@ -944,7 +950,7 @@ class Bot:
             return await self.review.screen(uid, chat, "song" if rest.strip() in ("songs", "שירים", "music") else "movie")
         if cmd == "/filters" and admin and features.on("movie_accuracy"):
             return await self.review.rules_screen(chat)
-        if cmd in ("/fullscan", "/autojoin", "/scanaccount", "/setscansession") and admin:
+        if cmd in ("/fullscan", "/autojoin", "/scanaccount", "/setscansession", "/scanlogin") and admin:
             return await self.gx2.command(uid, chat, cmd, rest)
         if cmd == "/subslang":                                         # 2.33.0: the subtitle language for this user
             lang = (rest.strip().lower() or "")[:5]

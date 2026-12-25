@@ -126,6 +126,8 @@ class Hub:
         self.added = AddedDigest(self)                   # 2.43.0: "🍿 נוספו N סרטים וסדרות" in 📣
         from .bot_join import BotJoin
         self.botjoin = BotJoin(self)                     # 2.44.0: the bot in the source groups (it copies by itself)
+        from .scan_setup import ScanSetup
+        self.scansetup = ScanSetup(self)                 # 2.45.0: the scan account gets into the storage and the sources
         from .identify import Identify
         self.ident = Identify(self)                      # 2.35.0: which movie is this picture / video from
         self.updater = Updater(self)

@@ -105,12 +105,13 @@ class VaultCopy:
             return dict(cached[1])
         twins = "AND NOT EXISTS (SELECT 1 FROM vp_twins w WHERE w.tkey='v' AND w.source_id=s.id) " if self._has("vp_twins") else ""
         samples = "AND NOT EXISTS (SELECT 1 FROM sample_sources x WHERE x.source_id=s.id) " if self._has("sample_sources") else ""
-        titles = self.db.q_side("SELECT COUNT(DISTINCT s.movie_id) c FROM movie_sources s JOIN movies m ON m.id=s.movie_id "
+        row = self.db.q_side("SELECT COUNT(DISTINCT s.movie_id) c, COUNT(*) f FROM movie_sources s JOIN movies m ON m.id=s.movie_id "
                              "WHERE m.hidden=0 AND m.rflags=0 AND NOT EXISTS (SELECT 1 FROM vp_files f WHERE f.tkey='v' "
-                             "AND f.source_id=s.id) " + twins + samples)[0]["c"]
+                             "AND f.source_id=s.id) " + twins + samples)[0]
+        titles, files = row["c"], row["f"]
         songs = self.db.one("SELECT COUNT(*) c FROM music_tracks WHERE status='ready' AND file_id!='' AND id NOT IN "
                             "(SELECT track_id FROM vault_songs)")["c"]
-        out = {"titles": int(titles or 0), "songs": int(songs or 0)}
+        out = {"titles": int(titles or 0), "songs": int(songs or 0), "files": int(files or 0)}
         self._wait_cache = (time.monotonic(), out)
         return dict(out)
 
@@ -315,6 +316,9 @@ class VaultCopy:
         if self.bulk_ok(self.hub.vault_posts.target("v")) or self.fwd_used_today():
             lines.append(f"🚀 מחשבון הסריקה היום: {self.fwd_used_today():,}")
         lines.append(f"ממתינים: {w['titles']:,} כותרים · {w['songs']:,} שירים")
+        eta = self.eta_line(w.get("files", 0))
+        if eta:
+            lines.append(eta)                                    # 2.45.0: how long the rest takes, at the real pace
         hb = getattr(self.hub, "helpers", None)
         if hb is not None and hb.stats_line():
             lines.append(hb.stats_line())                        # 2.40.4: how much each bot sent today
@@ -323,6 +327,32 @@ class VaultCopy:
             c = bj.counts()
             lines.append(f"🤖 הבוט בתוך {c['member']:,} קבוצות מקור ומעתיק מהן בעצמו · נוסף היום ל-{c['today']} · לא אפשרו {c['refused']:,}")
         return "\n".join(lines)
+
+    def placed_since(self, secs: float) -> int:
+        r = self.db.one("SELECT COUNT(*) c FROM vp_files WHERE tkey='v' AND added>?", (time.time() - secs,))
+        return int(r["c"] or 0) if r else 0
+
+    @staticmethod
+    def _span(days: float) -> str:
+        if days < 1:
+            h = max(1, round(days * 24))
+            return "שעה" if h == 1 else f"{h} שעות"
+        d = round(days) if days >= 2 else round(days, 1)
+        return "יום" if d == 1 else f"{d:g} ימים"
+
+    def eta_line(self, files: int) -> str:
+        """2.45.0: the files still waiting at the pace of the last day (every way they go: the bot, the scan account, the
+        personal account), and at the last 3 hours' pace when that is clearly different (a new speed or account)."""
+        if files <= 0:
+            return ""
+        day = self.placed_since(86400)
+        if not day:
+            return f"⏱ {files:,} קבצים ממתינים, וביממה האחרונה לא עברו קבצים, אז אין עדיין הערכה."
+        out = f"⏱ {files:,} קבצים ממתינים · בקצב של היממה האחרונה ({day:,} קבצים): עוד בערך {self._span(files / day)}"
+        h3 = self.placed_since(3 * 3600) * 8
+        if h3 and (h3 > day * 1.5 or h3 < day / 1.5):
+            out += f" · בקצב של 3 השעות האחרונות: עוד בערך {self._span(files / h3)}"
+        return out
 
     def hours_to_new_day(self) -> int:
         lt = time.localtime()
@@ -334,7 +364,7 @@ class VaultCopy:
                 "טלגרם.\n"
                 "• קבצים שהבוט כבר רואה ממשיכים לעבור כל היום.\n"
                 f"• השאר ממשיכים בעוד כ-{self.hours_to_new_day()} שעות (כשמתחיל יום חדש בשרת), מאיפה שעצרו.\n"
-                "• מהר יותר: 🚀 עם חשבון סריקה נפרד (/setscansession), או להגדיל את התקרה ב-⚙️ ניהול ← 🧩 תכונות ← "
+                "• מהר יותר: חשבון סריקה נפרד (/scanlogin) שמעביר ישר למחסן ב-⚡ וב-🚀, או להגדיל את התקרה ב-⚙️ ניהול ← 🧩 תכונות ← "
                 "vault_bg_copy (יותר סיכון לחשבון).")
 
     # ------------------------------------------------------------------ 🚀 the scanning account forwards in batches
@@ -374,9 +404,13 @@ class VaultCopy:
         except Exception as e:  # noqa: BLE001 - the scanning account isn't in one of the groups
             log.info("bulk forward: no access (%s): %s", src_chat, e)
             self.skip_chat(src_chat)
-            await self._tell_once(f"bulk_access:{t['chat_id']}",
-                                  "🚀 חשבון הסריקה לא נמצא בקבוצת המחסן או בקבוצת המקור, ולכן הקבצים עוברים בדרך הרגילה. "
-                                  "כדי להעביר בבת אחת, צריך להוסיף את חשבון הסריקה לקבוצת המחסן כחבר שיכול לשלוח הודעות.")
+            ss = getattr(self.hub, "scansetup", None)
+            if ss is not None:                                     # 2.45.0: it goes there by itself (scan_follow)
+                ss.lost(src_chat)
+            if ss is None or not ss.on():
+                await self._tell_once(f"bulk_access:{t['chat_id']}",
+                                      "🚀 חשבון הסריקה לא נמצא בקבוצת המחסן או בקבוצת המקור, ולכן הקבצים עוברים בדרך הרגילה. "
+                                      "כדי להעביר בבת אחת, צריך להוסיף את חשבון הסריקה לקבוצת המחסן כחבר שיכול לשלוח הודעות.")
             return None
         ramp = sp.ramp()
         await asyncio.sleep(float(ramp.get("pause", 20)))

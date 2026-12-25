@@ -105,6 +105,12 @@ def link(chat_id: int, thread: int, msg_id: int) -> str:
     return f"https://t.me/c/{cid}/{thread}/{msg_id}" if thread else f"https://t.me/c/{cid}/{msg_id}"
 
 
+def _one_message(e) -> bool:
+    """2.45.0: an error about this one message (deleted, never there), not about the bot being in the chat."""
+    d = str(getattr(e, "description", "") or e).lower()
+    return any(k in d for k in ("message to copy not found", "message_id_invalid", "message not found", "message can't be copied"))
+
+
 class PostsError(Exception):
     """Safe to show (Hebrew)."""
 
@@ -1018,8 +1024,8 @@ class TitlePosts(StreamMixin, LayoutMixin):
         try:
             r = await self.send(chat, "copyMessage", from_chat_id=src[0], message_id=src[1], **p)
         except TGError as e:
-            if direct and e.code != 429:                              # removed from the group (or the file is gone)
-                bj.gone(src[0])
+            if direct and e.code != 429 and not _one_message(e):        # removed from the group (2.45.0: a single file
+                bj.gone(src[0])                                              # that is gone says nothing about the bot)
             if row is None or e.code == 429:
                 raise PostsError(str(e)) from e
             method, field = {"video": ("sendVideo", "video"), "audio": ("sendAudio", "audio")}.get(row["kind"], ("sendDocument", "document"))

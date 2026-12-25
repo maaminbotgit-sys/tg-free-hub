@@ -390,6 +390,8 @@ class GroupsUI:
                 self.g2.approve(rest.split()[0] if rest.startswith("http") else "https://" + rest.split()[0])
                 return await self.bot._send(chat, "✅ הקישור אושר להצטרפות. הבוט יצטרף בקצב איטי.")
             return await self.join_screen(chat)
+        if cmd == "/scanlogin":                                      # 2.45.0: connect it from here, like /login
+            return await self.bot.remote.login_start(uid, chat, target="scan")
         if cmd == "/setscansession":
             try:
                 self.g2.scan_user.set_session(rest)
@@ -431,15 +433,48 @@ class GroupsUI:
         su = self.g2.scan_user
         st = await su.status() if su.configured() else {"connected": False}
         lines = ["🧑‍💻 חשבון נפרד לסריקה", "",
-                 "חשבון טלגרם שני לסריקה, להעתקה ולהצטרפות, כדי שתקלה לא תפגע בחשבון האישי.",
+                 "חשבון טלגרם שני לסריקה, להעתקה ולהצטרפות, כדי שתקלה לא תפגע בחשבון האישי. הוא מעביר קבצים ישר למחסן.",
                  f"מצב: {'מחובר: ' + (st.get('name') or '') if st.get('connected') else 'לא מחובר'} · "
-                 f"{'בשימוש' if features.on('scan_account') and su.configured() else 'החשבון האישי סורק'}",
-                 "", "חיבור: שלחו ‎/setscansession ומחרוזת הסשן של החשבון השני (Telethon StringSession)."]
-        await self.bot._send(chat, "\n".join(lines))
+                 f"{'בשימוש' if features.on('scan_account') and su.configured() else 'החשבון האישי סורק'}"]
+        ss = getattr(self.hub, "scansetup", None)
+        if ss is not None and st.get("connected"):
+            lines += [""] + ss.lines()
+        if not su.configured():                                      # 2.45.0: what it takes, and connecting from here
+            lines += ["", "מה צריך: חשבון טלגרם שני עם מספר אחר. כדאי לחבר אותו קודם לאפליקציית טלגרם "
+                          "(הגדרות ← הוספת חשבון), כדי שהקוד יגיע לשם.",
+                      "חיבור: ‎/scanlogin (מספר, קוד ואם יש סיסמה דו-שלבית). מחרוזת סשן מוכנה: ‎/setscansession"]
+            rows = [[_b("📲 לחבר חשבון סריקה", "g2:slog")]]
+        else:
+            rows = [[_b("🔄 לבדוק עכשיו את המחסן", "g2:schk")], [_b("🚪 לנתק את חשבון הסריקה", "g2:sout")]]
+        await self.bot._send(chat, "\n".join(lines), reply_markup={"inline_keyboard": rows})
 
     async def on_callback(self, uid: int, chat: int, data: str, mid) -> str:
         p = data.split(":")
         act = p[1] if len(p) > 1 else ""
+        if act == "slog":                                            # 2.45.0: the scan account, connected from the bot
+            await self.bot.remote.login_start(uid, chat, target="scan")
+            return ""
+        if act == "schk":
+            ss = getattr(self.hub, "scansetup", None)
+            if ss is not None:
+                await ss.after_login(chat)
+            return ""
+        if act == "sout":
+            await self._show(chat, mid, "⚠️ לנתק את חשבון הסריקה? ההעברה הישירה למחסן תיעצר עד שיחובר חשבון אחר.",
+                             [[_b("✅ כן, לנתק", "g2:soutyes"), _b("❌ ביטול", "g2:sno")]])
+            return ""
+        if act == "sno":
+            return "בוטל"
+        if act == "soutyes":
+            su = self.g2.scan_user
+            try:
+                if su.configured():
+                    await (await su.client()).log_out()             # also removes it from that account's active sessions
+            except Exception:  # noqa: BLE001
+                pass
+            su.clear_session()
+            await self._show(chat, mid, "🚪 חשבון הסריקה נותק. לחיבור מחדש: ‎/scanlogin", [])
+            return "נותק"
         if act == "f" and len(p) > 2:
             cid = int(p[2])
             self.g2.set_fullscan(cid, cid not in set(self.g2.fullscan_groups()))
