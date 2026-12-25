@@ -66,8 +66,9 @@ class Dups:
         """Groups of source rows that are the same file twice (or more). Restricted titles never appear (rvis)."""
         rows = self.db.q(
             "SELECT s.id, s.movie_id, s.season, s.episode, s.part, s.quality, s.name, s.size, s.duration, s.chat_id, s.msg_id, "
-            "s.src, COALESCE(t.doc_id, 0) AS doc, m.title FROM movie_sources s JOIN movies m ON m.id=s.movie_id "
+            "s.src, COALESCE(t.doc_id, k.doc, 0) AS doc, m.title FROM movie_sources s JOIN movies m ON m.id=s.movie_id "
             "LEFT JOIN tg_messages t ON t.chat_id=s.chat_id AND t.msg_id=s.msg_id "
+            "LEFT JOIN src_keep k ON k.chat_id=s.chat_id AND k.msg_id=s.msg_id "
             "WHERE m.hidden=0 AND rvis(m.id) AND m.rflags=0 ORDER BY s.movie_id, s.season, s.episode, s.part")
         ok = self._ok_pairs()
         buckets: dict[str, list] = {}
@@ -124,8 +125,9 @@ class Dups:
         if not ids:
             return []
         return [dict(r) for r in self.db.q(
-            "SELECT s.*, COALESCE(t.doc_id, 0) AS doc, m.title FROM movie_sources s JOIN movies m ON m.id=s.movie_id "
+            "SELECT s.*, COALESCE(t.doc_id, k.doc, 0) AS doc, m.title FROM movie_sources s JOIN movies m ON m.id=s.movie_id "
             "LEFT JOIN tg_messages t ON t.chat_id=s.chat_id AND t.msg_id=s.msg_id "
+            "LEFT JOIN src_keep k ON k.chat_id=s.chat_id AND k.msg_id=s.msg_id "
             f"WHERE s.id IN ({','.join('?' * len(ids))}) ORDER BY s.id", tuple(ids))]
 
     def text(self, items: list[dict]) -> str:

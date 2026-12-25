@@ -116,6 +116,8 @@ class Restrict:
                 self.db.conn.execute("ALTER TABLE movies ADD COLUMN region TEXT NOT NULL DEFAULT ''")
             if "rmanual" not in have:                    # the owner's own mark wins over the automatic one
                 self.db.conn.execute("ALTER TABLE movies ADD COLUMN rmanual INTEGER NOT NULL DEFAULT -1")
+            if "rsticky" not in have:                    # 2.41.0: flags kept once the captions they came from are gone
+                self.db.conn.execute("ALTER TABLE movies ADD COLUMN rsticky INTEGER NOT NULL DEFAULT 0")
             self.db.conn.execute("CREATE INDEX IF NOT EXISTS idx_movies_rflags ON movies(rflags)")
             self.db.conn.commit()
 
@@ -279,14 +281,15 @@ class Restrict:
     # ------------------------------------------------------------------ flags of titles
     def flags_for(self, mid: int) -> tuple[int, str]:
         """(rflags, region) from the title's names, its files' names and captions, and TMDB's language / countries."""
-        row = self.db.one("SELECT title, title_en, orig_title, overview, rmanual, region FROM movies WHERE id=?", (mid,))
+        row = self.db.one("SELECT title, title_en, orig_title, overview, rmanual, region, rsticky FROM movies WHERE id=?", (mid,))
         if not row:
             return 0, ""
         texts = [row["title"], row["title_en"], row["orig_title"]]
         for s in self.db.q("SELECT name FROM movie_sources WHERE movie_id=? LIMIT 40", (mid,)):
             texts.append(s["name"])
-        for s in self.db.q("SELECT t.text FROM movie_sources s JOIN tg_messages t ON t.chat_id=s.chat_id AND t.msg_id=s.msg_id "
-                           "WHERE s.movie_id=? AND s.src='grp' LIMIT 20", (mid,)):
+        for s in self.db.q("SELECT COALESCE(t.text, k.cap, '') text FROM movie_sources s LEFT JOIN tg_messages t ON "
+                           "t.chat_id=s.chat_id AND t.msg_id=s.msg_id LEFT JOIN src_keep k ON k.chat_id=s.chat_id AND "
+                           "k.msg_id=s.msg_id WHERE s.movie_id=? AND s.src='grp' LIMIT 20", (mid,)):     # 2.41.0: src_keep
             texts.append(s["text"] or "")
         f = text_flags(*texts)
         if f & ADULT and YOUTH_TEXT.search(row["overview"] or ""):
@@ -294,6 +297,7 @@ class Restrict:
         region = row["region"] or ""
         if region:
             f |= ASIA
+        f |= int(row["rsticky"] or 0)                     # 2.41.0: what was found before the captions were deleted
         if row["rmanual"] is not None and row["rmanual"] >= 0:
             f = (row["rmanual"] | (f & MINOR))           # the owner's mark; a suspicion of minors always stays
         return f, region
@@ -321,6 +325,14 @@ class Restrict:
         r = region_of(lang, countries)
         self.db.x("UPDATE movies SET region=? WHERE id=?", (r, mid), mark_dirty=False)
         self.refresh([mid])
+
+    def freeze(self, ids) -> None:
+        """2.41.0: the captions of these titles are about to be deleted - what they showed stays (never less restricted)."""
+        ids = [int(i) for i in ids]
+        for i in range(0, len(ids), 500):
+            part = ids[i:i + 500]
+            self.db.x(f"UPDATE movies SET rsticky=rsticky|rflags WHERE id IN ({','.join('?' * len(part))})", tuple(part),
+                      mark_dirty=False)
 
     def mark(self, by: int, mid: int, flags: int | None) -> int:
         """The owner marks a title by hand (None = back to automatic). MINOR can be set, never cleared."""

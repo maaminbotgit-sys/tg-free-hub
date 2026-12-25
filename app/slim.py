@@ -242,7 +242,10 @@ class Slim:
                 if first and r["deleted"] and self.db.meta_get(DONE, ""):
                     await self.hub.perf._say(f"🧹 נמחקו {r['deleted']:,} הודעות טקסט מהקבוצות שלא קשורות לקובץ. "
                                              "המקום יחזור לדיסק בדחיסה, בין 03:00 ל-06:00 (או עכשיו: ‎/slim now).")
-            return out
+        pc = getattr(self.hub, "placed", None)
+        if pc is not None and pc.on():                        # 2.41.0: records of files the storage already holds
+            out["placed"] = await pc.round(force=force)
+        return out
 
     async def loop(self) -> None:
         await asyncio.sleep(30)
@@ -268,8 +271,31 @@ class Slim:
             f"פנוי בדיסק: {size_txt(free)}", "",
             self.state or ("ניקוי ההודעות: " + ("הסתיים ✅" if self.db.meta_get(DONE, "") else "עוד לא הסתיים")
                            if features.on(KEY) else "ניקוי ההודעות: כבוי"),
+            self._placed_line(),
+            self._adult_line(),
             "דחיסת המסד: " + (time.strftime("%d/%m/%Y", time.localtime(last)) + " ✅" if last else "עוד לא בוצעה"), "",
-            "‎/slim now: לנקות ולדחוס עכשיו (הבוט נעצר לכמה דקות בזמן הדחיסה)."])
+            "‎/slim now: לנקות ולדחוס עכשיו (הבוט נעצר לכמה דקות בזמן הדחיסה).",
+            "‎/slim details off: לא לשמור כיתובים ורזולוציה של קבצים שבמחסן (on: לשמור)."])
+
+    def _placed_line(self) -> str:
+        pc = getattr(self.hub, "placed", None)
+        if pc is None or not pc.on():
+            return "קבצים שכבר במחסן: הניקוי כבוי"
+        if pc.state:
+            return pc.state
+        c = pc.counts()
+        done = "✅" if self.db.meta_get("placed:first_done", "") else "· עוד לא הסתיים"
+        return f"קבצים שכבר במחסן: {c['kept']:,} רשומות נמחקו, {c['gone']:,} עותקים כפולים הוסרו {done}"
+
+    def _adult_line(self) -> str:
+        am = getattr(self.hub, "adultmove", None)
+        if am is None or not am.on():
+            return "סרטי מבוגרים: ההעברה כבויה"
+        if am.state:
+            return am.state
+        c = am.counts()
+        q = self.db.one("SELECT COUNT(*) c FROM vp_queue WHERE tkey='a'")["c"]
+        return f"סרטי מבוגרים: {c['titles']:,} כותרים רק בקבוצת המבוגרים · {q:,} ממתינים לשליחה לשם"
 
     async def now(self, chat: int) -> None:
         """/slim now: everything, without waiting for the night."""
@@ -288,10 +314,19 @@ class Slim:
             if features.on(KEY) and not self.db.meta_get(DONE, ""):
                 await say(chat, "⏳ הקטלוג עוד לא סיים לקרוא את ההודעות. אנקה לבד כשיסיים.")
                 return
+            p = r.get("placed") or {}
+            if p.get("why") == "backup":
+                await say(chat, "❌ לא מחקתי רשומות של קבצים שבמחסן: הגיבוי לא נשלח לטלגרם, ובלי גיבוי לא מוחקים.")
+                return
+            if p.get("busy"):
+                await say(chat, "⏳ ניקוי הרשומות של קבצים שבמחסן כבר רץ. כשיסתיים אפשר לשלוח שוב ‎/slim now לדחיסה.")
+                return
             self.db.meta_set(self.hub.perf.VACUUM_META, "")
             v = await self.hub.perf.db_upkeep(force=True)
             after = await asyncio.to_thread(self.hub.perf._db_size)
-            await say(chat, f"✅ נמחקו {c.get('deleted', 0):,} הודעות. המסד: {size_txt(before)} ← {size_txt(after)}."
+            extra = (f" רשומות של קבצים שבמחסן: {p.get('records', 0):,}. עותקים כפולים: {p.get('twins', 0):,}."
+                     if p else "")
+            await say(chat, f"✅ נמחקו {c.get('deleted', 0):,} הודעות.{extra} המסד: {size_txt(before)} ← {size_txt(after)}."
                       + ("" if v["vacuumed"] else "\nהדחיסה לא בוצעה: אין מספיק מקום פנוי בדיסק."))
         except Exception as e:  # noqa: BLE001
             log.exception("slim now")

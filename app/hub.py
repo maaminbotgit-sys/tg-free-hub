@@ -114,6 +114,10 @@ class Hub:
         self.images = ImagePool(self)                    # 2.40.5: posters, backdrops, logos read straight from TMDB
         from .slim import Slim
         self.slim = Slim(self)                           # 2.40.5: no kept pictures, no group chatter, a small database
+        from .placed_cleanup import PlacedCleanup
+        self.placed = PlacedCleanup(self)                # 2.41.0: records of files the storage holds, exact twins
+        from .adult_move import AdultMove
+        self.adultmove = AdultMove(self)                 # 2.41.0: adult titles live only in the adult vault
         from .identify import Identify
         self.ident = Identify(self)                      # 2.35.0: which movie is this picture / video from
         self.updater = Updater(self)

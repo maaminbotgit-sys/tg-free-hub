@@ -355,6 +355,9 @@ class Movies:
         if doc and _feat_on("doc_dedupe"):                  # the same file forwarded to many groups: checked once
             hit = cur.execute("SELECT s.movie_id FROM tg_messages t JOIN movie_sources s ON s.chat_id=t.chat_id AND "
                               "s.msg_id=t.msg_id AND s.src='grp' WHERE t.doc_id=? LIMIT 1", (doc,)).fetchone()
+            if not hit:                                     # 2.41.0: a placed copy keeps its file id in src_keep
+                hit = cur.execute("SELECT s.movie_id FROM src_keep k JOIN movie_sources s ON s.chat_id=k.chat_id AND "
+                                  "s.msg_id=k.msg_id AND s.src='grp' WHERE k.doc=? LIMIT 1", (doc,)).fetchone()
             if hit:
                 pp = P.parse(self.admin.renamed(fname), self.admin.renamed(cap)) or {}
                 st["same_file"] = st.get("same_file", 0) + 1
@@ -458,6 +461,8 @@ class Movies:
                         cap = ""
                         if s["src"] == "grp":
                             r = cur.execute("SELECT text FROM tg_messages WHERE chat_id=? AND msg_id=?", (s["chat_id"], s["msg_id"])).fetchone()
+                            if not r:                              # 2.41.0: the row was dropped once the file was placed
+                                r = cur.execute("SELECT cap FROM src_keep WHERE chat_id=? AND msg_id=?", (s["chat_id"], s["msg_id"])).fetchone()
                             cap = (r[0] if r else "") or ""
                         elif s["file_row"]:
                             r = cur.execute("SELECT caption FROM files WHERE id=?", (s["file_row"],)).fetchone()

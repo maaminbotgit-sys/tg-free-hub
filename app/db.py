@@ -143,6 +143,15 @@ CREATE TABLE IF NOT EXISTS tg_messages(
   PRIMARY KEY(chat_id, msg_id)
 );
 CREATE INDEX IF NOT EXISTS idx_tgm_ts ON tg_messages(chat_id, ts);
+CREATE TABLE IF NOT EXISTS src_keep(          -- 2.41.0: what is still read about a group file once its message row is gone
+  chat_id INTEGER NOT NULL, msg_id INTEGER NOT NULL, cap TEXT NOT NULL DEFAULT '', w INTEGER NOT NULL DEFAULT 0,
+  h INTEGER NOT NULL DEFAULT 0, doc INTEGER NOT NULL DEFAULT 0, grouped INTEGER NOT NULL DEFAULT 0,
+  reply INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(chat_id, msg_id)
+) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS adult_moved(       -- 2.41.0: adult titles that live only in the adult vault now
+  movie_id INTEGER PRIMARY KEY, at REAL NOT NULL, msgs INTEGER NOT NULL DEFAULT 0, records INTEGER NOT NULL DEFAULT 0,
+  tries INTEGER NOT NULL DEFAULT 0
+);
 -- 2.40.4: the full-text index of the scanned messages (tg_messages_fts) is gone with /groupsearch and the search box
 -- inside a group: it was the biggest index on the disk and slowed every scan. Dropped in DB._migrate.
 CREATE TABLE IF NOT EXISTS movies(           -- קטלוג הסרטים והסדרות (נבנה מהקבוצות ומהספרייה)

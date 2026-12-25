@@ -476,11 +476,17 @@ class Adult:
         return n
 
     def is_adult(self, mid: int) -> bool:
+        if self.moved(mid):                                     # 2.41.0: moved to the adult vault - it stays adult
+            return True
         return bool(self.db.one(f"SELECT 1 FROM movie_genres WHERE movie_id=? AND genre IN ({','.join('?' * len(G.ADULT_IDS))})",
                                 (mid, *G.ADULT_IDS)))
 
     def adult_ids(self) -> set[int]:
-        return {r["movie_id"] for r in self.db.q("SELECT DISTINCT movie_id FROM movie_genres WHERE genre=?", (PARENT,))}
+        out = {r["movie_id"] for r in self.db.q("SELECT DISTINCT movie_id FROM movie_genres WHERE genre=?", (PARENT,))}
+        return out | {r["movie_id"] for r in self.db.q("SELECT movie_id FROM adult_moved")}
+
+    def moved(self, mid: int) -> bool:
+        return bool(self.db.one("SELECT 1 FROM adult_moved WHERE movie_id=?", (int(mid),)))
 
     def title_tiers(self, mid: int) -> list[str]:
         rows = self.db.q(f"SELECT genre FROM movie_genres WHERE movie_id=? AND genre IN ({','.join('?' * len(TIER_ID))})",

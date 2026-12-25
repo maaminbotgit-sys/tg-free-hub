@@ -217,6 +217,7 @@ def create_app(settings: Settings | None = None, client: httpx.AsyncClient | Non
             bg.append(asyncio.create_task(later(hub.relayout.loop())))     # 2.40.3: episodes back to series, posts rebuilt
             bg.append(asyncio.create_task(later(hub.v239.loop())))         # 2.39.0: genres, adult, backfill, resumes
             bg.append(asyncio.create_task(later(hub.slim.loop())))         # 2.40.5: old pictures and group chatter are deleted
+            bg.append(asyncio.create_task(later(hub.adultmove.loop())))    # 2.41.0: adult titles only in the adult vault
             bg.append(asyncio.create_task(hub.perf.loop()))          # wave 8 B: guards, file checks, cache prune
             bg.append(asyncio.create_task(hub.more.loop()))          # wave 7 C: scheduled broadcasts
             bg.append(asyncio.create_task(hub.aix.loop()))           # wave 8 A: weekly digests, night mood tags

@@ -185,7 +185,9 @@ LIVE = {"feature_flags_core", "title_clean_extra", "title_split_dual", "search_t
         # 2.40.4: lighter server, one requests banner, samples by length, helper bots, where to watch
         "db_upkeep", "requests_banner", "samples_by_length", "account_sensitive", "scan_account_live", "scan_live_banner", "helper_bots", "watch_choice",
         # 2.40.5: a light server
-        "chat_text_cleanup"}
+        "chat_text_cleanup",
+        # 2.41.0: records of placed files, exact twins, adult titles only in the adult vault
+        "placed_records_cleanup", "adult_move_purge"}
 # bugs that were fixed in the code itself (no switch needed)
 FIXED = {"bug_unused_imports", "bug_fstring_noplace",
          # 2.23.0 - wave 8 (part D): fixed in the code itself, tests, CI and developer files

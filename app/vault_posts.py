@@ -1561,8 +1561,8 @@ class TitlePosts(StreamMixin, LayoutMixin):
                       key=lambda g: (-counts.get(g, 0), g))
         return [g for g in list(G.ORDER) + rest if g not in hidden and g != G.ADULT_ID and counts.get(g) and G.name(g)]
 
-    def fill_adult(self) -> int:
-        """Every adult title of the catalog goes into the adult vault's queue. -> how many."""
+    def fill_adult(self, prio: int = 0) -> int:
+        """Every adult title of the catalog goes into the adult vault's queue. -> how many. 2.41.0: prio 1 = first."""
         t = self.target("a")
         if t is None:
             return 0
@@ -1570,7 +1570,8 @@ class TitlePosts(StreamMixin, LayoutMixin):
         ad = self.hub.adult
         for mid in sorted(ad.adult_ids()):
             if self.wants(t, mid):
-                self.db.x("INSERT OR IGNORE INTO vp_queue(tkey,movie_id,prio,added) VALUES('a',?,0,?)", (mid, time.time()), mark_dirty=False)
+                self.db.x("INSERT INTO vp_queue(tkey,movie_id,prio,added) VALUES('a',?,?,?) ON CONFLICT(tkey,movie_id) DO UPDATE "
+                          "SET prio=CASE WHEN prio>=0 THEN MAX(prio, excluded.prio) ELSE prio END", (mid, int(prio), time.time()), mark_dirty=False)
                 n += 1
         return n
 

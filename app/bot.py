@@ -1238,7 +1238,12 @@ class Bot:
         if cmd == "/admin":
             await self.admin.home(chat)
         elif cmd == "/slim":                                      # 2.40.5
-            if parts and parts[0].lower() == "now":
+            if parts and parts[0].lower() == "details" and len(parts) > 1 and parts[1].lower() in ("on", "off"):
+                keep = parts[1].lower() == "on"                   # 2.41.0: captions / sizes of placed files kept or not
+                n = await asyncio.to_thread(self.hub.placed.set_details, keep)
+                await self._send(chat, "✅ הכיתובים והרזולוציה של קבצים שבמחסן נשמרים." if keep else
+                                 f"✅ הכיתובים והרזולוציה של קבצים שבמחסן לא נשמרים יותר ({n:,} נמחקו עכשיו). סימוני 18+ והאיכות ננעלו.")
+            elif parts and parts[0].lower() == "now":
                 self.hub._spawn(self.hub.slim.now(chat))
             else:
                 await self._send(chat, await asyncio.to_thread(self.hub.slim.report))

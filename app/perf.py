@@ -545,7 +545,7 @@ class Perf:
         return out
 
     # ================================================================ 2.40.4 db_upkeep
-    VACUUM_META = "db:vacuum:2.40.5"
+    VACUUM_META = "db:vacuum:2.41.0"
     QUIET_HOURS = (3, 6)                    # Israel time: the one-time compaction runs only then
 
     def _db_size(self) -> int:
@@ -594,6 +594,9 @@ class Perf:
             return out
         if on("chat_text_cleanup") and not self.db.meta_get("slim:first_done", ""):
             return out                                       # 2.40.5: first the cleaning, then one compaction
+        pc = getattr(self.hub, "placed", None)
+        if pc is not None and pc.on() and not self.db.meta_get("placed:first_done", ""):
+            return out                                       # 2.41.0: and the records of placed files
         if not (force or self._quiet_now()):
             return out
         size = self._db_size()

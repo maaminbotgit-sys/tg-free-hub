@@ -116,6 +116,7 @@ class UpkeepTests(Base):
         pf = self.hub.perf
         self.hub.s.db_path = "/tmp/x.db"
         self.db.meta_set("slim:first_done", "1")                            # 2.40.5: the cleaning comes first
+        self.db.meta_set("placed:first_done", "1")                          # 2.41.0: and the records of placed files
         said = []
         pf._say = mock.AsyncMock(side_effect=lambda t: said.append(t))
         with mock.patch.object(pf, "_optimize"), mock.patch.object(pf, "_vacuum") as vac, \

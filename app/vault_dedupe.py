@@ -130,9 +130,16 @@ class Dedupe:
                 mids = list(msgs)
                 for i in range(0, len(mids), 500):
                     part = mids[i:i + 500]
-                    for r in self.db.q(f"SELECT msg_id, doc_id, width, height FROM tg_messages WHERE chat_id=? AND msg_id IN "
-                                       f"({','.join('?' * len(part))})", (chat, *part)):
-                        for m in msgs.get(int(r["msg_id"]), ()):
+                    got = {int(r["msg_id"]): r for r in self.db.q(
+                        f"SELECT msg_id, doc_id, width, height FROM tg_messages WHERE chat_id=? AND msg_id IN "
+                        f"({','.join('?' * len(part))})", (chat, *part))}
+                    miss = [x for x in part if x not in got]
+                    if miss:                                       # 2.41.0: placed copies keep these in src_keep
+                        for r in self.db.q(f"SELECT msg_id, doc AS doc_id, w AS width, h AS height FROM src_keep WHERE "
+                                           f"chat_id=? AND msg_id IN ({','.join('?' * len(miss))})", (chat, *miss)):
+                            got[int(r["msg_id"])] = r
+                    for mid_, r in got.items():
+                        for m in msgs.get(mid_, ()):
                             m["doc"], m["width"], m["height"] = int(r["doc_id"] or 0), int(r["width"] or 0), int(r["height"] or 0)
         by_file: dict[int, list[dict]] = {}
         for m in out.values():
@@ -157,6 +164,8 @@ class Dedupe:
                 r = self.db.one("SELECT width, height FROM tg_messages WHERE chat_id=? AND msg_id=?", (s["chat_id"], src_msg))
             except Exception:  # noqa: BLE001 - an old database without the columns
                 r = None
+            if not r:                                              # 2.41.0: src_keep
+                r = self.db.one("SELECT w AS width, h AS height FROM src_keep WHERE chat_id=? AND msg_id=?", (s["chat_id"], src_msg))
             if r:
                 w, h = r["width"], r["height"]
         return D.quality_from_dims(w, h) or (s.get("quality") or "")

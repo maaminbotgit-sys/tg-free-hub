@@ -361,6 +361,9 @@ class Banners:
             if self.fail.get(("gp", s["chat_id"], s["msg_id"]), 0) > time.time():
                 continue
             row = self.db.one("SELECT * FROM tg_messages WHERE chat_id=? AND msg_id=?", (s["chat_id"], s["msg_id"]))
+            if not row:                                    # 2.41.0: a placed file keeps its album / reply links
+                row = self.db.one("SELECT chat_id, msg_id, cap AS text, grouped AS grouped_id, reply AS reply_to, 0 AS sender_id, "
+                                  "'video' AS kind FROM src_keep WHERE chat_id=? AND msg_id=?", (s["chat_id"], s["msg_id"]))
             if not row:
                 continue
             cands = photo_candidates(self.db, dict(row), names)

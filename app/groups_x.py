@@ -102,6 +102,7 @@ class GroupsX:
             broken = self.db.one("SELECT COUNT(DISTINCT b.source_id) c FROM broken_reports b JOIN movie_sources s ON s.id=b.source_id "
                                  "WHERE s.chat_id=?", (chat_id,))["c"]
         files = self.db.one("SELECT COUNT(*) c FROM tg_messages WHERE chat_id=? AND kind='video'", (chat_id,))["c"]
+        files += self.db.one("SELECT COUNT(*) c FROM src_keep WHERE chat_id=?", (chat_id,))["c"]     # 2.41.0: placed files
         unparsed = max(files - n, 0)
         return {"files": files, "titles_sources": n, "broken": broken, "broken_pct": round(100 * broken / n, 1) if n else 0,
                 "unparsed": unparsed, "unparsed_pct": round(100 * unparsed / files, 1) if files else 0}

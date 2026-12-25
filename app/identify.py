@@ -281,8 +281,8 @@ class Identify:
         out = []
         for mid in mids:
             m = self.db.one("SELECT title, year FROM movies WHERE id=?", (mid,))
-            for s in self.db.q("SELECT s.*, COALESCE(t.text,'') cap FROM movie_sources s LEFT JOIN tg_messages t ON t.chat_id=s.chat_id "
-                               "AND t.msg_id=s.msg_id WHERE s.movie_id=? ORDER BY s.season, s.episode, s.size DESC LIMIT 12", (mid,)):
+            for s in self.db.q("SELECT s.*, COALESCE(t.text, k.cap, '') cap FROM movie_sources s LEFT JOIN tg_messages t ON t.chat_id=s.chat_id "
+                               "AND t.msg_id=s.msg_id LEFT JOIN src_keep k ON k.chat_id=s.chat_id AND k.msg_id=s.msg_id WHERE s.movie_id=? ORDER BY s.season, s.episode, s.size DESC LIMIT 12", (mid,)):
                 meta = self.db.one("SELECT title FROM src_meta WHERE source_id=?", (s["id"],))
                 out.append({"source_id": s["id"], "movie_id": mid, "catalog": m["title"] + (f" ({m['year']})" if m["year"] else ""),
                             "file": s["name"], "caption": (s["cap"] or "").strip().splitlines()[0][:80] if s["cap"] else "",

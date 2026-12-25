@@ -185,8 +185,9 @@ class Cats:
             words = [norm(w) for w in c["words"].split(",") if len(norm(w)) >= 3]
             chats = [int(x) for x in json.loads(c["chats"] or "[]")]
             marks = {r["movie_id"]: r["val"] for r in self.db.q("SELECT movie_id, val FROM custom_cat_marks WHERE cat_id=?", (c["id"],))}
-            sql = ("SELECT s.movie_id, s.chat_id, s.name, COALESCE(t.text,'') text, m.title, m.overview FROM movie_sources s "
-                             "JOIN movies m ON m.id=s.movie_id LEFT JOIN tg_messages t ON t.chat_id=s.chat_id AND t.msg_id=s.msg_id")
+            sql = ("SELECT s.movie_id, s.chat_id, s.name, COALESCE(t.text, k.cap, '') text, m.title, m.overview FROM movie_sources s "
+                   "JOIN movies m ON m.id=s.movie_id LEFT JOIN tg_messages t ON t.chat_id=s.chat_id AND t.msg_id=s.msg_id "
+                   "LEFT JOIN src_keep k ON k.chat_id=s.chat_id AND k.msg_id=s.msg_id")      # 2.41.0: src_keep
             if scope is None:
                 rows = self.db.q_side(sql)
             else:                                       # 2.40.6: the newest 2,000 files of a title are enough to know
