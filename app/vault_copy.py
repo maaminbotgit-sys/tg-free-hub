@@ -151,7 +151,8 @@ class VaultCopy:
                        "WHERE s.movie_id=m.id) ORDER BY m.send_count DESC, m.added DESC LIMIT 2000")
             else:                                        # no account sends left today: what the bot can copy by itself
                 sql = ("SELECT m.id FROM movies m WHERE m.hidden=0 AND m.rflags=0 AND m.id IN (SELECT s.movie_id FROM movie_sources s "
-                       "WHERE s.file_row>0 AND NOT EXISTS (SELECT 1 FROM vp_files f WHERE f.tkey='v' AND f.source_id=s.id)) "
+                       "WHERE (s.file_row>0 OR s.chat_id IN (SELECT chat_id FROM bot_groups WHERE member=1)) "      # 2.44.0
+                       "AND NOT EXISTS (SELECT 1 FROM vp_files f WHERE f.tkey='v' AND f.source_id=s.id)) "
                        "ORDER BY m.send_count DESC, m.added DESC LIMIT 2000")
             rows = await asyncio.to_thread(self.db.q_side, sql)
             for row in rows:
@@ -159,13 +160,15 @@ class VaultCopy:
                     break
                 if posts.huge(row["id"]):
                     continue
-                srcs = self.db.q("SELECT id, file_row, src FROM movie_sources WHERE movie_id=?", (row["id"],))
+                srcs = self.db.q("SELECT id, file_row, src, chat_id FROM movie_sources WHERE movie_id=?", (row["id"],))
                 left = [s for s in srcs if s["id"] not in placed]
                 if not left:
                     continue
                 can_bridge = personal and posts.bridge_cap > 0
                 bulk = self.bulk_ok(t_v)
-                if not (can_bridge or bulk) and not any(s["file_row"] for s in left):
+                bj = getattr(self.hub, "botjoin", None)
+                direct = bj is not None and bj.on() and any(s["src"] == "grp" and bj.member(int(s["chat_id"] or 0)) for s in left)
+                if not (can_bridge or bulk or direct) and not any(s["file_row"] for s in left):
                     continue
                 before = posts.bridged
                 try:
@@ -315,6 +318,10 @@ class VaultCopy:
         hb = getattr(self.hub, "helpers", None)
         if hb is not None and hb.stats_line():
             lines.append(hb.stats_line())                        # 2.40.4: how much each bot sent today
+        bj = getattr(self.hub, "botjoin", None)
+        if bj is not None and bj.on():                           # 2.44.0: groups the bot copies from by itself
+            c = bj.counts()
+            lines.append(f"🤖 הבוט בתוך {c['member']:,} קבוצות מקור ומעתיק מהן בעצמו · נוסף היום ל-{c['today']} · לא אפשרו {c['refused']:,}")
         return "\n".join(lines)
 
     def hours_to_new_day(self) -> int:
@@ -332,6 +339,7 @@ class VaultCopy:
 
     # ------------------------------------------------------------------ 🚀 the scanning account forwards in batches
     def bulk_ok(self, t: dict | None) -> bool:
+        """The scanning account forwards straight into the storage (2.44.0: at ⚡ too, not only at 🚀)."""
         sp = getattr(self.hub, "speed", None)
         return (t is not None and t.get("key") == "v" and t.get("layout") != "stream" and features.on("vault_bulk_forward")
                 and sp is not None and sp.bulk_forward_ok() and self.fwd_left_today() > 0)

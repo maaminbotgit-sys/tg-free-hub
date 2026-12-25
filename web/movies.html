@@ -1138,6 +1138,21 @@ function pager(grid, params, onTotal, onFirst) {
   async function more() {
     if (loading || done) return; loading = true; spinner.classList.remove("hidden");
     try {
+      // 2.44.0 catalog_live: the phone's copy answers the list (and a search that finds something) - no server call
+      if (fon("catalog_live") && fon("phone_catalog") && window.MovieIndex && MovieIndex.ready()) {
+        const p0 = params();
+        const loc = MovieIndex.browse(p0, offset, 30);
+        if (loc && (loc.items.length || !p0.q || offset)) {
+          if (onTotal && !offset) onTotal(loc.total || 0);
+          const first = !offset;
+          if (first) grid.replaceChildren();
+          loc.items.forEach((c) => grid.append(card(c)));
+          offset += loc.items.length; done = !loc.more;
+          if (first && onFirst) onFirst(loc);
+          if (!offset && grid.isConnected) grid.replaceWith(stateBox("לא נמצאו כותרים", "נסו מילה אחרת, באנגלית או בעברית."));
+          return;
+        }
+      }
       const q = new URLSearchParams({ ...params(), offset, limit: 30, ...(onTotal && !offset ? { total: 1 } : {}) });
       // 2.36.0: the first page opens at once from what this phone saw last time; the server's copy replaces it below
       const ck = !offset && !params().q && window.MCache ? "br:" + q : "";
@@ -1790,7 +1805,10 @@ else {
   if (link) setTimeout(() => openLink(link), 300);
   const deep = (location.hash.match(/m=(\d+)/) || [])[1];
   if (deep) openItem(Number(deep));
-  setTimeout(function syncIdx() { if (window.MovieIndex && fon("phone_catalog")) MovieIndex.sync(api); else if (!window.Features) setTimeout(syncIdx, 1500); }, 2500);   // 2.34.0
+  setTimeout(function syncIdx() {                                    // 2.34.0; 2.44.0: every minute (catalog_live)
+    if (window.MovieIndex && fon("phone_catalog")) { if (fon("catalog_live") && MovieIndex.live) MovieIndex.live(api); else MovieIndex.sync(api); }
+    else if (!window.Features) setTimeout(syncIdx, 1500);
+  }, 2500);
   const play = (location.hash.match(/play=(\d+)/) || [])[1];          // "▶️ צפייה" from the bot
   if (play) { const go = () => window.Player ? watch(Number(play)) : setTimeout(go, 120); go(); }
 }

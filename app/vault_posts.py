@@ -622,7 +622,10 @@ class TitlePosts(StreamMixin, LayoutMixin):
         todo, in_v, moved = await self._heavy(pid, self._plan, t, pid, mem)
         flat = self.flat_post(t, post)
         existed = post is not None
-        can = [s for s in todo if s["file_row"] or s["id"] in in_v or s["id"] in moved or (bridge and s["src"] == "grp")]
+        bj = getattr(self.hub, "botjoin", None)
+        direct = (lambda s: s["src"] == "grp" and bj.member(int(s["chat_id"] or 0))) if bj is not None and bj.on() else (lambda s: False)
+        can = [s for s in todo if s["file_row"] or s["id"] in in_v or s["id"] in moved or (bridge and s["src"] == "grp")
+               or direct(s)]                                  # 2.44.0: from a group the bot is in, it copies by itself
         if not post and not can:                       # no post until a file can go under it
             return 0
         if not post:
@@ -747,9 +750,12 @@ class TitlePosts(StreamMixin, LayoutMixin):
     def _bulk_run(self, t: dict, todo: list[dict], i: int, pid: int, mem: list[dict], kind: str, label: str, vc) -> list[dict]:
         """🚀: the files from todo[i] on that the scanning account can forward in one request: from a source group, the
         same group, rising message ids, the same separator, not yet in the bot's library; as many as the ramp allows."""
+        bj = getattr(self.hub, "botjoin", None)
+
         def fits(s):
             return (s.get("src") == "grp" and not s.get("file_row") and s.get("chat_id") and s.get("msg_id")
-                    and vc.can_forward_from(int(s["chat_id"])) and not vc.was_missed(s["id"]))
+                    and vc.can_forward_from(int(s["chat_id"])) and not vc.was_missed(s["id"])
+                    and not (bj is not None and bj.on() and bj.member(int(s["chat_id"]))))   # 2.44.0: the bot copies those
         first = todo[i]
         if not fits(first):
             return []
@@ -981,6 +987,12 @@ class TitlePosts(StreamMixin, LayoutMixin):
             if r:
                 src = (r["chat_id"], r["msg_id"])
         row = None
+        bj = getattr(self.hub, "botjoin", None)
+        if src is None and not s["file_row"] and s["src"] == "grp" and bj is not None and bj.on() and bj.member(int(s["chat_id"] or 0)):
+            src = (int(s["chat_id"]), int(s["msg_id"]))               # 2.44.0: the bot is in the group - it copies by itself
+            direct = True
+        else:
+            direct = False
         if src is None:
             file_row = s["file_row"]
             if not file_row and bridge and s["src"] == "grp" and (self.bridge_cap is None or self.bridge_cap > 0):
@@ -1006,6 +1018,8 @@ class TitlePosts(StreamMixin, LayoutMixin):
         try:
             r = await self.send(chat, "copyMessage", from_chat_id=src[0], message_id=src[1], **p)
         except TGError as e:
+            if direct and e.code != 429:                              # removed from the group (or the file is gone)
+                bj.gone(src[0])
             if row is None or e.code == 429:
                 raise PostsError(str(e)) from e
             method, field = {"video": ("sendVideo", "video"), "audio": ("sendAudio", "audio")}.get(row["kind"], ("sendDocument", "document"))

@@ -30,6 +30,8 @@ PRESETS = {"slow": ("🐢", "בטוח"), "fast": ("⚡", "מהיר"), "max": ("�
 ORDER = ["slow", "fast", "max"]
 RESTRICT_HOURS = 24
 SCAN_PAR = {"slow": 2, "fast": 4, "max": 6}
+FAST_BATCH = 30                 # 2.44.0: the scanning account's batch at ⚡ (🚀 goes up to 100)
+FAST_PAUSE = 30.0
 
 
 def is_restricted(exc: BaseException) -> bool:
@@ -111,7 +113,10 @@ class Speed:
             return True
 
     def bulk_forward_ok(self) -> bool:
-        if self.preset() != "max" or self.halted():
+        """2.44.0: the scanning account forwards straight into the storage at ⚡ too (at 🐢 never)."""
+        if self.preset() not in ("fast", "max") or self.halted():
+            return False
+        if self.preset() == "fast" and not features.on("scan_direct_fast"):
             return False
         g2 = getattr(self.hub, "g2", None)
         return bool(g2 is not None and features.on("scan_account") and g2.scan_user.configured())
@@ -122,7 +127,11 @@ class Speed:
             r = json.loads(self.db.meta_get(RAMP_META, "") or "{}")
         except ValueError:
             r = {}
-        return {"batch": int(r.get("batch", 20)), "pause": float(r.get("pause", 20.0)), "ok": int(r.get("ok", 0))}
+        out = {"batch": int(r.get("batch", 20)), "pause": float(r.get("pause", 20.0)), "ok": int(r.get("ok", 0))}
+        if self.preset() == "fast":                               # 2.44.0: ⚡ - smaller batches, longer pauses
+            out["batch"] = min(out["batch"], FAST_BATCH)
+            out["pause"] = max(out["pause"], FAST_PAUSE)
+        return out
 
     def ramp_ok(self) -> dict:
         r = self.ramp()

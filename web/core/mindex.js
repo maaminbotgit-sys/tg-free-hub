@@ -3,7 +3,11 @@
      MovieIndex.search(q, { type, genre, genres }) -> cards, at once and without a network
      MovieIndex.ready()                   -> true once there is a copy
    The server leaves out whatever this viewer may not see; a change in that (a restriction, a hidden genre) changes
-   the epoch, and the phone takes everything again. Without IndexedDB (private mode) the copy lives in memory only. */
+   the epoch, and the phone takes everything again. Without IndexedDB (private mode) the copy lives in memory only.
+   2.44.0 catalog_live: MovieIndex.live(api) keeps it current - every minute while the app is on the screen (only what
+   changed, a few KB), and at once when the app comes back; MovieIndex.browse(params, offset, limit) answers the lists
+   and the search from the phone, without asking the server (null when it needs the server: a source group, a person,
+   a language, my list, a sort the copy doesn't know). */
 (function () {
   const DBN = "mv-index", ST = "kv";
   let items = new Map(), meta = { t: 0, epoch: "", genres: {} }, loaded = false, syncing = null;
@@ -70,5 +74,48 @@
     out.sort((a, b) => (o.sort === "rating" ? b[5] - a[5] : o.sort === "year" ? b[4] - a[4] : o.sort === "az" ? String(a[2]).localeCompare(b[2], "he") : b[9] - a[9]));
     return out.slice(0, o.limit || 60).map(card);
   }
-  window.MovieIndex = { sync, search, load, ready: () => items.size > 0, size: () => items.size };
+  /* 2.44.0: the lists from the phone */
+  const LOCAL_KEYS = new Set(["q", "genre", "genres", "type", "sort", "year_from", "year_to", "min_rating", "title", "offset", "limit", "total"]);
+  const LOCAL_SORTS = new Set(["new", "old", "rating", "year", "az", ""]);
+  function canServe(p) {
+    for (const [k, v] of Object.entries(p || {})) {
+      if (LOCAL_KEYS.has(k)) continue;
+      if (v === "" || v === false || v === null || v === undefined || v === 0 || v === "0") continue;
+      return false;                                   // group / person / language / my list / region: the server knows
+    }
+    return LOCAL_SORTS.has(String((p || {}).sort || ""));
+  }
+  function browse(p, offset = 0, limit = 30) {
+    if (!items.size || !canServe(p)) return null;
+    const toks = norm(p.q).split(" ").filter(Boolean);
+    const want = (p.genres ? String(p.genres).split(",") : []).concat(p.genre ? [p.genre] : []).map(Number).filter(Boolean);
+    const yf = Number(p.year_from) || 0, yt = Number(p.year_to) || 0, mr = Number(p.min_rating) || 0;
+    const out = [];
+    for (const x of items.values()) {
+      if (p.type && (p.type === "series") !== (x[1] === "s")) continue;
+      if (want.length && !want.every((g) => (x[6] || []).includes(g))) continue;
+      if (yf && (x[4] || 0) < yf) continue;
+      if (yt && (x[4] || 0) > yt) continue;
+      if (mr && (x[5] || 0) < mr) continue;
+      if (toks.length) {
+        const hay = " " + norm(x[2] + " " + (x[3] || "")) + " ";
+        if (!toks.every((t) => hay.includes(" " + t) || (t.length > 2 && hay.includes(t)))) continue;
+      }
+      out.push(x);
+    }
+    const s = p.sort || "new";
+    out.sort((a, b) => s === "rating" ? b[5] - a[5] : s === "year" ? b[4] - a[4] : s === "az" ? String(a[2]).localeCompare(b[2], "he")
+      : s === "old" ? a[9] - b[9] : b[9] - a[9]);
+    const page = out.slice(offset, offset + limit).map(card);
+    return { items: page, more: offset + page.length < out.length, total: out.length, local: true };
+  }
+  let timer = null;
+  function live(api, every = 60000) {
+    const tick = () => { if (document.visibilityState === "visible") sync(api); };
+    tick();
+    if (timer) clearInterval(timer);
+    timer = setInterval(tick, every);
+    document.addEventListener("visibilitychange", tick);
+  }
+  window.MovieIndex = { sync, search, browse, canServe, live, load, ready: () => items.size > 0, size: () => items.size };
 })();

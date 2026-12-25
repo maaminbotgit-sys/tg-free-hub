@@ -121,6 +121,16 @@ class Restrict:
             self.db.conn.execute("CREATE INDEX IF NOT EXISTS idx_movies_rflags ON movies(rflags)")
             self.db.conn.commit()
 
+    def soft_changed(self) -> None:
+        """2.44.0: what is visible changed for a few titles only (a series became whole, someone asked to see one): the
+        cache is renewed, but the phones' catalog epoch stays - those titles reach them as changes (movies.changed)."""
+        with self._lock:
+            self._srev = getattr(self, "_srev", 0) + 1
+            self._cache.clear()
+        mv = getattr(self.hub, "movies", None)
+        if mv is not None:
+            mv._home_hit = None
+
     def changed(self) -> None:
         with self._lock:
             self._rev += 1
@@ -248,7 +258,7 @@ class Restrict:
         adv = bool(ad is not None and ad.visible_uid(uid))
         sx = getattr(self.hub, "seasons", None)                  # 2.43.0: series with a missing episode
         sx_on = sx is not None and sx.on()
-        key = (aud, uid if aud == "user" and self.may_adult(uid) else 0, adv, self._rev,
+        key = (aud, uid if aud == "user" and self.may_adult(uid) else 0, adv, self._rev, getattr(self, "_srev", 0),
                (uid if sx_on and sx.revealed(uid or 0) else 0) if sx_on else -1)
         with self._lock:
             hit = self._cache.get(key)

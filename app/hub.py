@@ -124,6 +124,8 @@ class Hub:
         self.seasons = Seasons(self)                     # 2.43.0: every season: how many episodes out of how many
         from .added_digest import AddedDigest
         self.added = AddedDigest(self)                   # 2.43.0: "🍿 נוספו N סרטים וסדרות" in 📣
+        from .bot_join import BotJoin
+        self.botjoin = BotJoin(self)                     # 2.44.0: the bot in the source groups (it copies by itself)
         from .identify import Identify
         self.ident = Identify(self)                      # 2.35.0: which movie is this picture / video from
         self.updater = Updater(self)

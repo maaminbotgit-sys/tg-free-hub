@@ -221,6 +221,7 @@ def create_app(settings: Settings | None = None, client: httpx.AsyncClient | Non
             bg.append(asyncio.create_task(later(hub.split.loop())))        # 2.42.0: huge titles split into real movies
             bg.append(asyncio.create_task(later(hub.seasons.loop())))      # 2.43.0: which series are whole
             bg.append(asyncio.create_task(later(hub.added.loop())))        # 2.43.0: what was added, in 📣
+            bg.append(asyncio.create_task(later(hub.botjoin.loop())))      # 2.44.0: the bot joins the source groups
             bg.append(asyncio.create_task(hub.perf.loop()))          # wave 8 B: guards, file checks, cache prune
             bg.append(asyncio.create_task(hub.more.loop()))          # wave 7 C: scheduled broadcasts
             bg.append(asyncio.create_task(hub.aix.loop()))           # wave 8 A: weekly digests, night mood tags
