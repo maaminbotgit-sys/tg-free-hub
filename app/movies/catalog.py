@@ -447,38 +447,40 @@ class Movies:
                                  "(title LIKE '%ע%' OR title LIKE '%פ%' OR orig_title LIKE '%ע%' OR orig_title LIKE '%פ%')")
                  if any(rx.search(" ".join(x or "" for x in (r["title"], r["orig_title"]))) for rx in mark)]
         moved, touched, emptied = 0, set(), []
-        with db._lock:
-            cur = db.conn.cursor()
-            for m in cands:
-                srcs = cur.execute("SELECT * FROM movie_sources WHERE movie_id=?", (m["id"],)).fetchall()
-                cols = [d[0] for d in cur.description] if srcs else []
-                for row in srcs:
-                    s = dict(zip(cols, row))
-                    cap = ""
-                    if s["src"] == "grp":
-                        r = cur.execute("SELECT text FROM tg_messages WHERE chat_id=? AND msg_id=?", (s["chat_id"], s["msg_id"])).fetchone()
-                        cap = (r[0] if r else "") or ""
-                    elif s["file_row"]:
-                        r = cur.execute("SELECT caption FROM files WHERE id=?", (s["file_row"],)).fetchone()
-                        cap = (r[0] if r else "") or ""
-                    p = P.parse(self.admin.renamed(s["name"] or ""), self.admin.renamed(cap))
-                    if not p or p["type"] != "series":                  # the title itself holds the mark
-                        p = P.parse(self.admin.renamed(s["name"] or ""), self.admin.renamed(m["orig_title"] or m["title"] or ""))
-                    if not p or p["type"] != "series":
-                        continue
-                    src = {"ref": s["ref"], "src": s["src"], "chat_id": s["chat_id"], "msg_id": s["msg_id"], "file_row": s["file_row"],
-                           "name": s["name"] or p["title"], "size": s["size"] or 0, "duration": s["duration"] or 0, "ts": s["ts"] or 0,
-                           "flags": s.get("flags") or ""}
-                    sid = self._upsert(cur, p, [], src)
-                    if sid and sid != m["id"]:
-                        moved += 1
-                        touched.add(sid)
-                left = cur.execute("SELECT COUNT(*) FROM movie_sources WHERE movie_id=?", (m["id"],)).fetchone()[0]
-                if not left:
-                    cur.execute("UPDATE movies SET hidden=1 WHERE id=?", (m["id"],))
-                    emptied.append(m["id"])
-                    touched.add(m["id"])
-            db.conn.commit()
+        for at in range(0, len(cands), 25):                    # 2.40.6: the bot answers between the groups
+            with db._lock:
+                cur = db.conn.cursor()
+                for m in cands[at:at + 25]:
+                    srcs = cur.execute("SELECT * FROM movie_sources WHERE movie_id=?", (m["id"],)).fetchall()
+                    cols = [d[0] for d in cur.description] if srcs else []
+                    for row in srcs:
+                        s = dict(zip(cols, row))
+                        cap = ""
+                        if s["src"] == "grp":
+                            r = cur.execute("SELECT text FROM tg_messages WHERE chat_id=? AND msg_id=?", (s["chat_id"], s["msg_id"])).fetchone()
+                            cap = (r[0] if r else "") or ""
+                        elif s["file_row"]:
+                            r = cur.execute("SELECT caption FROM files WHERE id=?", (s["file_row"],)).fetchone()
+                            cap = (r[0] if r else "") or ""
+                        p = P.parse(self.admin.renamed(s["name"] or ""), self.admin.renamed(cap))
+                        if not p or p["type"] != "series":                  # the title itself holds the mark
+                            p = P.parse(self.admin.renamed(s["name"] or ""), self.admin.renamed(m["orig_title"] or m["title"] or ""))
+                        if not p or p["type"] != "series":
+                            continue
+                        src = {"ref": s["ref"], "src": s["src"], "chat_id": s["chat_id"], "msg_id": s["msg_id"], "file_row": s["file_row"],
+                               "name": s["name"] or p["title"], "size": s["size"] or 0, "duration": s["duration"] or 0, "ts": s["ts"] or 0,
+                               "flags": s.get("flags") or ""}
+                        sid = self._upsert(cur, p, [], src)
+                        if sid and sid != m["id"]:
+                            moved += 1
+                            touched.add(sid)
+                    left = cur.execute("SELECT COUNT(*) FROM movie_sources WHERE movie_id=?", (m["id"],)).fetchone()[0]
+                    if not left:
+                        cur.execute("UPDATE movies SET hidden=1 WHERE id=?", (m["id"],))
+                        emptied.append(m["id"])
+                        touched.add(m["id"])
+                db.conn.commit()
+            time.sleep(0.002)
         db.meta_set(self.REPARSE_META, str(time.time()))
         if touched:
             self._refresh(touched)
@@ -572,7 +574,7 @@ class Movies:
         for i in range(0, len(ids), 400):
             chunk = ids[i:i + 400]
             marks = ",".join("?" * len(chunk))
-            rows = self.db.q(f"SELECT movie_id, COUNT(*) n, MAX(ts) t, GROUP_CONCAT(quality) q FROM movie_sources "
+            rows = self.db.q_side(f"SELECT movie_id, COUNT(*) n, MAX(ts) t, GROUP_CONCAT(quality) q FROM movie_sources "
                              f"WHERE movie_id IN ({marks}) GROUP BY movie_id", tuple(chunk))
             with self.db._lock:
                 for r in rows:

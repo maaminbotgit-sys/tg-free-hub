@@ -194,8 +194,16 @@ class TgBackup:
                     else:
                         async def up(done, total, title=title):
                             await say(f"{title} · {done * 100 // max(total, 1)}% ({size_txt(done)} מתוך {size_txt(total)})")
-                        await mtproto.send_big(self.hub.s.tg_api_id, self.hub.s.tg_api_hash, self.hub.s.bot_token,
-                                               chat, p, c, progress=up)
+                        for attempt in range(3):             # 2.40.6: an upload that got stuck is sent again
+                            try:
+                                await mtproto.send_big(self.hub.s.tg_api_id, self.hub.s.tg_api_hash, self.hub.s.bot_token,
+                                                       chat, p, c, progress=up)
+                                break
+                            except (TimeoutError, ConnectionError) as e:
+                                if attempt == 2:
+                                    raise
+                                log.warning("backup upload, try %d: %s", attempt + 1, e)
+                                await say(f"{title}: נעצר באמצע, מנסה שוב ({attempt + 2} מתוך 3)…", force=True)
                     os.remove(p)
                 self.hub.db.meta_set("last_backup", str(time.time()))
                 self.hub.db.meta_set("tgbackup:last", f"{day}|{size}|{len(parts)}|{why}")

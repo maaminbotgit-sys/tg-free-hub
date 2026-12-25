@@ -154,7 +154,7 @@ class StreamMixin:
             srcs = dd.unique(t, [s for s in srcs if s["id"] not in tw], prefer=placed)
         todo = [s for s in srcs if s["id"] not in placed]
         post = self.db.one("SELECT * FROM vp_posts WHERE tkey=? AND movie_id=?", (tkey, pid))
-        in_v = {r["source_id"] for r in self.db.q("SELECT source_id FROM vp_files WHERE tkey='v'")} if tkey != "v" else set()
+        in_v = self.in_v_among([x["id"] for x in srcs]) if tkey != "v" else set()
         can = [s for s in srcs if s["file_row"] or s["id"] in in_v or (bridge and s["src"] == "grp")]
         if not can:
             return 0

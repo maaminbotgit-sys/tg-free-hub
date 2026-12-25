@@ -119,30 +119,31 @@ class Dedupe:
                                      "part": r["part"] or 0, "quality": r["quality"] or "", "src": r["src"], "chat_id": r["chat_id"],
                                      "msg_id_src": r["msg_id"], "file_row": r["file_row"] or 0, "doc": 0, "uid": "", "width": 0,
                                      "height": 0}
-        by_chat: dict[int, list[int]] = {}
+        by_chat: dict[int, dict[int, list[dict]]] = {}      # 2.40.6: chat -> message -> its files (was: all files, again and again)
         for m in out.values():
             if m["src"] == "grp" and m["chat_id"] and m["msg_id_src"]:
-                by_chat.setdefault(int(m["chat_id"]), []).append(int(m["msg_id_src"]))
-        cols = {r[1] for r in self.db.conn.execute("PRAGMA table_info(tg_messages)").fetchall()}
+                by_chat.setdefault(int(m["chat_id"]), {}).setdefault(int(m["msg_id_src"]), []).append(m)
+        with self.db._lock:
+            cols = {r[1] for r in self.db.conn.execute("PRAGMA table_info(tg_messages)").fetchall()}
         if {"doc_id", "width", "height"} <= cols:
-            for chat, mids in by_chat.items():
+            for chat, msgs in by_chat.items():
+                mids = list(msgs)
                 for i in range(0, len(mids), 500):
                     part = mids[i:i + 500]
-                    rows = self.db.q(f"SELECT msg_id, doc_id, width, height FROM tg_messages WHERE chat_id=? AND msg_id IN "
-                                     f"({','.join('?' * len(part))})", (chat, *part))
-                    got = {int(r["msg_id"]): r for r in rows}
-                    for m in out.values():
-                        if m["src"] == "grp" and int(m["chat_id"] or 0) == chat and int(m["msg_id_src"] or 0) in got:
-                            r = got[int(m["msg_id_src"])]
+                    for r in self.db.q(f"SELECT msg_id, doc_id, width, height FROM tg_messages WHERE chat_id=? AND msg_id IN "
+                                       f"({','.join('?' * len(part))})", (chat, *part)):
+                        for m in msgs.get(int(r["msg_id"]), ()):
                             m["doc"], m["width"], m["height"] = int(r["doc_id"] or 0), int(r["width"] or 0), int(r["height"] or 0)
-        rows_f = [m["file_row"] for m in out.values() if m["file_row"]]
+        by_file: dict[int, list[dict]] = {}
+        for m in out.values():
+            if m["file_row"]:
+                by_file.setdefault(int(m["file_row"]), []).append(m)
+        rows_f = list(by_file)
         for i in range(0, len(rows_f), 500):
             part = rows_f[i:i + 500]
-            got = {int(r["id"]): r["file_unique_id"] or "" for r in self.db.q(
-                f"SELECT id, file_unique_id FROM files WHERE id IN ({','.join('?' * len(part))})", tuple(part))}
-            for m in out.values():
-                if m["file_row"] in got:
-                    m["uid"] = got[m["file_row"]]
+            for r in self.db.q(f"SELECT id, file_unique_id FROM files WHERE id IN ({','.join('?' * len(part))})", tuple(part)):
+                for m in by_file.get(int(r["id"]), ()):
+                    m["uid"] = r["file_unique_id"] or ""
         return out
 
     def quality_of(self, s: dict) -> str:
@@ -161,7 +162,7 @@ class Dedupe:
         return D.quality_from_dims(w, h) or (s.get("quality") or "")
 
     def twins(self, tkey: str) -> set[int]:
-        return {int(r["source_id"]) for r in self.db.q("SELECT source_id FROM vp_twins WHERE tkey=?", (tkey,))}
+        return {int(r["source_id"]) for r in self.db.q_side("SELECT source_id FROM vp_twins WHERE tkey=?", (tkey,))}
 
     def twins_among(self, tkey: str, sids) -> set[int]:
         """The twins of one title (only its own sources are looked up)."""
@@ -213,7 +214,7 @@ class Dedupe:
         return col in cache[table]
 
     def samples(self) -> set[int]:
-        return {int(r["source_id"]) for r in self.db.q("SELECT source_id FROM sample_sources")}
+        return {int(r["source_id"]) for r in self.db.q_side("SELECT source_id FROM sample_sources")}
 
     # ------------------------------------------------------------------ before sending
     def filter_twins(self, t: dict, pid: int, todo: list[dict]) -> list[dict]:
@@ -234,13 +235,15 @@ class Dedupe:
         cands.sort(key=lambda m: -D.richness(m))                 # among twins that both wait, the fuller name is sent
         keep: list[dict] = []
         skipped = set()
+        pool = D.Pool(placed, thr)
         for c in cands:
-            other, why = D.twin_of(c, placed + keep, thr)
+            other, why = pool.twin_of(c)
             if other is not None:
                 self.record_twin(tkey, c["id"], other["id"], why)
                 skipped.add(c["id"])
                 continue
             keep.append(c)
+            pool.add(c)
         return [s for s in todo if s["id"] not in skipped]
 
     def unique(self, t: dict, srcs: list[dict], prefer: set | None = None) -> list[dict]:
@@ -255,13 +258,15 @@ class Dedupe:
                        key=lambda m: (m["id"] not in prefer, -D.richness(m)))
         keep: list[dict] = []
         skipped = set()
+        pool = D.Pool([], thr)
         for c in cands:
-            other, why = D.twin_of(c, keep, thr)
+            other, why = pool.twin_of(c)
             if other is not None:
                 self.record_twin(t["key"], c["id"], other["id"], why)
                 skipped.add(c["id"])
                 continue
             keep.append(c)
+            pool.add(c)
         return [s for s in srcs if s["id"] not in skipped]
 
     # ------------------------------------------------------------------ deleting (bot first, then the owning account)
@@ -339,10 +344,11 @@ class Dedupe:
             rows = self.db.q("SELECT * FROM vp_files WHERE tkey=? AND post=?", (tkey, pid))
             all_rows += rows
             if self.on() and len(rows) > 1:
-                metas = self.metas([r["source_id"] for r in rows])
-                items = [{**metas[int(r["source_id"])], "msg_id": r["msg_id"], "added": r["added"]} for r in rows
-                         if int(r["source_id"]) in metas]
-                groups = D.clusters(items, thr)
+                def twins(rows=rows):
+                    metas = self.metas([r["source_id"] for r in rows])
+                    return D.clusters([{**metas[int(r["source_id"])], "msg_id": r["msg_id"], "added": r["added"]} for r in rows
+                                       if int(r["source_id"]) in metas], thr)
+                groups = twins() if len(rows) <= 200 else await asyncio.to_thread(twins)      # 2.40.6
                 if groups:
                     async with posts._lock_for(tkey, pid):
                         res["deleted"] += await self._drop(t, pid, groups, thr)

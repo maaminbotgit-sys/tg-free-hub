@@ -447,7 +447,7 @@ class LayoutMixin:
     def orphans(self, tkey: str, limit: int = 50) -> list[int]:
         """Posts of titles that have nothing to show any more (hidden, or every file moved to another title)."""
         out = []
-        for r in self.db.q("SELECT p.movie_id FROM vp_posts p LEFT JOIN movies m ON m.id=p.movie_id WHERE p.tkey=? AND p.movie_id>0 "
+        for r in self.db.q_side("SELECT p.movie_id FROM vp_posts p LEFT JOIN movies m ON m.id=p.movie_id WHERE p.tkey=? AND p.movie_id>0 "
                            "AND (m.id IS NULL OR m.hidden=1 OR NOT EXISTS (SELECT 1 FROM movie_sources s WHERE s.movie_id=p.movie_id)) "
                            "LIMIT ?", (tkey, int(limit))):
             out.append(int(r["movie_id"]))

@@ -172,6 +172,35 @@ def twin_of(cand: dict, others: list[dict], threshold: float = DEFAULT_THRESHOLD
     return None, ""
 
 
+class Pool:
+    """2.40.6: the same answer as twin_of over a growing list, but a file is compared only with files that can be its twin
+    (the same Telegram id, or exactly the same size) - not with all of them."""
+
+    def __init__(self, items: list[dict], threshold: float = DEFAULT_THRESHOLD):
+        self.threshold = threshold
+        self.items: list[dict] = []
+        self.by: dict[str, list[int]] = {}
+        for f in items:
+            self.add(f)
+
+    @staticmethod
+    def _keys(f: dict) -> list[str]:
+        size = _num(f.get("size"))
+        return sorted(ids_of(f)) + ([f"s:{size}"] if size > 0 else [])
+
+    def add(self, f: dict) -> None:
+        self.items.append(f)
+        for k in self._keys(f):
+            self.by.setdefault(k, []).append(len(self.items) - 1)
+
+    def twin_of(self, cand: dict) -> tuple[dict | None, str]:
+        for i in sorted({i for k in self._keys(cand) for i in self.by.get(k, ())}):      # the first one, as in twin_of
+            why = same_file(cand, self.items[i], self.threshold)
+            if why:
+                return self.items[i], why
+        return None, ""
+
+
 def quality_from_dims(width, height) -> str:
     """The quality a video really has, from its size in pixels (a wide 1920x800 movie is 1080p too)."""
     w, h = _num(width), _num(height)

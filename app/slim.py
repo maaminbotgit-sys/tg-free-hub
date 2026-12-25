@@ -154,7 +154,8 @@ class Slim:
     async def _backed_up(self) -> bool:
         """A fresh backup is in Telegram (the update script sends one), or one is sent now."""
         tb = getattr(self.hub, "tgbackup", None)
-        if tb is not None and tb.lock.locked():                   # one is on its way: wait for it
+        if (time.time() - self._int("last_backup") >= BACKUP_FRESH and tb is not None
+                and tb.lock.locked()):                            # none is fresh, and one is on its way: wait for it
             async with tb.lock:
                 pass
         if time.time() - self._int("last_backup") < BACKUP_FRESH:
@@ -201,6 +202,26 @@ class Slim:
             self.db.conn.execute("DROP INDEX IF EXISTS idx_tgmsg_chat")
             self.db.conn.commit()
 
+    # ------------------------------------------------------------------ 2.40.6: "titles" that are thousands of files
+    def huge_titles(self) -> list[dict]:
+        from .vault_posts import HUGE
+        try:
+            return [dict(r) for r in self.db.q_side(
+                "SELECT id, title, type, n_sources n FROM movies WHERE hidden=0 AND ((type='movie' AND n_sources>?) OR n_sources>?) "
+                "ORDER BY n_sources DESC LIMIT 15", (HUGE["movie"], HUGE["series"]))]
+        except sqlite3.OperationalError:
+            return []
+
+    async def tell_huge(self) -> None:
+        rows = await asyncio.to_thread(self.huge_titles)
+        sig = ",".join(str(r["id"]) for r in rows)
+        if not rows or sig == self.db.meta_get("slim:huge", ""):
+            return
+        self.db.meta_set("slim:huge", sig)
+        await self.hub.perf._say("⚠️ כותרים עם יותר מדי קבצים. כנראה אלה אלפי קבצים שונים עם שם לא ברור, שנקראו כסרט אחד:\n"
+                                 + "\n".join(f"• {r['title'][:60]}: {r['n']:,} קבצים" for r in rows)
+                                 + "\nהם לא נשלחים למחסנים. אפשר להסתיר אותם מדף הכותר באפליקציה.")
+
     # ------------------------------------------------------------------ all of it
     async def round(self, force: bool = False) -> dict:
         async with self.lock:
@@ -209,6 +230,7 @@ class Slim:
                 await self.hub.perf._say(f"🖼 נמחקו מהשרת כל התמונות השמורות: התפנו {size_txt(out['pictures'])}. "
                                          "מעכשיו הן נקראות ישר מ-TMDB.")
             await asyncio.to_thread(self.drop_twin_index)
+            await self.tell_huge()
             first = not self.db.meta_get(DONE, "")
             if features.on(KEY) and (first or force or self.db.meta_get("slim:day", "") != features.today()):
                 self.db.meta_set("slim:day", features.today())

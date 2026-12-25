@@ -70,7 +70,7 @@ class VaultCopy:
 
     def placed_v(self) -> set[int]:
         """What is in the storage group, and twins of it (never sent: 2.40.0)."""
-        placed = {r["source_id"] for r in self.db.q("SELECT source_id FROM vp_files WHERE tkey='v'")}
+        placed = {r["source_id"] for r in self.db.q_side("SELECT source_id FROM vp_files WHERE tkey='v'")}
         dd = getattr(self.hub, "dedupe", None)
         if dd is not None:
             placed |= dd.twins("v")
@@ -99,18 +99,29 @@ class VaultCopy:
         if t is None:
             return {"titles": 0, "songs": 0}
         cached = getattr(self, "_wait_cache", None)
-        if cached and not fresh and time.monotonic() - cached[0] < self.WAIT_TTL:
+        if cached and not fresh:
+            if time.monotonic() - cached[0] >= self.WAIT_TTL:
+                self._recount()                         # 2.40.6: counted again in a thread; this once the last count
             return dict(cached[1])
         twins = "AND NOT EXISTS (SELECT 1 FROM vp_twins w WHERE w.tkey='v' AND w.source_id=s.id) " if self._has("vp_twins") else ""
         samples = "AND NOT EXISTS (SELECT 1 FROM sample_sources x WHERE x.source_id=s.id) " if self._has("sample_sources") else ""
-        titles = self.db.one("SELECT COUNT(DISTINCT s.movie_id) c FROM movie_sources s JOIN movies m ON m.id=s.movie_id "
+        titles = self.db.q_side("SELECT COUNT(DISTINCT s.movie_id) c FROM movie_sources s JOIN movies m ON m.id=s.movie_id "
                              "WHERE m.hidden=0 AND m.rflags=0 AND NOT EXISTS (SELECT 1 FROM vp_files f WHERE f.tkey='v' "
-                             "AND f.source_id=s.id) " + twins + samples)["c"]
+                             "AND f.source_id=s.id) " + twins + samples)[0]["c"]
         songs = self.db.one("SELECT COUNT(*) c FROM music_tracks WHERE status='ready' AND file_id!='' AND id NOT IN "
                             "(SELECT track_id FROM vault_songs)")["c"]
         out = {"titles": int(titles or 0), "songs": int(songs or 0)}
         self._wait_cache = (time.monotonic(), out)
         return dict(out)
+
+    def _recount(self) -> None:
+        t = getattr(self, "_wait_task", None)
+        if t is not None and not t.done():
+            return
+        try:
+            self._wait_task = asyncio.get_running_loop().create_task(asyncio.to_thread(self.waiting, True))
+        except RuntimeError:                            # no loop (a script): counted here
+            self._wait_cache = None
 
     def _has(self, table: str) -> bool:
         return bool(self.db.one("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (table,)))
@@ -133,18 +144,21 @@ class VaultCopy:
         try:
             r = await posts.run_queue(limit=50, bridge=personal and posts.bridge_cap > 0)   # asked-for and changed first
             done += r["files"]
-            placed = self.placed_v()
+            placed = await asyncio.to_thread(self.placed_v)
             account = (personal and posts.bridge_cap > 0) or self.bulk_ok(t_v)
             if account:
-                rows = self.db.q("SELECT DISTINCT m.id FROM movies m JOIN movie_sources s ON s.movie_id=m.id WHERE m.hidden=0 "
-                                 "AND m.rflags=0 ORDER BY m.send_count DESC, m.added DESC LIMIT 2000")
+                sql = ("SELECT m.id FROM movies m WHERE m.hidden=0 AND m.rflags=0 AND EXISTS (SELECT 1 FROM movie_sources s "
+                       "WHERE s.movie_id=m.id) ORDER BY m.send_count DESC, m.added DESC LIMIT 2000")
             else:                                        # no account sends left today: what the bot can copy by itself
-                rows = self.db.q("SELECT DISTINCT m.id FROM movies m JOIN movie_sources s ON s.movie_id=m.id WHERE m.hidden=0 "
-                                 "AND m.rflags=0 AND s.file_row>0 AND s.id NOT IN (SELECT source_id FROM vp_files WHERE tkey='v') "
-                                 "ORDER BY m.send_count DESC, m.added DESC LIMIT 2000")
+                sql = ("SELECT m.id FROM movies m WHERE m.hidden=0 AND m.rflags=0 AND m.id IN (SELECT s.movie_id FROM movie_sources s "
+                       "WHERE s.file_row>0 AND NOT EXISTS (SELECT 1 FROM vp_files f WHERE f.tkey='v' AND f.source_id=s.id)) "
+                       "ORDER BY m.send_count DESC, m.added DESC LIMIT 2000")
+            rows = await asyncio.to_thread(self.db.q_side, sql)
             for row in rows:
                 if done >= limit:
                     break
+                if posts.huge(row["id"]):
+                    continue
                 srcs = self.db.q("SELECT id, file_row, src FROM movie_sources WHERE movie_id=?", (row["id"],))
                 left = [s for s in srcs if s["id"] not in placed]
                 if not left:

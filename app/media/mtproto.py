@@ -22,6 +22,8 @@ _locks: dict = {}
 _factory = None          # tests: a fake Telethon client
 _session_store = None    # (get, set) for the encrypted session string
 PART_KB = 512
+STALL_TICKS, TICK = 30, 10.0      # 2.40.6: 5 minutes with no new part = stuck (counted in ticks: a busy bot is not a stuck upload)
+START_TIMEOUT = 120
 
 
 def install(factory=None, session_store=None) -> None:
@@ -70,7 +72,14 @@ async def client(api_id: int, api_hash: str, bot_token: str):
             from telethon.sessions import StringSession
             c = TelegramClient(StringSession(saved or None), int(api_id), api_hash)
             c.flood_sleep_threshold = 60
-        await c.start(bot_token=bot_token)
+        try:
+            await asyncio.wait_for(c.start(bot_token=bot_token), START_TIMEOUT)
+        except asyncio.TimeoutError:
+            try:
+                await c.disconnect()
+            except Exception:  # noqa: BLE001
+                pass
+            raise TimeoutError("החיבור לטלגרם (MTProto) לא נפתח בזמן") from None
         if _session_store:
             try:
                 s = c.session.save()
@@ -150,8 +159,15 @@ async def send_big(api_id: int, api_hash: str, bot_token: str, chat_id: int, pat
     c = await client(api_id, api_hash, bot_token)
     ent = await peer(c, chat_id)
     kw: dict = {"caption": (caption or "")[:1000], "force_document": not as_video, "part_size_kb": PART_KB}
-    if progress is not None:
-        kw["progress_callback"] = progress
+    moved = [0]
+
+    async def on_part(done, total):
+        moved[0] += 1
+        if progress is not None:
+            r = progress(done, total)
+            if asyncio.iscoroutine(r):
+                await r
+    kw["progress_callback"] = on_part
     if topic:
         kw["reply_to"] = int(topic)
     if as_video:
@@ -162,7 +178,22 @@ async def send_big(api_id: int, api_hash: str, bot_token: str, chat_id: int, pat
             kw["attributes"] = [DocumentAttributeVideo(duration=dur, w=w, h=h, supports_streaming=True)]
         except ImportError:
             pass
-    m = await c.send_file(ent, path, **kw)
+    task = asyncio.ensure_future(c.send_file(ent, path, **kw))
+    seen, still = 0, 0
+    try:
+        while not task.done():
+            await asyncio.wait({task}, timeout=TICK)
+            still = still + 1 if moved[0] == seen else 0
+            seen = moved[0]
+            if still >= STALL_TICKS and not task.done():
+                raise TimeoutError("ההעלאה לטלגרם נעצרה באמצע")
+    except BaseException:
+        task.cancel()
+        await asyncio.wait({task}, timeout=5)
+        if still >= STALL_TICKS:
+            await reset()                                 # the next try opens a new connection
+        raise
+    m = task.result()
     return _as_bot_message(m, chat_id, path, as_video)
 
 

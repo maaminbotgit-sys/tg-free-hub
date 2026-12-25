@@ -36,6 +36,13 @@ from .vp_stream import StreamMixin
 
 log = logging.getLogger("vault.posts")
 
+# 2.40.6: a "title" with more files than this is thousands of badly named files that were read as one name (one real
+# catalog had a "movie" with 404,835 files). It is not sent to the storage, and the admin is told its name.
+HUGE = {"movie": 2000, "series": 50000}
+COLL_TTL = 60                     # the collections: refreshed in the background after this...
+COLL_OLD = 900                    # ...and never older than this
+INLINE = 200                      # a title with more files than this is worked out in a thread
+
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS vp_posts(
   tkey TEXT NOT NULL,
@@ -58,6 +65,9 @@ CREATE TABLE IF NOT EXISTS vp_files(
   chat_id INTEGER NOT NULL, msg_id INTEGER NOT NULL, label TEXT NOT NULL DEFAULT '', added REAL NOT NULL,
   PRIMARY KEY(tkey, source_id)
 );
+-- 2.40.6: every title asks for the files of its own post; without these each question read the whole table
+CREATE INDEX IF NOT EXISTS idx_vpf_post ON vp_files(tkey, post);
+CREATE INDEX IF NOT EXISTS idx_vpf_msg ON vp_files(chat_id, msg_id);
 CREATE TABLE IF NOT EXISTS vp_queue(
   tkey TEXT NOT NULL, movie_id INTEGER NOT NULL, prio INTEGER NOT NULL DEFAULT 0, added REAL NOT NULL,
   PRIMARY KEY(tkey, movie_id)
@@ -113,6 +123,7 @@ class TitlePosts(StreamMixin, LayoutMixin):
             if "pos" not in have:                                         # 2.39.0 (ה): the order of "send everything"
                 self.db.conn.execute("ALTER TABLE vp_queue ADD COLUMN pos INTEGER NOT NULL DEFAULT 0")
             self.db.conn.commit()
+        self._coll_lock: asyncio.Lock | None = None
         self._stream_schema()
         self._layout_schema()                                   # 2.40.3: a post per season, no replies
         self.banners = F.Banners(hub)
@@ -468,10 +479,34 @@ class TitlePosts(StreamMixin, LayoutMixin):
     def _collections(self) -> tuple[dict, dict]:
         """movie id -> its TMDB collection, and collection id -> the movie ids (kept for a minute)."""
         at, by_movie, by_coll = getattr(self, "_coll_cache", (0, {}, {}))
-        if time.time() - at < 60:
+        if time.time() - at < COLL_OLD:                       # (place_title keeps it fresh: warm_collections)
             return by_movie, by_coll
+        return self._load_collections()
+
+    async def warm_collections(self) -> None:
+        """2.40.6: read in a thread (a big catalog: seconds), so the bot keeps answering meanwhile."""
+        if not features.on("vault_collections") or time.time() - getattr(self, "_coll_cache", (0,))[0] < COLL_TTL:
+            return
+        if self._coll_lock is None:
+            self._coll_lock = asyncio.Lock()
+        async with self._coll_lock:
+            if time.time() - getattr(self, "_coll_cache", (0,))[0] >= COLL_TTL:
+                await asyncio.to_thread(self._load_collections)
+
+    def count_files(self, mid: int, top: int) -> int:
+        return self.db.one("SELECT COUNT(*) c FROM (SELECT 1 FROM movie_sources WHERE movie_id=? LIMIT ?)", (int(mid), int(top)))["c"]
+
+    def huge(self, mid: int) -> bool:
+        """Too many files to be one title (see HUGE)."""
+        if mid <= 0:
+            return False
+        r = self.db.one("SELECT type FROM movies WHERE id=?", (int(mid),))
+        cap = HUGE["series" if r and r["type"] == "series" else "movie"]
+        return self.count_files(mid, cap + 1) > cap
+
+    def _load_collections(self) -> tuple[dict, dict]:
         by_movie, by_coll = {}, {}
-        for r in self.db.q("SELECT e.movie_id, e.data FROM movie_extra e JOIN movies m ON m.id=e.movie_id WHERE m.type='movie' "
+        for r in self.db.q_side("SELECT e.movie_id, e.data FROM movie_extra e JOIN movies m ON m.id=e.movie_id WHERE m.type='movie' "
                            "AND e.data LIKE '%\"collection\": {%'"):
             try:
                 c = json.loads(r["data"]).get("collection")
@@ -519,8 +554,9 @@ class TitlePosts(StreamMixin, LayoutMixin):
         t = self.target(tkey)
         if t is None:
             raise PostsError("היעד לא מוגדר")
-        if not self.wants(t, mid):
+        if not self.wants(t, mid) or self.huge(mid):
             return 0
+        await self.warm_collections()
         coll = self.collection_of(mid) if tkey not in ("o", "a") else None
         pid = -int(coll["id"]) if coll else mid
         await self.ensure_genre_topic(t, mid)
@@ -529,21 +565,32 @@ class TitlePosts(StreamMixin, LayoutMixin):
                 return await self._place_stream(t, pid, coll, bridge)
             n = await self._place(t, pid, coll, bridge, bridge if bulk is None else bulk)
         # 2.36.0 quality_order: a better copy that came later goes up (4K first, then lower): the title is sent again in order
-        if n and features.on("quality_order") and self.out_of_order(tkey, pid):
+        if n and features.on("quality_order") and await self._heavy(mid, self.out_of_order, tkey, pid):
             try:
                 await self.reorder(tkey, pid)
             except TGError as e:
                 log.info("reorder after place %s: %s", pid, e)
         return n
 
-    async def _place(self, t: dict, pid: int, coll: dict | None, bridge: bool, bulk: bool = False) -> int:
+    async def _heavy(self, mid: int, fn, *args):
+        """2.40.6: fn(*args) here for an ordinary title, in a thread for a title with many files."""
+        if mid > 0 and self.count_files(mid, INLINE + 1) <= INLINE:
+            return fn(*args)
+        return await asyncio.to_thread(fn, *args)
+
+    def in_v_among(self, sids) -> set[int]:
+        """Which of these files are in the storage group."""
+        ids = [int(i) for i in sids]
+        out: set[int] = set()
+        for i in range(0, len(ids), 500):
+            part = ids[i:i + 500]
+            out |= {r["source_id"] for r in self.db.q(
+                f"SELECT source_id FROM vp_files WHERE tkey='v' AND source_id IN ({','.join('?' * len(part))})", tuple(part))}
+        return out
+
+    def _plan(self, t: dict, pid: int, mem: list[dict]) -> tuple[list[dict], set[int], dict]:
+        """What should be sent now: (files, those the storage group has, those that are here under another post)."""
         tkey = t["key"]
-        mem = self.members(t, pid)
-        if not mem:
-            return 0
-        kind = "series" if mem[0]["type"] == "series" else "movie"
-        thread = self.thread_for(t, kind, mem[0]["id"])
-        post = self.db.one("SELECT * FROM vp_posts WHERE tkey=? AND movie_id=?", (tkey, pid))
         placed = {r["source_id"] for r in self.db.q("SELECT source_id FROM vp_files WHERE tkey=? AND post=?", (tkey, pid))}
         dd = getattr(self.hub, "dedupe", None)
         srcs_all = self.sources([m["id"] for m in mem])
@@ -555,13 +602,20 @@ class TitlePosts(StreamMixin, LayoutMixin):
             smp = dd.samples_among({x["movie_id"] for x in todo}) if todo else set()
             if smp:                                            # 2.40.4: a sample / trailer of a movie is not sent
                 todo = [x for x in todo if x["id"] not in smp]
-        if tkey != "v":
-            in_v = {r["source_id"] for r in self.db.q("SELECT source_id FROM vp_files WHERE tkey='v'")}
-        else:
-            in_v = set()
+        ids = [x["id"] for x in todo]
+        return todo, (self.in_v_among(ids) if tkey != "v" else set()), (self.elsewhere(tkey, pid, ids) if self.flat(t) else {})
+
+    async def _place(self, t: dict, pid: int, coll: dict | None, bridge: bool, bulk: bool = False) -> int:
+        tkey = t["key"]
+        mem = self.members(t, pid)
+        if not mem:
+            return 0
+        kind = "series" if mem[0]["type"] == "series" else "movie"
+        thread = self.thread_for(t, kind, mem[0]["id"])
+        post = self.db.one("SELECT * FROM vp_posts WHERE tkey=? AND movie_id=?", (tkey, pid))
+        todo, in_v, moved = await self._heavy(pid, self._plan, t, pid, mem)
         flat = self.flat_post(t, post)
         existed = post is not None
-        moved = self.elsewhere(tkey, pid, [x["id"] for x in todo]) if self.flat(t) else {}
         can = [s for s in todo if s["file_row"] or s["id"] in in_v or s["id"] in moved or (bridge and s["src"] == "grp")]
         if not post and not can:                       # no post until a file can go under it
             return 0
@@ -1187,6 +1241,9 @@ class TitlePosts(StreamMixin, LayoutMixin):
         t = self.target(tkey)
         if t is None:
             raise PostsError("היעד לא מוגדר")
+        if self.huge(pid):
+            return {"moved": 0}
+        await self.warm_collections()
         async with self._lock_for(tkey, pid):
             chat = t["chat_id"]
             post = self.db.one("SELECT * FROM vp_posts WHERE tkey=? AND movie_id=?", (tkey, pid))
@@ -1258,7 +1315,7 @@ class TitlePosts(StreamMixin, LayoutMixin):
         for t in self.targets():
             for r in self.db.q("SELECT movie_id FROM vp_posts WHERE tkey=? ORDER BY updated", (t["key"],)):
                 try:
-                    if self.out_of_order(t["key"], r["movie_id"]):
+                    if not self.huge(r["movie_id"]) and self.out_of_order(t["key"], r["movie_id"]):
                         out.append((t["key"], r["movie_id"]))
                 except Exception as e:  # noqa: BLE001 - one bad title never stops the sweep
                     log.info("unsorted check %s: %s", r["movie_id"], e)

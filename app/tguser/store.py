@@ -24,20 +24,20 @@ def insert_batch(db: DB, chat_id: int, batch: list[GroupMessage]) -> int:
     """Returns how many rows were actually new. Idempotent (INSERT OR IGNORE)."""
     if not batch:
         return 0
-    before = db.one("SELECT COUNT(*) c FROM tg_messages WHERE chat_id=?", (chat_id,))["c"]
     with db._lock:
+        n0 = db.conn.total_changes                       # 2.40.6: the new rows are counted, not the whole group (twice)
         db.conn.executemany(
             "INSERT OR IGNORE INTO tg_messages(chat_id,msg_id,ts,date,sender_id,sender_name,text,reply_to,kind,"
             "file_name,size,mime,duration,doc_id,grouped_id,width,height) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
             [(chat_id, m.id, m.ts, m.date, m.sender_id, m.sender_name, m.text, m.reply_to, m.kind,
               m.file_name, m.size, m.mime, m.duration, m.doc_id, m.grouped_id, m.width, m.height) for m in batch])
+        new = db.conn.total_changes - n0
         db.conn.commit()
-    after = db.one("SELECT COUNT(*) c FROM tg_messages WHERE chat_id=?", (chat_id,))["c"]
     top = max(m.id for m in batch)
-    db.x("UPDATE tg_groups SET last_id=MAX(last_id, ?), total=?, synced_at=?, "
+    db.x("UPDATE tg_groups SET last_id=MAX(last_id, ?), total=total+?, synced_at=?, "
          "first_ts=CASE WHEN first_ts=0 OR ? < first_ts THEN ? ELSE first_ts END, last_ts=MAX(last_ts, ?) WHERE chat_id=?",
-         (top, after, time.time(), min(m.ts for m in batch), min(m.ts for m in batch), max(m.ts for m in batch), chat_id))
-    return after - before
+         (top, new, time.time(), min(m.ts for m in batch), min(m.ts for m in batch), max(m.ts for m in batch), chat_id))
+    return new
 
 
 def upsert_media(db: DB, chat_id: int, batch: list[GroupMessage], count: bool = True) -> int:

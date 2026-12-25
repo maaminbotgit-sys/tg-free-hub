@@ -78,7 +78,7 @@ class Relayout:
     async def fix_orphans(self, t: dict, limit: int = 50) -> int:
         posts = self.posts()
         n = 0
-        for pid in posts.orphans(t["key"], limit):
+        for pid in await asyncio.to_thread(posts.orphans, t["key"], limit):
             for owner in posts.owners_of_orphan(t["key"], pid):           # the files go to their real title first
                 try:
                     await posts.place_title(t["key"], owner, bridge=False)
@@ -101,6 +101,9 @@ class Relayout:
     async def rebuild(self, t: dict, pid: int) -> bool:
         posts = self.posts()
         if posts._lock_for(t["key"], pid).locked():
+            return False
+        if posts.huge(pid):                                        # 2.40.6: not a real title - left as it is
+            self._failed[(t["key"], pid)] = 3
             return False
         try:
             await posts.reorder(t["key"], pid)
