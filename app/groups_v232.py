@@ -392,6 +392,13 @@ class GroupsUI:
             return await self.join_screen(chat)
         if cmd == "/scanlogin":                                      # 2.45.0: connect it from here, like /login
             return await self.bot.remote.login_start(uid, chat, target="scan")
+        if cmd == "/scanlink":                                       # 2.46.0: invite links for the private ones
+            ss = getattr(self.hub, "scansetup", None)
+            n = ss.add_links(rest) if ss is not None else 0
+            if not n:
+                return await self.bot._send(chat, "שלח ‎/scanlink ואחריו קישורי הזמנה (t.me/+... או t.me/name), אחד או כמה בהודעה אחת.")
+            return await self.bot._send(chat, f"🔗 {n} קישורים בתור. חשבון הסריקה ייכנס דרכם, אחד כל 10 דקות. איפה שצריך אישור "
+                                              "הוא ישלח בקשה, וכשמאשרים אותו הוא יתחיל להעביר תוך 2 דקות.")
         if cmd == "/setscansession":
             try:
                 self.g2.scan_user.set_session(rest)
@@ -445,7 +452,8 @@ class GroupsUI:
                       "חיבור: ‎/scanlogin (מספר, קוד ואם יש סיסמה דו-שלבית). מחרוזת סשן מוכנה: ‎/setscansession"]
             rows = [[_b("📲 לחבר חשבון סריקה", "g2:slog")]]
         else:
-            rows = [[_b("🔄 לבדוק עכשיו את המחסן", "g2:schk")], [_b("🚪 לנתק את חשבון הסריקה", "g2:sout")]]
+            rows = [[_b("🔄 לבדוק עכשיו את המחסן", "g2:schk")], [_b("📋 לאן הוא עוד לא נכנס", "g2:smis")],
+                    [_b("🚪 לנתק את חשבון הסריקה", "g2:sout")]]
         await self.bot._send(chat, "\n".join(lines), reply_markup={"inline_keyboard": rows})
 
     async def on_callback(self, uid: int, chat: int, data: str, mid) -> str:
@@ -458,6 +466,13 @@ class GroupsUI:
             ss = getattr(self.hub, "scansetup", None)
             if ss is not None:
                 await ss.after_login(chat)
+            return ""
+        if act == "smis":
+            ss = getattr(self.hub, "scansetup", None)
+            got = ss.missing() if ss is not None else []
+            text = ("📋 לאן חשבון הסריקה עוד לא נכנס\n⏳ ביקש להצטרף ומחכה לאישור · 🔒 פרטי, צריך קישור הזמנה\n\n"
+                    + ("\n".join(got) if got else "אין כרגע.") + "\n\nקישורים: ‎/scanlink ואחריו הקישורים.")
+            await self.bot._send(chat, text)
             return ""
         if act == "sout":
             await self._show(chat, mid, "⚠️ לנתק את חשבון הסריקה? ההעברה הישירה למחסן תיעצר עד שיחובר חשבון אחר.",

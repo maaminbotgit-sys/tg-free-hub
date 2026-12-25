@@ -12,7 +12,11 @@ vault_songs    every song found in the music groups goes to 🎵 with its cover,
                top_msg_id, drop_author, drop_media_captions); it starts at a medium pace and goes up while Telegram is
                quiet, slows down on FloodWait and stops everything on PEER_FLOOD (app/speed.py). Its captions (title,
                episode, quality, name, without links) are written afterwards by the same account, at an editing pace.
-               Never the personal account; nothing is deleted or changed in the source groups.
+               Nothing is deleted or changed in the source groups.
+2.46.0         personal_forward: BOTH accounts forward straight into the storage. Each group goes to the account that
+               is in it and free soonest (its own pause), so the two take turns; the personal account more gently (a
+               batch of 20, 45 seconds between its batches, 3,000 a day; never at 🐢), and a restriction stops only it
+               (3 days). Each account writes the captions of the files it forwarded.
 """
 from __future__ import annotations
 
@@ -67,6 +71,82 @@ class VaultCopy:
         sp = getattr(self.hub, "speed", None)
         cap = sp.max_per_day() if sp is not None else 0
         return max(0, cap - self.fwd_used_today())
+
+    # ------------------------------------------------------------------ 2.46.0: both accounts forward
+    PERSONAL = "personal_forward"
+
+    def p_used_today(self) -> int:
+        return int(self.db.meta_get(f"pfwd:{self._day()}", "0") or 0)
+
+    def p_per_day(self) -> int:
+        return int(features.cfg(self.PERSONAL, "per_day", 3000) or 0)
+
+    def p_left_today(self) -> int:
+        return max(0, self.p_per_day() - self.p_used_today())
+
+    def _meta_time(self, key: str) -> float:
+        try:
+            return float(self.db.meta_get(key, "0") or 0)
+        except ValueError:
+            return 0.0
+
+    def personal_ok(self) -> bool:
+        """The personal account forwards too (⚡ / 🚀 only, under its own ceiling, not while it waits or is stopped)."""
+        if not features.on(self.PERSONAL):
+            return False
+        sp = getattr(self.hub, "speed", None)
+        if sp is None or not features.on("vault_speed") or sp.preset() not in ("fast", "max") or sp.halted():
+            return False
+        tgu = getattr(self.hub, "tguser", None)
+        if tgu is None or not tgu.configured():
+            return False
+        now = time.time()
+        if self._meta_time("pfwd:stop") > now or self._meta_time("pfwd:until") > now:
+            return False
+        return self.p_left_today() > 0
+
+    def scan_ok(self) -> bool:
+        sp = getattr(self.hub, "speed", None)
+        return sp is not None and sp.bulk_forward_ok() and self.fwd_left_today() > 0
+
+    def accounts_for(self, chat: int) -> list[str]:
+        """The accounts that may forward from this group now: "scan" (it is in the group, or nobody knows yet) and/or
+        "me" (the personal account scanned it, so it is there)."""
+        out = []
+        unknown = False
+        if self.scan_ok() and self.can_forward_from(chat):
+            ss = getattr(self.hub, "scansetup", None)
+            st = ss.state(chat) if ss is not None and ss.on() else "in"
+            if st in ("in", "joined"):
+                out.append("scan")
+            elif not st:
+                unknown = True
+        if self.personal_ok() and self.can_forward_from(chat, "me"):
+            out.append("me")
+        if unknown and "me" not in out:
+            out.append("scan")                                 # nobody knows: it tries (and learns)
+        return out
+
+    def _pause(self, acct: str) -> float:
+        if acct == "scan":
+            return float(self.hub.speed.ramp().get("pause", 20))
+        pause = float(features.cfg(self.PERSONAL, "pause", 45) or 45)
+        return max(20.0, pause * 2 / 3) if self.hub.speed.preset() == "max" else pause
+
+    def _next_free(self, acct: str) -> float:
+        return self.__dict__.setdefault("_last_fwd", {}).get(acct, 0.0) + self._pause(acct)
+
+    def pick_account(self, chat: int) -> str:
+        """Of the accounts that may forward from this group, the one free soonest (the scan account on a tie)."""
+        accts = self.accounts_for(chat)
+        if not accts:
+            return ""
+        return min(accts, key=lambda a: (self._next_free(a), 0 if a == "scan" else 1))
+
+    def batch_for(self, acct: str) -> int:
+        if acct == "me":
+            return max(1, min(int(features.cfg(self.PERSONAL, "batch", 20) or 20), 100, self.p_left_today()))
+        return max(1, min(100, int(self.hub.speed.ramp().get("batch", 20)), self.fwd_left_today()))
 
     def placed_v(self) -> set[int]:
         """What is in the storage group, and twins of it (never sent: 2.40.0)."""
@@ -312,9 +392,11 @@ class VaultCopy:
         speed = f" · מהירות {sp.label()}" if sp is not None and features.on("vault_speed") else ""
         rate = getattr(self, "_rate", 0.0)
         lines = [f"📥 העתקה למחסנים{speed}" + (f" · קצב אמיתי {rate:,.0f} קבצים בדקה" if rate else ""),
-                 f"דרך החשבון האישי היום: {self.used_today():,} מתוך {self.per_day():,}"]
-        if self.bulk_ok(self.hub.vault_posts.target("v")) or self.fwd_used_today():
-            lines.append(f"🚀 מחשבון הסריקה היום: {self.fwd_used_today():,}")
+                 f"דרך החשבון האישי היום: {self.used_today():,} מתוך {self.per_day():,} (שליחה לבוט)"]
+        if self.scan_ok() or self.fwd_used_today():
+            lines.append(f"🚀 חשבון הסריקה ישר למחסן היום: {self.fwd_used_today():,}")
+        if self.personal_ok() or self.p_used_today():                # 2.46.0: the personal account forwards too
+            lines.append(f"👤 החשבון האישי ישר למחסן היום: {self.p_used_today():,} מתוך {self.p_per_day():,}")
         lines.append(f"ממתינים: {w['titles']:,} כותרים · {w['songs']:,} שירים")
         eta = self.eta_line(w.get("files", 0))
         if eta:
@@ -372,31 +454,42 @@ class VaultCopy:
         """The scanning account forwards straight into the storage (2.44.0: at ⚡ too, not only at 🚀)."""
         sp = getattr(self.hub, "speed", None)
         return (t is not None and t.get("key") == "v" and t.get("layout") != "stream" and features.on("vault_bulk_forward")
-                and sp is not None and sp.bulk_forward_ok() and self.fwd_left_today() > 0)
+                and sp is not None and (self.scan_ok() or self.personal_ok()))
 
-    def _skip_until(self, chat: int) -> float:
-        try:
-            return float(self.db.meta_get(f"bulk:skip:{chat}", "0") or 0)
-        except ValueError:
-            return 0.0
+    @staticmethod
+    def _skip_key(chat: int, acct: str = "scan") -> str:
+        return f"bulk:skip:{chat}" if acct == "scan" else f"bulk:skip:{acct}:{chat}"
 
-    def skip_chat(self, chat: int, hours: float = 6) -> None:
-        self.db.meta_set(f"bulk:skip:{chat}", str(time.time() + hours * 3600))
+    def _skip_until(self, chat: int, acct: str = "scan") -> float:
+        return self._meta_time(self._skip_key(chat, acct))
 
-    def can_forward_from(self, chat: int) -> bool:
-        return self._skip_until(chat) < time.time()
+    def skip_chat(self, chat: int, hours: float = 6, acct: str = "scan") -> None:
+        self.db.meta_set(self._skip_key(chat, acct), str(time.time() + hours * 3600))
+
+    def unskip(self, chat: int) -> None:
+        """2.46.0: the scan account just got into this group: it forwards from it at once."""
+        self.db.meta_set(self._skip_key(chat), "")
+
+    def can_forward_from(self, chat: int, acct: str = "scan") -> bool:
+        return self._skip_until(chat, acct) < time.time()
 
     @staticmethod
     def _forward_request(**kw):
         from telethon.tl.functions.messages import ForwardMessagesRequest
         return ForwardMessagesRequest(**kw)
 
-    async def forward_run(self, t: dict, run: list[dict], thread: int, captions: list[str]) -> list[tuple] | None:
+    async def forward_run(self, t: dict, run: list[dict], thread: int, captions: list[str], acct: str | None = None) -> list[tuple] | None:
         """Up to 100 files of ONE source group (rising message ids) into the storage group's topic, in one request of
-        the scanning account. -> [(source, new message id)] for what arrived, or None (the files go the usual way)."""
+        one account (2.46.0: the scan account or the personal one, whichever is in the group and free soonest).
+        -> [(source, new message id)] for what arrived, or None (the files go the usual way)."""
         sp = self.hub.speed
-        su = self.hub.g2.scan_user
         src_chat = int(run[0]["chat_id"])
+        acct = acct or self.pick_account(src_chat)
+        if not acct:
+            return None
+        if acct == "me":
+            return await self._forward_personal(t, run, thread, captions, src_chat)
+        su = self.hub.g2.scan_user
         try:
             c = await su.client()
             from_peer = await su.peer(src_chat)
@@ -412,8 +505,7 @@ class VaultCopy:
                                       "🚀 חשבון הסריקה לא נמצא בקבוצת המחסן או בקבוצת המקור, ולכן הקבצים עוברים בדרך הרגילה. "
                                       "כדי להעביר בבת אחת, צריך להוסיף את חשבון הסריקה לקבוצת המחסן כחבר שיכול לשלוח הודעות.")
             return None
-        ramp = sp.ramp()
-        await asyncio.sleep(float(ramp.get("pause", 20)))
+        await self._wait_turn("scan")
         ids = [int(s["msg_id"]) for s in run]
         rnd = [random.getrandbits(62) for _ in ids]
         kw = {"from_peer": from_peer, "id": ids, "to_peer": to_peer, "random_id": rnd, "silent": True,
@@ -425,6 +517,7 @@ class VaultCopy:
         except Exception as e:  # noqa: BLE001
             from .speed import is_restricted
             from .tguser.governor import flood_of
+            self._last_fwd["scan"] = time.monotonic()
             secs = flood_of(e)
             if secs is not None:
                 sp.ramp_flood(int(secs))
@@ -436,15 +529,30 @@ class VaultCopy:
             name = type(e).__name__
             if "Forward" in name or "Protected" in name or "noforwards" in str(e).lower():
                 self.skip_chat(src_chat, hours=24 * 30)               # protected content: never by forwarding
+                self.skip_chat(src_chat, hours=24 * 30, acct="me")
             else:
                 self.skip_chat(src_chat, hours=1)
             log.info("bulk forward %s: %s", src_chat, e)
             return None
+        self._last_fwd["scan"] = time.monotonic()
+        sp.ramp_ok()
+        out = self._arrived(t, run, rnd, captions, res, "scan")
+        self._use_fwd(len(out))
+        return out
+
+    async def _wait_turn(self, acct: str) -> None:
+        """Each account keeps its own pause between its batches, so while one waits the other forwards."""
+        last = self.__dict__.setdefault("_last_fwd", {})
+        wait = last.get(acct, 0.0) + self._pause(acct) - time.monotonic()
+        if wait > 0:
+            await asyncio.sleep(wait)
+        last[acct] = time.monotonic()
+
+    def _arrived(self, t: dict, run: list[dict], rnd: list[int], captions: list[str], res, acct: str) -> list[tuple]:
         mapping: dict[int, int] = {}
         for u in getattr(res, "updates", None) or []:
             if type(u).__name__ == "UpdateMessageID":
                 mapping[int(getattr(u, "random_id", 0))] = int(getattr(u, "id", 0))
-        sp.ramp_ok()
         out = []
         dd = getattr(self.hub, "dedupe", None)
         for s, r, cap in zip(run, rnd, captions):
@@ -453,10 +561,60 @@ class VaultCopy:
                 continue                                  # gone from the source group: the usual way next round
             out.append((s, mid))
             if dd is not None and cap:
-                dd.queue_caption(t["chat_id"], mid, cap, by="scan")
-        self._use_fwd(len(out))
+                dd.queue_caption(t["chat_id"], mid, cap, by=acct)   # only the account that sent it can edit it
         if dd is not None and out:
             dd.start()
+        return out
+
+    async def _forward_personal(self, t: dict, run: list[dict], thread: int, captions: list[str], src_chat: int):
+        """2.46.0: the same forward, by the personal account (gently; a restriction stops only it, for 3 days)."""
+        tgu = self.hub.tguser
+        try:
+            c = await tgu.client()
+            from_peer = await tgu.peer(src_chat)
+            to_peer = await tgu.peer(t["chat_id"])
+        except Exception as e:  # noqa: BLE001 - not in the group any more, or not in the storage
+            log.info("personal forward: no access (%s): %s", src_chat, e)
+            self.skip_chat(src_chat, hours=24, acct="me")
+            await self._tell_once(f"pfwd_access:{t['chat_id']}",
+                                  "👤 החשבון האישי לא הצליח להגיע למחסן או לקבוצת מקור, אז הקבצים משם עוברים בדרך אחרת. "
+                                  "אם הוא לא נמצא במחסן, צריך להוסיף אותו לשם.")
+            return None
+        await self._wait_turn("me")
+        ids = [int(s["msg_id"]) for s in run]
+        rnd = [random.getrandbits(62) for _ in ids]
+        kw = {"from_peer": from_peer, "id": ids, "to_peer": to_peer, "random_id": rnd, "silent": True,
+              "drop_author": True, "drop_media_captions": True}
+        if thread:
+            kw["top_msg_id"] = int(thread)
+        try:
+            res = await c(self._forward_request(**kw))
+        except Exception as e:  # noqa: BLE001
+            from .speed import is_restricted
+            from .tguser.governor import flood_of
+            self._last_fwd["me"] = time.monotonic()
+            secs = flood_of(e)
+            if secs is not None:
+                self.db.meta_set("pfwd:until", str(time.time() + int(secs) + 60))
+                log.info("personal forward: FloodWait %ss", secs)
+                return None
+            if is_restricted(e):
+                self.db.meta_set("pfwd:stop", str(time.time() + 3 * 86400))
+                await self._tell_once(f"pfwd_stop:{self._day()}", "👤 טלגרם הגבילה את החשבון האישי, אז הוא הפסיק להעביר ישר "
+                                                                    "למחסן ל-3 ימים. חשבון הסריקה והבוט ממשיכים.")
+                return None
+            name = type(e).__name__
+            if "Forward" in name or "Protected" in name or "noforwards" in str(e).lower():
+                self.skip_chat(src_chat, hours=24 * 30)
+                self.skip_chat(src_chat, hours=24 * 30, acct="me")
+            else:
+                self.skip_chat(src_chat, hours=1, acct="me")
+            log.info("personal forward %s: %s", src_chat, e)
+            return None
+        self._last_fwd["me"] = time.monotonic()
+        out = self._arrived(t, run, rnd, captions, res, "me")
+        k = f"pfwd:{self._day()}"
+        self.db.meta_set(k, str(self.p_used_today() + len(out)))
         return out
 
     def fwd_missed(self, ids) -> None:

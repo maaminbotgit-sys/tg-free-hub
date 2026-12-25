@@ -238,7 +238,7 @@ class FollowTests(Base):
             r = run(self.ss.round())
         self.assertEqual(r["joined"], 1)
         self.assertEqual(j.call_args[0][0], "https://t.me/moviesHD")
-        self.assertEqual(self.ss.state(-1001), "joined")
+        self.assertIn(self.ss.state(-1001), ("in", "joined"))
         self.assertEqual(self.ss.candidates(), [])
 
     def test_private_the_personal_account_adds_it(self):
@@ -275,10 +275,11 @@ class FollowTests(Base):
         self.inside.add(-1001)
         self.assertEqual(run(self.ss.follow(-1001)), "in")
 
-    def test_not_where_the_bot_copies_by_itself(self):
+    def test_where_the_bot_copies_by_itself_last(self):
         add_title(self.db, "Film", "movie", ((0, 0),))
+        add_title(self.db, "Other", "movie", ((0, 0),), chat=-1002)
         self.bj._set(-1001, True)
-        self.assertEqual(self.ss.candidates(), [])
+        self.assertEqual(self.ss.candidates(), [-1002, -1001])
 
     def test_restriction_stops_it(self):
         add_title(self.db, "Film", "movie", ((0, 0),))

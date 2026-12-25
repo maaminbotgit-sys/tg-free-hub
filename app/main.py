@@ -223,6 +223,7 @@ def create_app(settings: Settings | None = None, client: httpx.AsyncClient | Non
             bg.append(asyncio.create_task(later(hub.added.loop())))        # 2.43.0: what was added, in 📣
             bg.append(asyncio.create_task(later(hub.botjoin.loop())))      # 2.44.0: the bot joins the source groups
             bg.append(asyncio.create_task(later(hub.scansetup.loop())))    # 2.45.0: the scan account joins where it must
+            bg.append(asyncio.create_task(later(hub.scansetup.watch_loop())))  # 2.46.0: approvals seen within 2 minutes
             bg.append(asyncio.create_task(hub.perf.loop()))          # wave 8 B: guards, file checks, cache prune
             bg.append(asyncio.create_task(hub.more.loop()))          # wave 7 C: scheduled broadcasts
             bg.append(asyncio.create_task(hub.aix.loop()))           # wave 8 A: weekly digests, night mood tags

@@ -11,13 +11,20 @@ is in none of them. So:
   personal account adds the scan account, only where it is allowed to add members, at most 10 a day (the one thing
   the personal account does here; cfg private_per_day 0 turns it off). A private chat the personal account may not add
   people to cannot be reached: /scanaccount counts them, and an invite link sent with /autojoin brings one in.
-* One chat every 10 minutes, at most 20 joins a day. Telegram lets one account be in 500 chats. A FloodWait waits; a
-  restriction stops it for 3 days (the personal account's adds stop separately) and 📣 is told once.
+* One chat every 10 minutes, at most 25 joins a day (cfg per_day). Telegram lets one account be in 500 chats. A
+  FloodWait waits; a restriction stops it for 3 days (the personal account's adds stop separately); 📣 is told once.
+
+2.46.0: every group and channel that was scanned, not only those with files waiting (those first, then the rest; the
+ones the bot copies from by itself last). A chat that asks for approval gets a join request ("requested"). Invite links
+for private ones come with /scanlink (one or many, in one message); a link that asks for approval sends a request too.
+Every 2 minutes the scan account's newest chats are looked at: a request that was approved, or someone who added it by
+hand, is seen there, and from that moment it forwards from that chat (and 📣 says so).
 """
 from __future__ import annotations
 
 import asyncio
 import logging
+import re
 import time
 
 from . import features
@@ -30,9 +37,15 @@ SCHEMA = """
 CREATE TABLE IF NOT EXISTS scan_in(
   chat_id INTEGER PRIMARY KEY, state TEXT NOT NULL DEFAULT '', tried REAL NOT NULL DEFAULT 0, error TEXT NOT NULL DEFAULT ''
 );
+CREATE TABLE IF NOT EXISTS scan_links(
+  link TEXT PRIMARY KEY, state TEXT NOT NULL DEFAULT '', chat_id INTEGER NOT NULL DEFAULT 0, title TEXT NOT NULL DEFAULT '',
+  tried REAL NOT NULL DEFAULT 0, error TEXT NOT NULL DEFAULT ''
+);
 """
+LINK = re.compile(r"(?:https?://)?(?:t\.me|telegram\.me)/(?:joinchat/|\+)[\w-]{6,}|(?:https?://)?(?:t\.me|telegram\.me)/[A-Za-z][A-Za-z0-9_]{3,}(?![/\w])", re.I)
+WATCH = 120
 EVERY = 600
-PER_DAY = 20
+PER_DAY = 25
 PRIVATE_PER_DAY = 10
 RETRY_DAYS = 7
 STOP_DAYS = 3
@@ -52,6 +65,11 @@ def _restricted(e: BaseException) -> bool:
     return any(x is not None and is_restricted(x) for x in (e, getattr(e, "__cause__", None)))
 
 
+def _requested(e: BaseException) -> bool:
+    return any(x is not None and (("Request" in type(x).__name__ and "Sent" in type(x).__name__) or "בקשת הצטרפות" in str(x))
+               for x in (e, getattr(e, "__cause__", None)))
+
+
 def _too_many(e: BaseException) -> bool:
     return any(x is not None and ("TooMuch" in type(x).__name__ or "המספר המרבי" in str(x))
                for x in (e, getattr(e, "__cause__", None)))
@@ -63,7 +81,15 @@ class ScanSetup:
         self.db = hub.db
         with self.db._lock:
             self.db.conn.executescript(SCHEMA)
+            cols = {r[1] for r in self.db.conn.execute("PRAGMA table_info(scan_in)").fetchall()}
+            if "name" not in cols:                            # 2.46.0: the @name, to find it again after a restart
+                self.db.conn.execute("ALTER TABLE scan_in ADD COLUMN name TEXT NOT NULL DEFAULT ''")
             self.db.conn.commit()
+        self._sources: tuple[float, set[int]] = (0.0, set())
+
+    @staticmethod
+    def per_day() -> int:
+        return int(features.cfg(KEY, "per_day", PER_DAY) or PER_DAY)
 
     @staticmethod
     def on() -> bool:
@@ -93,10 +119,11 @@ class ScanSetup:
     def _stop(self, who: str) -> None:
         self.db.meta_set(f"scanfollow:stop:{who}", str(time.time() + STOP_DAYS * 86400))
 
-    def _mark(self, chat: int, state: str, error: str = "") -> None:
-        self.db.x("INSERT INTO scan_in(chat_id,state,tried,error) VALUES(?,?,?,?) ON CONFLICT(chat_id) DO UPDATE SET "
-                  "state=excluded.state, tried=excluded.tried, error=excluded.error",
-                  (int(chat), state, time.time(), error[:200]), mark_dirty=False)
+    def _mark(self, chat: int, state: str, error: str = "", name: str = "") -> None:
+        self.db.x("INSERT INTO scan_in(chat_id,state,tried,error,name) VALUES(?,?,?,?,?) ON CONFLICT(chat_id) DO UPDATE SET "
+                  "state=excluded.state, tried=excluded.tried, error=excluded.error, name=CASE WHEN excluded.name!='' "
+                  "THEN excluded.name ELSE scan_in.name END",
+                  (int(chat), state, time.time(), error[:200], name[:64]), mark_dirty=False)
 
     def state(self, chat: int) -> str:
         r = self.db.one("SELECT state FROM scan_in WHERE chat_id=?", (int(chat),))
@@ -108,22 +135,36 @@ class ScanSetup:
         self.db.x("DELETE FROM scan_in WHERE chat_id=?", (int(chat),), mark_dirty=False)
         self.db.meta_set("scanfollow:vault", "")
 
+    def _has(self, table: str) -> bool:
+        return bool(self.db.one("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (table,)))
+
+    def sources(self) -> set[int]:
+        """Every group and channel that was scanned (kept for 10 minutes)."""
+        t, got = self._sources
+        if time.monotonic() - t < 600 and got:
+            return got
+        got = {int(r["chat_id"]) for r in self.db.q("SELECT DISTINCT chat_id FROM movie_sources WHERE src='grp' AND chat_id<0")}
+        if self._has("tg_groups"):
+            got |= {int(r["chat_id"]) for r in self.db.q("SELECT chat_id FROM tg_groups WHERE chat_id<0")}
+        self._sources = (time.monotonic(), got)
+        return got
+
     def candidates(self, limit: int = 5) -> list[int]:
-        """Source groups and channels with files still waiting, the most first; not those the bot copies from, not
-        those the scan account is in, not those tried in the last week."""
-        rows = self.db.q(
-            "SELECT s.chat_id, COUNT(*) n FROM movie_sources s WHERE s.src='grp' AND s.chat_id<0 AND NOT EXISTS "
-            "(SELECT 1 FROM vp_files f WHERE f.tkey='v' AND f.source_id=s.id) GROUP BY s.chat_id ORDER BY n DESC LIMIT ?",
-            (int(limit) * 4,))
+        """2.46.0: every scanned group and channel. Those with the most files waiting first, then the rest, and the ones
+        the bot copies from by itself last; not those it is in or asked to join, not those tried in the last week."""
+        rows = self.db.q("SELECT s.chat_id, COUNT(*) n FROM movie_sources s WHERE s.src='grp' AND s.chat_id<0 AND NOT EXISTS "
+                         "(SELECT 1 FROM vp_files f WHERE f.tkey='v' AND f.source_id=s.id) GROUP BY s.chat_id")
+        waiting = {int(r["chat_id"]): int(r["n"]) for r in rows}
+        done = {int(r["chat_id"]): (r["state"], float(r["tried"])) for r in self.db.q("SELECT chat_id, state, tried FROM scan_in")}
         bj = getattr(self.hub, "botjoin", None)
         now = time.time()
+
+        def later(chat):
+            return 1 if bj is not None and bj.on() and bj.member(chat) else 0
         out = []
-        for r in rows:
-            chat = int(r["chat_id"])
-            if bj is not None and bj.on() and bj.member(chat):
-                continue
-            g = self.db.one("SELECT state, tried FROM scan_in WHERE chat_id=?", (chat,))
-            if g and (g["state"] in IN or now - float(g["tried"]) < RETRY_DAYS * 86400):
+        for chat in sorted(self.sources(), key=lambda c: (later(c), -waiting.get(c, 0), c)):
+            st = done.get(chat)
+            if st and (st[0] in IN or st[0] == "requested" or now - st[1] < RETRY_DAYS * 86400):
                 continue
             out.append(chat)
             if len(out) >= limit:
@@ -132,21 +173,36 @@ class ScanSetup:
 
     def counts(self) -> dict:
         r = self.db.one("SELECT SUM(CASE WHEN state IN ('in','joined') THEN 1 ELSE 0 END) i, "
-                        "SUM(CASE WHEN state='private' THEN 1 ELSE 0 END) p, SUM(CASE WHEN state='error' THEN 1 ELSE 0 END) e "
-                        "FROM scan_in")
+                        "SUM(CASE WHEN state='private' THEN 1 ELSE 0 END) p, SUM(CASE WHEN state='error' THEN 1 ELSE 0 END) e, "
+                        "SUM(CASE WHEN state='requested' THEN 1 ELSE 0 END) q FROM scan_in")
+        lk = self.db.one("SELECT SUM(CASE WHEN state='' THEN 1 ELSE 0 END) w, SUM(CASE WHEN state='requested' THEN 1 ELSE 0 END) q "
+                         "FROM scan_links")
         return {"in": int(r["i"] or 0), "private": int(r["p"] or 0), "error": int(r["e"] or 0),
-                "today": self.today("pub") + self.today("priv")}
+                "requested": int(r["q"] or 0) + int(lk["q"] or 0), "links": int(lk["w"] or 0),
+                "sources": len(self.sources()), "today": self.today("pub") + self.today("priv")}
 
     # ------------------------------------------------------------------ is it there
     async def _in(self, chat: int) -> bool:
         su = self.su()
         try:
-            inp = await su.peer(chat)
             c = await su.client()
+            try:
+                inp = await su.peer(chat)
+            except Exception:  # noqa: BLE001 - not in its list of chats: by its @name (after a restart, or approved since)
+                r = self.db.one("SELECT name FROM scan_in WHERE chat_id=?", (int(chat),))
+                if not (r and r["name"]):
+                    return False
+                inp = await c.get_input_entity(r["name"])
             perms = await c.get_permissions(inp, "me")
         except Exception:  # noqa: BLE001 - not in it (or the chat is gone)
             return False
         return not (getattr(perms, "has_left", False) or getattr(perms, "is_banned", False))
+
+    def _stored_name(self, chat: int) -> str:
+        if not self._has("tg_groups"):
+            return ""
+        r = self.db.one("SELECT username FROM tg_groups WHERE chat_id=?", (int(chat),))
+        return str(r["username"] or "").lstrip("@") if r else ""
 
     @staticmethod
     def _username(ent) -> str:
@@ -194,34 +250,42 @@ class ScanSetup:
 
     # ------------------------------------------------------------------ one chat
     async def follow(self, chat: int) -> str:
-        """-> in | joined | private | error | cap | flood | stop | full"""
+        """-> in | joined | requested | private | error | cap | flood | stop | full"""
         if await self._in(chat):
             self._mark(chat, "in")
             return "in"
+        name = self._stored_name(chat)                         # 2.46.0: the @name kept when it was scanned
         tgu = self.hub.tguser
-        if not tgu.configured():
-            self._mark(chat, "error", "no personal account to find it")
-            return "error"
-        try:
-            pc = await tgu.client()
-            inp = await tgu.peer(chat)
+        pc = ent = inp = None
+        if not name:
+            if not tgu.configured():
+                self._mark(chat, "error", "no personal account to find it")
+                return "error"
             try:
-                ent = await pc.get_entity(inp)
-            except Exception:  # noqa: BLE001
-                ent = inp
-        except Exception as e:  # noqa: BLE001
-            self._mark(chat, "error", f"{type(e).__name__}: {e}")
-            return "error"
-        name = self._username(ent)
+                pc = await tgu.client()
+                inp = await tgu.peer(chat)
+                try:
+                    ent = await pc.get_entity(inp)
+                except Exception:  # noqa: BLE001
+                    ent = inp
+            except Exception as e:  # noqa: BLE001
+                self._mark(chat, "error", f"{type(e).__name__}: {e}")
+                return "error"
+            name = self._username(ent)
         if name:                                              # public: the scan account joins by itself
-            if self.today("pub") >= PER_DAY:
+            if self.today("pub") >= self.per_day():
                 return "cap"
             try:
                 await self.su().join(f"https://t.me/{name}")
             except Exception as e:  # noqa: BLE001
+                if _requested(e):                              # a chat that approves its members: the request is sent
+                    self._count("pub")
+                    self._mark(chat, "requested", name=name)
+                    return "requested"
                 return await self._failed(chat, e, "scan")
             self._count("pub")
-            self._mark(chat, "joined")
+            self._mark(chat, "joined", name=name)
+            await self.on_in(chat, quiet=True)
             return "joined"
         cap = int(features.cfg(KEY, "private_per_day", PRIVATE_PER_DAY) or 0)
         if cap <= 0 or self.stopped("me") or not await self._personal_may_add(pc, ent):
@@ -238,6 +302,7 @@ class ScanSetup:
         self._count("priv")
         if await self._in(chat):
             self._mark(chat, "joined")
+            await self.on_in(chat, quiet=True)
             return "joined"
         self._mark(chat, "error", "added, not seen")
         return "error"
@@ -256,7 +321,8 @@ class ScanSetup:
             await self._tell("scanfollow:full", "🧑‍💻 חשבון הסריקה כבר נמצא ב-500 קבוצות וערוצים (המקסימום של טלגרם). "
                                                 "כדי שייכנס לעוד, צריך להוציא אותו מקבוצות שכבר לא צריך.")
             return "full"
-        self._mark(chat, "error", f"{type(e).__name__}: {e}")
+        if chat:
+            self._mark(chat, "error", f"{type(e).__name__}: {e}")
         return "error"
 
     async def _tell(self, key: str, text: str) -> None:
@@ -269,16 +335,135 @@ class ScanSetup:
                 pass
 
     async def round(self) -> dict:
-        out = {"in": 0, "joined": 0, "private": 0, "error": 0}
+        out = {"in": 0, "joined": 0, "private": 0, "error": 0, "requested": 0}
         if not self.on() or not self.ready() or self.stopped("scan"):
             return out
-        for chat in await asyncio.to_thread(self.candidates, 5):
+        r = await self.link_next()                            # links the admin sent come first
+        if r in out:
+            out[r] += 1
+        if r in ("joined", "requested", "cap", "flood", "stop", "full"):
+            return out
+        for chat in await asyncio.to_thread(self.candidates, 20):
             r = await self.follow(chat)
             if r in out:
                 out[r] += 1
-            if r in ("joined", "cap", "flood", "stop", "full"):
+            if r in ("joined", "requested", "cap", "flood", "stop", "full"):
                 break                                         # one join at a time
         return out
+
+    # ------------------------------------------------------------------ 2.46.0: invite links, requests, approvals
+    def add_links(self, text: str) -> int:
+        links = []
+        for m in LINK.findall(text or ""):
+            link = m if m.lower().startswith("http") else "https://" + m
+            if link not in links:
+                links.append(link)
+        for link in links:
+            self.db.x("INSERT INTO scan_links(link,state,tried) VALUES(?,?,0) ON CONFLICT(link) DO UPDATE SET state='' "
+                      "WHERE scan_links.state='error'", (link, ""), mark_dirty=False)
+        return len(links)
+
+    async def link_next(self) -> str:
+        row = self.db.one("SELECT link FROM scan_links WHERE state='' ORDER BY rowid LIMIT 1")
+        if not row:
+            return ""
+        if self.today("pub") >= self.per_day():
+            return "cap"
+        link = row["link"]
+        try:
+            chat, title = await self.su().join(link)
+        except Exception as e:  # noqa: BLE001
+            if _requested(e):
+                self._count("pub")
+                self.db.x("UPDATE scan_links SET state='requested', tried=? WHERE link=?", (time.time(), link), mark_dirty=False)
+                return "requested"
+            r = await self._failed(0, e, "scan")
+            if r == "error":
+                self.db.x("UPDATE scan_links SET state='error', tried=?, error=? WHERE link=?",
+                          (time.time(), f"{type(e).__name__}: {e}"[:200], link), mark_dirty=False)
+            return r
+        self._count("pub")
+        self.db.x("UPDATE scan_links SET state='joined', chat_id=?, title=?, tried=? WHERE link=?",
+                  (int(chat), str(title)[:120], time.time(), link), mark_dirty=False)
+        self._mark(int(chat), "joined")
+        await self.on_in(int(chat), title=str(title))
+        return "joined"
+
+    def _title(self, chat: int) -> str:
+        if self._has("tg_groups"):
+            r = self.db.one("SELECT title FROM tg_groups WHERE chat_id=?", (int(chat),))
+            if r and r["title"]:
+                return r["title"]
+        return str(chat)
+
+    async def on_in(self, chat: int, title: str = "", quiet: bool = False) -> None:
+        """The scan account is in the chat now: it forwards from it at once (and 📣 is told of an approval)."""
+        self._mark(chat, "in")
+        vc = getattr(self.hub, "vault_copy", None)
+        if vc is not None:
+            vc.unskip(chat)
+            vc.wake()
+        if not quiet:
+            await self._tell(f"scanfollow:in:{chat}", f"✅ חשבון הסריקה נכנס ל-{title or self._title(chat)} ומתחיל להעביר משם קבצים למחסן.")
+
+    @staticmethod
+    def _check_request(h: str):
+        from telethon.tl.functions.messages import CheckChatInviteRequest
+        return CheckChatInviteRequest(h)
+
+    async def watch(self) -> int:
+        """Every 2 minutes: the scan account's newest chats. A request that was approved, a link, or someone who added it
+        by hand shows up there; from that moment it forwards from there."""
+        if not (self.on() and self.ready()):
+            return 0
+        c = await self.su().client()
+        src = await asyncio.to_thread(self.sources)
+        known = {int(r["chat_id"]): r["state"] for r in self.db.q("SELECT chat_id, state FROM scan_in")}
+        n = 0
+        async for d in c.iter_dialogs(limit=40):
+            chat = int(getattr(d, "id", 0) or 0)
+            if chat in src and known.get(chat) not in IN:
+                await self.on_in(chat, title=str(getattr(d, "name", "") or ""), quiet=known.get(chat) not in ("requested", "private"))
+                n += 1
+        for r in self.db.q("SELECT link FROM scan_links WHERE state='requested' LIMIT 20"):
+            m = re.search(r"(?:joinchat/|\+)([\w-]+)", r["link"])
+            if not m:
+                continue
+            try:
+                inv = await c(self._check_request(m.group(1)))
+            except Exception:  # noqa: BLE001
+                continue
+            chat_obj = getattr(inv, "chat", None)
+            if type(inv).__name__ == "ChatInviteAlready" and chat_obj is not None:
+                try:
+                    from telethon import utils
+                    chat = utils.get_peer_id(chat_obj)
+                except Exception:  # noqa: BLE001
+                    chat = int(getattr(chat_obj, "id", 0) or 0)
+                title = str(getattr(chat_obj, "title", "") or "")
+                self.db.x("UPDATE scan_links SET state='joined', chat_id=?, title=? WHERE link=?", (int(chat), title[:120], r["link"]),
+                          mark_dirty=False)
+                if known.get(int(chat)) not in IN:
+                    await self.on_in(int(chat), title=title)
+                    n += 1
+        return n
+
+    async def watch_loop(self) -> None:
+        await asyncio.sleep(400)
+        while True:
+            try:
+                await self.watch()
+            except asyncio.CancelledError:
+                raise
+            except Exception as e:  # noqa: BLE001
+                log.info("scan watch: %s", e)
+            await asyncio.sleep(WATCH)
+
+    def missing(self, limit: int = 30) -> list[str]:
+        """The private ones it cannot get into by itself, and the requests still waiting (for /scanaccount)."""
+        rows = self.db.q("SELECT chat_id, state FROM scan_in WHERE state IN ('private','requested') ORDER BY state, tried DESC LIMIT ?",
+                         (int(limit),))
+        return [("⏳ " if r["state"] == "requested" else "🔒 ") + self._title(int(r["chat_id"])) for r in rows]
 
     # ------------------------------------------------------------------ the storage
     async def in_vault(self, force: bool = False) -> str:
@@ -357,8 +542,8 @@ class ScanSetup:
                 "nolink": "📦 חשבון הסריקה לא נכנס למחסן: לבוט אין הרשאה להזמין משתמשים לשם.",
                 "error": "📦 חשבון הסריקה לא הצליח להיכנס למחסן. אנסה שוב בעוד 10 דקות."}.get(r, "")
         if waiting:
-            text += (f"\n👥 {waiting:,} קבוצות וערוצי מקור מחכים לו. הוא ייכנס לאחד כל 10 דקות, עד {PER_DAY} ביום, "
-                     "קודם לאלה שיש בהם הכי הרבה קבצים.")
+            text += (f"\n👥 {waiting:,} קבוצות וערוצים שנסרקו מחכים לו. הוא ייכנס לאחד כל 10 דקות, עד {self.per_day()} ביום, "
+                     "קודם לאלה שיש בהם הכי הרבה קבצים. איפה שצריך אישור הוא שולח בקשה, וכשמאשרים הוא מתחיל להעביר מיד.")
         try:
             await self.hub.tg.send_message(chat, text)
         except Exception:  # noqa: BLE001
@@ -385,7 +570,12 @@ class ScanSetup:
         t = getattr(self.hub, "vault_posts", None)
         t = t.target("v") if t is not None else None
         vault = "נמצא במחסן ✅" if t and self.db.meta_get("scanfollow:vault", "").startswith(f"{t['chat_id']}:") else "עוד לא נבדק במחסן"
-        out = [f"📦 {vault}", f"👥 נמצא ב-{c['in']:,} קבוצות וערוצי מקור · היום הצטרף ל-{c['today']}"]
+        out = [f"📦 {vault}", f"👥 נמצא ב-{c['in']:,} מתוך {c['sources']:,} הקבוצות והערוצים שנסרקו · היום הצטרף ל-{c['today']} "
+                              f"(עד {self.per_day()} ביום)"]
+        if c["requested"]:
+            out.append(f"⏳ {c['requested']:,} בקשות הצטרפות מחכות לאישור. כשמאשרים, הוא מתחיל להעביר תוך 2 דקות.")
+        if c["links"]:
+            out.append(f"🔗 {c['links']:,} קישורים בתור.")
         if c["private"]:
-            out.append(f"🔒 {c['private']:,} פרטיים שאין לי דרך להכניס אותו אליהם. קישור הזמנה עם ‎/autojoin מכניס אותו.")
+            out.append(f"🔒 {c['private']:,} פרטיים שאין לי דרך להכניס אותו אליהם. שלח קישורי הזמנה: ‎/scanlink ואחריו הקישורים.")
         return out

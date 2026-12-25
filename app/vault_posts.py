@@ -658,7 +658,7 @@ class TitlePosts(StreamMixin, LayoutMixin):
                 run2 = self._bulk_run(t, todo, i, pid, mem, kind, label, vc)
                 if run2:
                     caps = [self.file_caption(x, next((m for m in mem if m["id"] == x["movie_id"]), mem[0])) for x in run2]
-                    got2 = await vc.forward_run(t, run2, thread, caps)
+                    got2 = await vc.forward_run(t, run2, thread, caps, acct=getattr(self, "_run_acct", "") or None)
                     if got2 is not None:
                         arrived = set()
                         for s2, mid2 in got2:
@@ -757,16 +757,24 @@ class TitlePosts(StreamMixin, LayoutMixin):
         """🚀: the files from todo[i] on that the scanning account can forward in one request: from a source group, the
         same group, rising message ids, the same separator, not yet in the bot's library; as many as the ramp allows."""
         bj = getattr(self.hub, "botjoin", None)
+        self._run_acct = ""
 
         def fits(s):
             return (s.get("src") == "grp" and not s.get("file_row") and s.get("chat_id") and s.get("msg_id")
-                    and vc.can_forward_from(int(s["chat_id"])) and not vc.was_missed(s["id"])
+                    and not vc.was_missed(s["id"])
                     and not (bj is not None and bj.on() and bj.member(int(s["chat_id"]))))   # 2.44.0: the bot copies those
         first = todo[i]
         if not fits(first):
             return []
-        sp = self.hub.speed
-        size = max(1, min(100, int(sp.ramp().get("batch", 20)), vc.fwd_left_today()))
+        pick = getattr(vc, "pick_account", None)                     # 2.46.0: the scan account or the personal one
+        acct = pick(int(first["chat_id"])) if pick is not None else ("scan" if vc.can_forward_from(int(first["chat_id"])) else "")
+        if not acct:
+            return []
+        self._run_acct = acct
+        if hasattr(vc, "batch_for"):
+            size = vc.batch_for(acct)
+        else:
+            size = max(1, min(100, int(self.hub.speed.ramp().get("batch", 20)), vc.fwd_left_today()))
         run = [first]
         j = i + 1
         while j < len(todo) and len(run) < size:

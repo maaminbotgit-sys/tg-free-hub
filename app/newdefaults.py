@@ -90,14 +90,15 @@ V2420_NEW = ["huge_split"]
 V2430_NEW = ["series_complete", "added_digest"]
 V2440_NEW = ["scan_direct_fast", "bot_join_groups", "catalog_live"]
 V2450_NEW = ["scan_follow"]
+V2460_NEW = ["personal_forward"]
 STEPS: list[tuple[str, list[str]]] = [("defaults:2.31.0", V231_SWITCHES + V231_NEW), ("defaults:2.32.0", V232_NEW),
                                       ("defaults:2.33.0", V233_NEW), ("defaults:2.34.0", V234_NEW), ("defaults:2.35.0", V235_NEW),
                                       ("defaults:2.39.0", V239_NEW), ("defaults:2.40.0", V240_NEW), ("defaults:2.40.3", V2403_NEW), ("defaults:2.40.4", V2404_NEW),
-                                      ("defaults:2.40.5", V2405_NEW), ("defaults:2.41.0", V2410_NEW), ("defaults:2.42.0", V2420_NEW), ("defaults:2.43.0", V2430_NEW), ("defaults:2.44.0", V2440_NEW), ("defaults:2.45.0", V2450_NEW)]
+                                      ("defaults:2.40.5", V2405_NEW), ("defaults:2.41.0", V2410_NEW), ("defaults:2.42.0", V2420_NEW), ("defaults:2.43.0", V2430_NEW), ("defaults:2.44.0", V2440_NEW), ("defaults:2.45.0", V2450_NEW), ("defaults:2.46.0", V2460_NEW)]
 ALL_ON = [k for _m, keys in STEPS for k in keys]
 
 GROUPS = [
-    ("v240", "🆕 2.40.0: כפולים, מהירות ומחסנים", "בלי כפולים, כיתובים בלי קישורים, 🐢/⚡/🚀, שליחה במקביל, סריקה מלאה במסך אחד, תגיות מבוגרים, פוסט לכל עונה", V240_NEW + V2403_NEW + V2404_NEW + V2405_NEW + V2410_NEW + V2420_NEW + ["posts_toc"] + V2430_NEW + V2440_NEW + V2450_NEW),
+    ("v240", "🆕 2.40.0: כפולים, מהירות ומחסנים", "בלי כפולים, כיתובים בלי קישורים, 🐢/⚡/🚀, שליחה במקביל, סריקה מלאה במסך אחד, תגיות מבוגרים, פוסט לכל עונה", V240_NEW + V2403_NEW + V2404_NEW + V2405_NEW + V2410_NEW + V2420_NEW + ["posts_toc"] + V2430_NEW + V2440_NEW + V2450_NEW + V2460_NEW),
     ("v239", "🆕 2.39.0: ז'אנרים, מבוגרים, פוסטים חכמים", "כל ז'אנרי TMDB, פוסטים עם לוגו, שליחת הקטלוג, ערוץ ז'אנרים, סריקה מהירה", V239_NEW),
     ("v235", "🆕 2.35.0: זיהוי ונגן מלא", "איזה סרט זה (תמונה או סרטון), הנגן המלא באפליקציית האנדרואיד", V235_NEW),
     ("v234", "🆕 2.34.0: מחסן, ז'אנרים, שחקנים", "פוסטים במחסן, מדבקות, העתקה ברקע, קטגוריות, שילוב ז'אנרים, עמוד שחקן, עותק בטלפון", V234_NEW),

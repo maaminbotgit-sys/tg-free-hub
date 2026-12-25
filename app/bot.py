@@ -950,7 +950,7 @@ class Bot:
             return await self.review.screen(uid, chat, "song" if rest.strip() in ("songs", "שירים", "music") else "movie")
         if cmd == "/filters" and admin and features.on("movie_accuracy"):
             return await self.review.rules_screen(chat)
-        if cmd in ("/fullscan", "/autojoin", "/scanaccount", "/setscansession", "/scanlogin") and admin:
+        if cmd in ("/fullscan", "/autojoin", "/scanaccount", "/setscansession", "/scanlogin", "/scanlink") and admin:
             return await self.gx2.command(uid, chat, cmd, rest)
         if cmd == "/subslang":                                         # 2.33.0: the subtitle language for this user
             lang = (rest.strip().lower() or "")[:5]

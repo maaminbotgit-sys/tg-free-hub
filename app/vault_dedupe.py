@@ -583,9 +583,9 @@ class Dedupe:
         self.db.x("INSERT OR REPLACE INTO vp_capfix(chat_id,msg_id,caption,tries,by_acct) VALUES(?,?,?,0,?)",
                   (int(chat), int(msg_id), caption[:1024], by), mark_dirty=False)
 
-    async def _scan_edit(self, chat: int, msg_id: int, caption: str) -> None:
-        """A caption of a file the scanning account forwarded (🚀): only that account can edit it."""
-        su = self.hub.g2.scan_user
+    async def _scan_edit(self, chat: int, msg_id: int, caption: str, acct: str = "scan") -> None:
+        """A caption of a file an account forwarded (🚀; 2.46.0: "me" - the personal account): only it can edit it."""
+        su = self.hub.g2.scan_user if acct == "scan" else self.hub.tguser
         c = await su.client()
         await self.sleep(float(features.cfg(KEY, "account_edit_gap", 2.5) or 2.5))
         await c.edit_message(await su.peer(chat), int(msg_id), caption, formatting_entities=[])
@@ -595,9 +595,9 @@ class Dedupe:
         pace, by whoever sent the file."""
         n = 0
         for r in self.db.q("SELECT * FROM vp_capfix ORDER BY tries, chat_id, msg_id LIMIT ?", (int(limit),)):
-            if r["by_acct"] == "scan":
+            if r["by_acct"] in ("scan", "me"):
                 try:
-                    await self._scan_edit(int(r["chat_id"]), int(r["msg_id"]), r["caption"])
+                    await self._scan_edit(int(r["chat_id"]), int(r["msg_id"]), r["caption"], r["by_acct"])
                     self.db.x("DELETE FROM vp_capfix WHERE chat_id=? AND msg_id=?", (r["chat_id"], r["msg_id"]), mark_dirty=False)
                     n += 1
                 except asyncio.CancelledError:
