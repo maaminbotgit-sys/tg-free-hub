@@ -46,7 +46,7 @@ class MigrationTests(unittest.TestCase):
         from tests.test_features import make_hub
         hub = make_hub()
         self.assertEqual(hub.core.reg.state("credits_footer"), "on")
-        self.assertEqual(len(hub.core.reg.keys()), 786)       # 684 + 2 + 19 + 16 + 14 + 15 (2.34.0) + 2 (2.35.0) + 9 (2.39.0) + 12 (2.40.0) + 2 (2.40.3) + 8 (2.40.4) + 1 (2.40.5) + 2 (2.41.0)
+        self.assertEqual(len(hub.core.reg.keys()), 788)       # 684 + 2 + 19 + 16 + 14 + 15 (2.34.0) + 2 (2.35.0) + 9 (2.39.0) + 12 (2.40.0) + 2 (2.40.3) + 8 (2.40.4) + 1 (2.40.5) + 2 (2.41.0) + 1 (2.42.0) + 1 (2.42.1)
         hub.features.set_state("maintenance_mode", "on")
         self.assertTrue(hub.core.reg.is_on("maintenance_mode"))
         # rolling back to the old system (registry_enabled=0) finds the same state

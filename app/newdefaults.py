@@ -39,6 +39,7 @@ W10 = ("apk_smart_back apk_double_back_exit apk_deep_links apk_push_fcm apk_loca
 RECENT = ["panel_prev_next", "content_sources"]
 
 KEEP_OFF = {
+    "posts_toc": "כבוי לבקשתך: בפוסט כתוב כמה קבצים, פרקים ואיזו עונה, בלי קישור לכל קובץ",
     "adv_state_approval": "כל שינוי יחכה לאישור של מנהל שני",
     "adv_ops_change_windows": "חוסם שינויים מחוץ לשעות שנקבעו",
     "adv_ops_canary_bot": "צריך טוקן של בוט ניסוי נוסף",
@@ -85,14 +86,15 @@ V2403_NEW = ["posts_flat", "episode_short_he"]
 V2404_NEW = ["db_upkeep", "requests_banner", "samples_by_length", "account_sensitive", "scan_account_live", "scan_live_banner", "helper_bots", "watch_choice"]
 V2405_NEW = ["chat_text_cleanup"]
 V2410_NEW = ["placed_records_cleanup", "adult_move_purge"]
+V2420_NEW = ["huge_split"]
 STEPS: list[tuple[str, list[str]]] = [("defaults:2.31.0", V231_SWITCHES + V231_NEW), ("defaults:2.32.0", V232_NEW),
                                       ("defaults:2.33.0", V233_NEW), ("defaults:2.34.0", V234_NEW), ("defaults:2.35.0", V235_NEW),
                                       ("defaults:2.39.0", V239_NEW), ("defaults:2.40.0", V240_NEW), ("defaults:2.40.3", V2403_NEW), ("defaults:2.40.4", V2404_NEW),
-                                      ("defaults:2.40.5", V2405_NEW), ("defaults:2.41.0", V2410_NEW)]
+                                      ("defaults:2.40.5", V2405_NEW), ("defaults:2.41.0", V2410_NEW), ("defaults:2.42.0", V2420_NEW)]
 ALL_ON = [k for _m, keys in STEPS for k in keys]
 
 GROUPS = [
-    ("v240", "🆕 2.40.0: כפולים, מהירות ומחסנים", "בלי כפולים, כיתובים בלי קישורים, 🐢/⚡/🚀, שליחה במקביל, סריקה מלאה במסך אחד, תגיות מבוגרים, פוסט לכל עונה", V240_NEW + V2403_NEW + V2404_NEW + V2405_NEW + V2410_NEW),
+    ("v240", "🆕 2.40.0: כפולים, מהירות ומחסנים", "בלי כפולים, כיתובים בלי קישורים, 🐢/⚡/🚀, שליחה במקביל, סריקה מלאה במסך אחד, תגיות מבוגרים, פוסט לכל עונה", V240_NEW + V2403_NEW + V2404_NEW + V2405_NEW + V2410_NEW + V2420_NEW + ["posts_toc"]),
     ("v239", "🆕 2.39.0: ז'אנרים, מבוגרים, פוסטים חכמים", "כל ז'אנרי TMDB, פוסטים עם לוגו, שליחת הקטלוג, ערוץ ז'אנרים, סריקה מהירה", V239_NEW),
     ("v235", "🆕 2.35.0: זיהוי ונגן מלא", "איזה סרט זה (תמונה או סרטון), הנגן המלא באפליקציית האנדרואיד", V235_NEW),
     ("v234", "🆕 2.34.0: מחסן, ז'אנרים, שחקנים", "פוסטים במחסן, מדבקות, העתקה ברקע, קטגוריות, שילוב ז'אנרים, עמוד שחקן, עותק בטלפון", V234_NEW),

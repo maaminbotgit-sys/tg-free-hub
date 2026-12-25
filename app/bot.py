@@ -310,6 +310,8 @@ class Bot:
             return await self.adult_ui.callback(cb)
         if data.startswith("gc:") and self.hub.is_admin(uid):          # 2.39.0 (ד): a genre channel
             return await self.hub.genre_channel.callback(uid, chat, data, cb["id"], (cb.get("message") or {}).get("message_id"))
+        if data.startswith("hs:"):                                     # 2.42.0: which movie is this file (huge titles)
+            return await self.hub.split.callback(uid, chat, data, cb["id"], (cb.get("message") or {}).get("message_id"))
         if data.startswith("hb:") and self.hub.is_admin(uid):          # 2.40.4: helper bots
             return await self.hub.helpers.callback(uid, chat, data, cb["id"], (cb.get("message") or {}).get("message_id"))
         if data.startswith("rq:") and self.hub.is_admin(uid):          # 2.40.4: the requests banner

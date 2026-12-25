@@ -26,6 +26,7 @@ import asyncio
 import html
 import json
 import logging
+import sqlite3
 import time
 
 from . import features
@@ -500,6 +501,11 @@ class TitlePosts(StreamMixin, LayoutMixin):
         """Too many files to be one title (see HUGE)."""
         if mid <= 0:
             return False
+        try:                                                  # 2.42.0: once found huge, always huge (huge_split)
+            if self.db.one("SELECT 1 FROM hs_titles WHERE movie_id=?", (int(mid),)):
+                return True
+        except sqlite3.OperationalError:
+            pass
         r = self.db.one("SELECT type FROM movies WHERE id=?", (int(mid),))
         cap = HUGE["series" if r and r["type"] == "series" else "movie"]
         return self.count_files(mid, cap + 1) > cap

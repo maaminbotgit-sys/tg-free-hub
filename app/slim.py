@@ -126,8 +126,9 @@ class Slim:
         joined = self._int("join:rowid")
         rows = c.execute(
             "SELECT t.rowid, t.chat_id, t.msg_id, t.ts, t.kind, t.text LIKE '%t.me/%', "
-            "CASE WHEN t.kind='text' THEN EXISTS(SELECT 1 FROM tg_messages f WHERE f.chat_id=t.chat_id AND f.msg_id>t.msg_id "
-            f"AND f.msg_id<=t.msg_id+3 AND f.kind IN {FILES} AND (t.sender_id IS NULL OR f.sender_id=t.sender_id)) ELSE 1 END "
+            "CASE WHEN t.kind='text' THEN EXISTS(SELECT 1 FROM tg_messages f WHERE f.chat_id=t.chat_id AND f.msg_id>=t.msg_id-3 "
+            f"AND f.msg_id<=t.msg_id+3 AND f.msg_id!=t.msg_id AND f.kind IN {FILES} AND (t.sender_id IS NULL OR "
+            "f.sender_id=t.sender_id)) ELSE 1 END "
             "FROM tg_messages t WHERE t.rowid>? AND t.rowid<=? ORDER BY t.rowid LIMIT ?", (pos, limit, ROWS)).fetchall()
         gone, chats = [], set()
         for rid, chat, mid, ts, kind, link, near in rows:
@@ -273,6 +274,7 @@ class Slim:
                            if features.on(KEY) else "ניקוי ההודעות: כבוי"),
             self._placed_line(),
             self._adult_line(),
+            self._split_line(),
             "דחיסת המסד: " + (time.strftime("%d/%m/%Y", time.localtime(last)) + " ✅" if last else "עוד לא בוצעה"), "",
             "‎/slim now: לנקות ולדחוס עכשיו (הבוט נעצר לכמה דקות בזמן הדחיסה).",
             "‎/slim details off: לא לשמור כיתובים ורזולוציה של קבצים שבמחסן (on: לשמור)."])
@@ -286,6 +288,16 @@ class Slim:
         c = pc.counts()
         done = "✅" if self.db.meta_get("placed:first_done", "") else "· עוד לא הסתיים"
         return f"קבצים שכבר במחסן: {c['kept']:,} רשומות נמחקו, {c['gone']:,} עותקים כפולים הוסרו {done}"
+
+    def _split_line(self) -> str:
+        sp = getattr(self.hub, "split", None)
+        if sp is None or not sp.on():
+            return "כותרים ענקיים: הפיצול כבוי"
+        if sp.state:
+            return sp.state
+        c = sp.counts()
+        return (f"כותרים ענקיים: זוהו {c['done']:,} קבצים, {c['twins']:,} כפולים הוסרו, {c['ask']:,} מחכים לבחירה ב-📣, "
+                f"{c['left']:,} עוד בכותרים הענקיים")
 
     def _adult_line(self) -> str:
         am = getattr(self.hub, "adultmove", None)

@@ -159,15 +159,39 @@ class LayoutMixin:
         more = sum(len(x[1]) for x in rest)
         return cap, self._toc_text(rest, more, "המשך תוכן העניינים")
 
+    # ------------------------------------------------------------------ 2.42.1: counts instead of the table of contents
+    @staticmethod
+    def toc_on() -> bool:
+        return features.on("posts_toc")
+
+    def counts_line(self, t: dict, pid: int, mem: list[dict], label: str | None, season: str) -> str:
+        """posts_toc off: how many files (and episodes, and which season) instead of a link to every file."""
+        rows = self._toc_rows(t, pid, mem, label)
+        n = len(rows)
+        files = "קובץ אחד" if n == 1 else f"{n:,} קבצים"
+        if season:
+            eps = len({int(r["episode"]) for r in rows if r["episode"]})
+            parts = [f"📺 <b>{season}</b>"]
+            if eps:
+                parts.append("פרק אחד" if eps == 1 else f"{eps:,} פרקים")
+            return " · ".join(parts + [files])
+        if not n:
+            return ""
+        if pid < 0:
+            titles = len({int(r["movie_id"]) for r in rows})
+            return f"📁 <b>{files}</b> · {titles:,} סרטים"
+        return f"📁 <b>{files}</b>"
+
     # ------------------------------------------------------------------ captions of the flat posts
     def flat_caption(self, t: dict, pid: int, mem: list[dict], coll: dict | None, label: str = "") -> tuple[str, str]:
         """The caption of a post: a movie / a collection (label ''), or one season of a series (label "עונה N")."""
         m = mem[0]
         season = label if pid > 0 and m["type"] == "series" else ""
+        line = "" if self.toc_on() else self.counts_line(t, pid, mem, label if season else None, season)
 
         def details(limit: int) -> str:
             """limit 1: only the head (no overview) - the least a post shows."""
-            extra = len(season) + 8 if season else 0
+            extra = (F.visible_len(line) + 4) if line else (len(season) + 8 if season else 0)
             if pid > 0 and features.on("smart_posts"):
                 mm = {**m, "overview": ""} if limit <= 1 else m
                 cap, _over = self.smart_caption(t, mm, coll, 0, mem, limit=F.CAPTION_MAX if limit <= 1 else max(60, limit - extra),
@@ -177,9 +201,13 @@ class LayoutMixin:
                 cap = cap.rsplit("\n\n📦", 1)[0]
                 if limit <= 1 or F.visible_len(cap) > limit - extra:
                     cap = cap.split("\n\n", 1)[0]
-            if season:
+            if line:                                            # 2.42.1: the counts (the season's line among them)
+                cap += "\n\n" + line
+            elif season:
                 cap += f"\n\n📺 <b>{season}</b>"
             return cap
+        if line or not self.toc_on():                            # no table of contents, nothing after the post
+            return details(F.CAPTION_MAX), ""
         if season:
             groups = self.toc_groups(t, pid, mem, label)
             n = sum(len(g[1]) for g in groups)

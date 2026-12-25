@@ -187,7 +187,11 @@ LIVE = {"feature_flags_core", "title_clean_extra", "title_split_dual", "search_t
         # 2.40.5: a light server
         "chat_text_cleanup",
         # 2.41.0: records of placed files, exact twins, adult titles only in the adult vault
-        "placed_records_cleanup", "adult_move_purge"}
+        "placed_records_cleanup", "adult_move_purge",
+        # 2.42.0: huge titles split into the real movies
+        "huge_split",
+        # 2.42.1: the table of contents inside a post (off: the counts instead)
+        "posts_toc"}
 # bugs that were fixed in the code itself (no switch needed)
 FIXED = {"bug_unused_imports", "bug_fstring_noplace",
          # 2.23.0 - wave 8 (part D): fixed in the code itself, tests, CI and developer files

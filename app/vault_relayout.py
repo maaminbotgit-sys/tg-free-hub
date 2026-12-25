@@ -23,6 +23,8 @@ log = logging.getLogger("vault.relayout")
 
 KEY = "posts_flat"
 PER_ROUND = 5
+RECAP = "recap:"                # + target key -> {"want": "on"|"off", "pos": last post id done, "done": bool}
+RECAP_ROUND = 10
 
 
 class Relayout:
@@ -50,7 +52,8 @@ class Relayout:
     def report_text(self) -> str:
         posts = self.posts()
         dd = getattr(self.hub, "dedupe", None)
-        lines = ["🧱 סידור מחדש של המחסנים: פוסט לכל עונה, הקבצים לפי הסדר בלי תיוג, תוכן העניינים בתוך הפוסט"]
+        lines = ["🧱 סידור מחדש של המחסנים: פוסט לכל עונה, הקבצים לפי הסדר בלי תיוג, "
+                 + ("תוכן העניינים בתוך הפוסט" if features.on("posts_toc") else "בפוסט כמה קבצים ופרקים")]
         total_left = 0
         for t in posts.targets():
             if t.get("layout") == "stream":
@@ -73,6 +76,45 @@ class Relayout:
                 await v.news(self.report_text(), key="relayout")
             except Exception:  # noqa: BLE001
                 pass
+
+    # ------------------------------------------------------------------ 2.42.1: the captions again when posts_toc changes
+    def _recap(self, tkey: str) -> dict:
+        import json
+        want = "on" if features.on("posts_toc") else "off"
+        try:
+            st = json.loads(self.db.meta_get(RECAP + tkey, "") or "{}")
+        except ValueError:
+            st = {}
+        if st.get("want") != want:
+            st = {"want": want, "pos": 0, "done": False}
+        return st
+
+    def recap_due(self, tkey: str) -> bool:
+        st = self._recap(tkey)
+        if st.get("done"):
+            return False
+        return bool(self.db.one("SELECT 1 FROM vp_posts WHERE tkey=? AND layout>=2 AND post_id>? LIMIT 1", (tkey, int(st["pos"]))))
+
+    async def recaption(self, t: dict, limit: int = RECAP_ROUND) -> int:
+        """The next flat posts get their caption again: with the table of contents (switch on) or with the counts (off)."""
+        import json
+        tkey = t["key"]
+        st = self._recap(tkey)
+        if st.get("done"):
+            return 0
+        dd = getattr(self.hub, "dedupe", None)
+        rows = self.db.q("SELECT movie_id, post_id FROM vp_posts WHERE tkey=? AND layout>=2 AND post_id>? ORDER BY post_id LIMIT ?",
+                         (tkey, int(st["pos"]), int(limit)))
+        n = 0
+        for r in rows:
+            if dd is not None:
+                await dd._refresh_post(t, int(r["movie_id"]))
+                n += 1
+            st["pos"] = int(r["post_id"])
+        if len(rows) < limit:                                     # the end: posts made from now on are made right
+            st["done"] = True
+        self.db.meta_set(RECAP + tkey, json.dumps(st))
+        return n
 
     # ------------------------------------------------------------------ one target
     async def fix_orphans(self, t: dict, limit: int = 50) -> int:
@@ -134,6 +176,10 @@ class Relayout:
                 await self._news()
                 last_news = time.monotonic()
             await self.sleep(0.2)
+        while self.on() and self.recap_due(tkey):                 # 2.42.1: counts instead of the table of contents
+            n += await self.recaption(t)
+            await posts.empty_trash(t["chat_id"])
+            await self.sleep(0.2)
         for r in self.db.q("SELECT movie_id FROM vp_resort WHERE tkey=? ORDER BY at LIMIT 20", (tkey,)):
             self.db.x("DELETE FROM vp_resort WHERE tkey=? AND movie_id=?", (tkey, r["movie_id"]), mark_dirty=False)
             if posts.scattered(tkey, r["movie_id"]) and await self.rebuild(t, r["movie_id"]):
@@ -164,7 +210,7 @@ class Relayout:
             task = self._runners.get(t["key"])
             if task is not None and not task.done():
                 continue
-            if not (self.left(t["key"]) or posts.orphans(t["key"], 1)
+            if not (self.left(t["key"]) or posts.orphans(t["key"], 1) or self.recap_due(t["key"])
                     or self.db.one("SELECT 1 FROM vp_resort WHERE tkey=? LIMIT 1", (t["key"],))
                     or self.db.one("SELECT 1 FROM vp_trash WHERE chat_id=? LIMIT 1", (t["chat_id"],))):
                 continue

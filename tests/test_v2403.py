@@ -32,6 +32,7 @@ class Base(unittest.TestCase):
         self.hub = hub_with_vault()
         self.db, self.tg, self.vp = self.hub.db, self.hub.tg, self.hub.vault_posts
         self.hub.stickers.ensure = mock.AsyncMock(return_value={"עונה 1": "S1", "עונה 2": "S2"})
+        self.hub.features.set_state("posts_toc", "on")      # 2.42.1: the table of contents is a switch (off by default)
 
     def photos(self):
         return [p for m, p in self.tg.calls if m == "sendPhoto"]
