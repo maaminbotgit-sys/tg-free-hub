@@ -453,6 +453,7 @@ class GroupsUI:
             rows = [[_b("📲 לחבר חשבון סריקה", "g2:slog")]]
         else:
             rows = [[_b("🔄 לבדוק עכשיו את המחסן", "g2:schk")], [_b("📋 לאן הוא עוד לא נכנס", "g2:smis")],
+                    [_b("🔗 קישורים לכל הקבוצות", "g2:glinks")],
                     [_b("🚪 לנתק את חשבון הסריקה", "g2:sout")]]
         await self.bot._send(chat, "\n".join(lines), reply_markup={"inline_keyboard": rows})
 
@@ -466,6 +467,11 @@ class GroupsUI:
             ss = getattr(self.hub, "scansetup", None)
             if ss is not None:
                 await ss.after_login(chat)
+            return ""
+        if act == "glinks":                                          # 2.47.0
+            gl = getattr(self.hub, "grouplinks", None)
+            if gl is not None:
+                await gl.send(chat)
             return ""
         if act == "smis":
             ss = getattr(self.hub, "scansetup", None)

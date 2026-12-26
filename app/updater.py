@@ -221,7 +221,7 @@ class Updater:
         if (stage / "_deps").is_dir():
             env["PYTHONPATH"] = str(stage / "_deps")
         rc, out = self._run([self.python, "-m", "unittest", "discover", "-s", "tests", "-t", ".", "-p", "test_*.py"],
-                            stage, 600, env)
+                            stage, 900, env)          # 2.47.2: was 600 (the tests now also run in parallel)
         return rc == 0, out
 
     async def dry_run(self, info: dict, progress=None) -> dict:

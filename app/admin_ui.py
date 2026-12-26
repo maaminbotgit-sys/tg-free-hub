@@ -765,7 +765,14 @@ class AdminUI:
                          _b("📊 נתונים", f"ad:gstats:{g['chat_id']}")])
         if tgu.configured():
             rows.append([_b("➕ בחירת קבוצה חדשה לסריקה", "ad:gpick")])
+        rows.append([_b("🔗 קישורים לכל הקבוצות והערוצים", "ad:glinks")])   # 2.47.0
         await self.say(chat, "\n".join(lines), rows + [BACK])
+
+    async def a_glinks(self, uid, chat, arg):
+        """2.47.0: a link to every scanned group and channel (also /grouplinks)."""
+        gl = getattr(self.hub, "grouplinks", None)
+        if gl is not None:
+            await gl.send(chat)
 
     # ------------------------------------------------------------------ content_sources: where movies and songs come from
     SRC_PAGE = 8

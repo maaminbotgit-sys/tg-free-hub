@@ -272,17 +272,78 @@ class Remote:
             sent = await st["client"].send_code_request(phone)
         except Exception as e:  # noqa: BLE001
             raise TgUserError(self._login_error(e)) from None
-        st.update(phone=phone, hash=sent.phone_code_hash, digits="", step="code", t=time.time())
+        st.update(phone=phone, hash=sent.phone_code_hash, digits="", step="code", t=time.time(),
+                  via=type(getattr(sent, "type", None)).__name__)
         self.bot.pending[uid] = "login_code"
-        await self.bot._send(chat, "📨 טלגרם שלח קוד לאפליקציה שלך (הצ'אט \"Telegram\").",
-                             reply_markup={"remove_keyboard": True})
+        await self.bot._send(chat, self._where(sent, st.get("target", "me"), phone), reply_markup={"remove_keyboard": True})
         await self._show_keypad(uid, chat, new=True)
+
+    @staticmethod
+    def _where(sent, target: str = "me", phone: str = "") -> str:
+        """2.47.1: where Telegram REALLY sent the code (it was always "to your app", even when it went by SMS, a call or
+        an e-mail, or to the other account), and what to do when it does not come."""
+        t = type(getattr(sent, "type", None)).__name__
+        other = target == "scan"
+        acct = "החשבון השני" if other else "החשבון שלך"
+        if t == "SentCodeTypeApp":
+            out = (f"📨 טלגרם שלחה את הקוד לאפליקציית טלגרם של {acct}, לצ'אט \"Telegram\" (עם וי כחול). לא ב-SMS.")
+            if other:
+                out += ("\n\nהקוד לא מגיע לחשבון שלך אלא לחשבון השני: באפליקציית טלגרם עוברים לחשבון השני "
+                        "(תפריט הצד ← החץ ליד השם) ופותחים שם את הצ'אט \"Telegram\".\n"
+                        "אם החשבון השני לא מחובר לשום אפליקציה, מחברים אותו קודם (תפריט הצד ← הוספת חשבון) ואז ‎/scanlogin שוב.")
+        elif t in ("SentCodeTypeSms", "SentCodeTypeFirebaseSms"):
+            out = f"📱 הקוד נשלח ב-SMS למספר {phone}."
+        elif t in ("SentCodeTypeSmsWord", "SentCodeTypeSmsPhrase"):
+            out = f"📱 הקוד נשלח ב-SMS למספר {phone}, והפעם הוא מילה ולא מספר. לחץ \"📩 לא הגיע? לשלוח שוב\" כדי לקבל קוד במספרים."
+        elif t == "SentCodeTypeCall":
+            out = f"📞 טלגרם תתקשר למספר {phone} ותקריא את הקוד."
+        elif t in ("SentCodeTypeFlashCall", "SentCodeTypeMissedCall"):
+            n = int(getattr(sent.type, "length", 0) or 0)
+            out = (f"📞 טלגרם תתקשר למספר {phone} ותנתק. הקוד הוא {n or 'כמה'} הספרות האחרונות של המספר שהתקשר.")
+        elif t == "SentCodeTypeEmailCode":
+            out = (f"📧 הקוד נשלח לאימייל של {acct} ({getattr(sent.type, 'email_pattern', '')}). "
+                   "מקישים אותו בלוח המספרים כמו כל קוד.")
+        elif t == "SentCodeTypeSetUpEmailRequired":
+            return ("📧 טלגרם דורשת שלחשבון הזה יהיה אימייל לפני שנכנסים אליו ממכשיר חדש, ואת זה אי אפשר לסדר מהבוט.\n"
+                    f"מתחברים קודם ל{acct} באפליקציית טלגרם (שם היא תבקש את האימייל), ואז שולחים שוב "
+                    + ("‎/scanlogin." if other else "‎/login."))
+        elif t == "SentCodeTypeFragmentSms":
+            out = f"📱 זה מספר אנונימי: הקוד נמצא באתר Fragment ({getattr(sent.type, 'url', 'fragment.com')})."
+        else:
+            out = f"📨 טלגרם שלחה קוד ל{acct} (הצ'אט \"Telegram\" באפליקציה, או ב-SMS)."
+        nxt = type(getattr(sent, "next_type", None)).__name__
+        way = {"CodeTypeSms": "ב-SMS", "CodeTypeCall": "בשיחה", "CodeTypeFlashCall": "בשיחה", "CodeTypeMissedCall": "בשיחה",
+               "CodeTypeFragmentSms": "ב-Fragment"}.get(nxt, "")
+        wait = int(getattr(sent, "timeout", 0) or 0)
+        if way:
+            out += f"\nלא הגיע? \"📩 לא הגיע? לשלוח שוב\" שולח אותו {way}" + (f" (אפשר אחרי {wait} שניות)." if wait else ".")
+        return out
+
+    @staticmethod
+    def _email_sign_in(phone: str, h: str, code: str):
+        from telethon.tl.functions.auth import SignInRequest
+        from telethon.tl.types import EmailVerificationCode
+        return SignInRequest(phone_number=phone, phone_code_hash=h, email_verification=EmailVerificationCode(code=code))
+
+    @staticmethod
+    def _resend_request(phone: str, h: str):
+        from telethon.tl.functions.auth import ResendCodeRequest
+        return ResendCodeRequest(phone, h)
+
+    async def _resend(self, st: dict):
+        """The next way Telegram offers (SMS / a call); when none is left or the code expired, a new code from the start."""
+        try:
+            return await st["client"](self._resend_request(st["phone"], st["hash"]))
+        except Exception as e:  # noqa: BLE001
+            if type(e).__name__ in ("SendCodeUnavailableError", "PhoneCodeExpiredError", "PhoneCodeHashEmptyError"):
+                return await st["client"].send_code_request(st["phone"])
+            raise
 
     def _keypad(self, st: dict) -> tuple[str, dict]:
         shown = "● " * len(st["digits"]) or "—"
         rows = [[_b(str(n), f"lg:d:{n}") for n in row] for row in ((1, 2, 3), (4, 5, 6), (7, 8, 9))]
         rows.append([_b("⌫", "lg:b"), _b("0", "lg:d:0"), _b("✅ שלח", "lg:ok")])
-        rows.append([_b("🔁 קוד חדש", "lg:re"), _b("❌ ביטול", "lg:x")])
+        rows.append([_b("📩 לא הגיע? לשלוח שוב", "lg:re"), _b("❌ ביטול", "lg:x")])
         text = ("🔢 הקש את הקוד שקיבלת מטלגרם בלוח המספרים.\n"
                 "(לא כותבים אותו בהודעה: טלגרם מבטל קוד שנשלח בצ'אט.)\n\n" + shown)
         return text, _kb(rows)
@@ -305,7 +366,10 @@ class Remote:
             raise TgUserError("הקוד קצר מדי.")
         c = st["client"]
         try:
-            await c.sign_in(phone=st["phone"], code=st["digits"], phone_code_hash=st["hash"])
+            if st.get("via") == "SentCodeTypeEmailCode":            # 2.47.1: a code from the e-mail is checked as one
+                await c(self._email_sign_in(st["phone"], st["hash"], st["digits"]))
+            else:
+                await c.sign_in(phone=st["phone"], code=st["digits"], phone_code_hash=st["hash"])
         except Exception as e:  # noqa: BLE001
             name = type(e).__name__
             if name == "SessionPasswordNeededError":
@@ -396,6 +460,8 @@ class Remote:
             "ApiIdInvalidError": "api_id או api_hash שגויים. שלח /setapi מחדש.",
             "PasswordHashInvalidError": "הסיסמה שגויה.",
             "SessionPasswordNeededError": "נדרשת סיסמת אימות דו-שלבי.",
+            "SendCodeUnavailableError": "טלגרם כבר שלחה את הקוד בכל הדרכים שיש לה. חכה כמה דקות ונסה שוב מההתחלה.",
+            "PhoneCodeExpiredError": "הקוד פג תוקף. לחץ \"📩 לא הגיע? לשלוח שוב\" או התחל מחדש.",
         }
         if name in known:
             return known[name]
@@ -430,11 +496,13 @@ class Remote:
                 st["digits"] += parts[2]
             elif act == "b":
                 st["digits"] = st["digits"][:-1]
-            elif act == "re":
-                sent = await st["client"].send_code_request(st["phone"])
-                st.update(hash=sent.phone_code_hash, digits="")
+            elif act == "re":                                       # 2.47.1: the next way (SMS / a call), and where it went
+                sent = await self._resend(st)
+                st.update(hash=getattr(sent, "phone_code_hash", "") or st["hash"], digits="",
+                          via=type(getattr(sent, "type", None)).__name__)
+                await self.bot._send(chat, self._where(sent, st.get("target", "me"), st.get("phone", "")))
                 await self._show_keypad(uid, chat, new=True)
-                return "שלחתי קוד חדש"
+                return "נשלח שוב"
             elif act == "ok":
                 await self.submit_code(uid, chat)
                 return ""
