@@ -469,23 +469,42 @@ class Remote:
         other = st.get("target") == "scan"
         acct = "החשבון השני" if other else "החשבון"
         return ("📷 חיבור עם QR\n\n"
-                "1. פותחים את התמונה שלמטה על מסך אחר: טלגרם במחשב, web.telegram.org, טאבלט או טלפון אחר.\n"
-                f"2. בטלפון עוברים ל{acct} ← הגדרות ← מכשירים ← \"קישור מכשיר\" (Link Desktop Device), וסורקים.\n"
-                "3. זהו: הבוט ממשיך לבד.\n\n"
-                "הקוד מתחלף לבד כל חצי דקה, ומחכה 10 דקות.\n"
-                f"אם הטלפון כותב שהמכשיר חדש מדי: טלגרם מאשרת מכשיר חדש רק מ{acct} שמחובר לטלפון כבר 24 שעות. "
-                "אז מנסים שוב מחר.")
+                "עם מסך נוסף: פותחים את התמונה שלמטה על המסך השני (מחשב, web.telegram.org, טאבלט), ובטלפון "
+                f"עוברים ל{acct} ← הגדרות ← מכשירים ← \"קישור מכשיר\", וסורקים.\n\n"
+                "עם טלפון אחד (מצילום מסך):\n"
+                f"1. קודם פותחים ב{acct} את הסורק: הגדרות ← מכשירים ← \"קישור מכשיר\", ומשאירים אותו פתוח.\n"
+                "2. חוזרים לכאן, לוחצים \"🔄 QR חדש עכשיו\" ומצלמים מסך מיד.\n"
+                "3. חוזרים לסורק ← סמל הגלריה ← בוחרים את הצילום.\n"
+                "כל QR תקף רק כ-30 שניות (טלגרם קובעת), ולכן מצלמים מיד אחרי \"QR חדש\". השעה שעליה כתובה על התמונה.\n\n"
+                f"אם הטלפון כותב שהמכשיר חדש מדי: טלגרם מאשרת מכשיר חדש רק מ{acct} שמחובר כבר 24 שעות.")
 
     @staticmethod
-    def _qr_caption(st: dict) -> str:
-        return "📷 סורקים מהחשבון השני: הגדרות ← מכשירים ← קישור מכשיר" if st.get("target") == "scan" else \
-            "📷 סורקים מהחשבון: הגדרות ← מכשירים ← קישור מכשיר"
+    def _local(dt) -> str:
+        try:
+            from zoneinfo import ZoneInfo
+            return dt.astimezone(ZoneInfo("Asia/Jerusalem")).strftime("%H:%M:%S")
+        except Exception:  # noqa: BLE001
+            try:
+                return dt.astimezone(datetime.timezone(datetime.timedelta(hours=2))).strftime("%H:%M:%S")
+            except Exception:  # noqa: BLE001
+                return ""
+
+    @classmethod
+    def _qr_caption(cls, st: dict) -> str:
+        who = "מהחשבון השני" if st.get("target") == "scan" else "מהחשבון"
+        until = cls._local(getattr(st.get("qr"), "expires", None)) if st.get("qr") is not None else ""
+        return (f"📷 סורקים {who}: הגדרות ← מכשירים ← קישור מכשיר"
+                + (f"\n⏳ תקף עד {until} (כ-30 שניות). פג? \"🔄 QR חדש עכשיו\"" if until else ""))
+
+    @staticmethod
+    def _qr_kb() -> dict:
+        return _kb([[_b("🔄 QR חדש עכשיו", "lg:qrnew")], [_b("❌ ביטול", "lg:x")]])
 
     async def _show_qr(self, st: dict) -> None:
         from . import qrimg
         chat = st["chat"]
         data = qrimg.png(st["qr"].url, scale=10)
-        kb = _kb([[_b("❌ ביטול", "lg:x")]])
+        kb = self._qr_kb()
         if st.get("qr_msg"):
             try:
                 await self.bot.tg.call_files("editMessageMedia", files={"qr": ("qr.png", data)}, chat_id=chat,
@@ -504,6 +523,13 @@ class Remote:
                 await self.bot.tg.call("deleteMessage", chat_id=st["chat"], message_id=mid)
             except Exception:  # noqa: BLE001
                 pass
+
+    @staticmethod
+    def _qr_remaining(qr) -> float:
+        try:
+            return (qr.expires - datetime.datetime.now(tz=datetime.timezone.utc)).total_seconds()
+        except Exception:  # noqa: BLE001
+            return 0.0
 
     @staticmethod
     def _qr_left(qr) -> float:
@@ -533,6 +559,37 @@ class Remote:
             return True
         return False
 
+    async def qr_renew(self, uid: int, chat: int) -> str:
+        """2.48.1: a new QR right now, so a screenshot gets the whole half minute; the wait starts over for it."""
+        st = self.login.get(uid)
+        if not st or st.get("step") != "qr" or st.get("qr") is None:
+            return "אין חיבור QR פעיל. שלח ‎/scanqr"
+        task = st.get("task")
+        if task is not None and not task.done():
+            task.cancel()
+        try:
+            await st["qr"].recreate()
+            if await self._qr_done(st):
+                st["t"] = time.time()
+                await self._delete_qr(st)
+                await self._finish(uid, chat)
+                return "מחובר"
+        except Exception as e:  # noqa: BLE001
+            if type(e).__name__ == "SessionPasswordNeededError":
+                await self._delete_qr(st)
+                st.update(step="password", t=time.time())
+                self.bot.pending[uid] = "login_pw"
+                await self.bot._send(chat, "✅ נסרק. 🔐 יש לחשבון אימות דו-שלבי: שלח את הסיסמה (ההודעה תימחק מיד).",
+                                     reply_markup=_kb([[_b("❌ ביטול", "lg:x")]]))
+                return "סיסמה"
+            await self.cancel_login(uid)
+            await self.bot._send(chat, f"❌ {self._login_error(e)}")
+            return "שגיאה"
+        st["t"] = time.time()
+        await self._show_qr(st)
+        st["task"] = asyncio.get_running_loop().create_task(self._qr_wait(uid, chat, st))
+        return "QR חדש: לצלם עכשיו"
+
     async def _qr_wait(self, uid: int, chat: int, st: dict) -> None:
         deadline = time.monotonic() + QR_WAIT
         try:
@@ -543,6 +600,8 @@ class Remote:
                     await st["qr"].wait(timeout=self._qr_left(st["qr"]))
                     break                                            # scanned and approved
                 except asyncio.TimeoutError:
+                    if self._qr_remaining(st["qr"]) > 2:
+                        continue                                     # renewed by hand meanwhile: wait for that one
                     if time.monotonic() >= deadline:
                         await self.cancel_login(uid)
                         await self.bot._send(chat, "⌛ עברו 10 דקות בלי סריקה. להתחיל שוב: ‎/scanqr")
@@ -643,6 +702,7 @@ class Remote:
             "SessionPasswordNeededError": "נדרשת סיסמת אימות דו-שלבי.",
             "SendCodeUnavailableError": "טלגרם כבר שלחה את הקוד בכל הדרכים שיש לה. חכה כמה דקות ונסה שוב מההתחלה.",
             "PhoneCodeExpiredError": "הקוד פג תוקף. לחץ \"📩 לא הגיע? לשלוח שוב\" או התחל מחדש.",
+            "AuthTokenExpiredError": "ה-QR פג תוקף לפני הסריקה. לחץ \"🔄 QR חדש עכשיו\" ומיד צלם וסרוק.",
         }
         if name in known:
             return known[name]
@@ -672,6 +732,8 @@ class Remote:
         if act == "qr":                                              # 2.48.0
             await self.qr_start(uid, chat, target=(self.login.get(uid) or {}).get("target", "scan"))
             return "QR"
+        if act == "qrnew":                                           # 2.48.1: a fresh QR now (the full ~30 seconds)
+            return await self.qr_renew(uid, chat)
         st = self._alive(uid)
         if not st or st.get("step") != "code":
             return "אין חיבור פעיל. שלח /login"

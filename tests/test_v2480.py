@@ -65,12 +65,15 @@ class FakeQr:
 
     async def wait(self, timeout=None):
         w = self.waits.pop(0)
+        if isinstance(w, asyncio.TimeoutError):                                # the code ran out meanwhile
+            self.expires = datetime.datetime.now(tz=datetime.timezone.utc) - datetime.timedelta(seconds=1)
         if isinstance(w, BaseException) or (isinstance(w, type) and issubclass(w, BaseException)):
             raise w
         return w
 
     async def recreate(self):
         self.made += 1
+        self.expires = datetime.datetime.now(tz=datetime.timezone.utc) + datetime.timedelta(seconds=30)
 
 
 class FakeTG:
@@ -185,6 +188,43 @@ class FlowTests(unittest.TestCase):
         with mock.patch.object(self.r, "qr_start", mock.AsyncMock()) as q:
             run(self.r.handle_text(1, 7, "login_phone", remote.QR_BUTTON, None))
         q.assert_awaited_with(1, 7, target="scan")
+
+    def test_the_picture_says_until_when(self):
+        qr = FakeQr([SimpleNamespace(id=900)])
+        _, go = self.start(qr)
+        with mock.patch.object(self.r, "_finish", mock.AsyncMock()):
+            run(go())
+        caption = self.tg.photos[0][2]
+        self.assertRegex(caption, r"תקף עד \d\d:\d\d:\d\d")
+
+    def test_a_fresh_qr_now(self):
+        async def go():
+            qr = FakeQr([])
+
+            async def forever(timeout=None):
+                await asyncio.sleep(30)
+            qr.wait = forever
+            c = SimpleNamespace(connect=mock.AsyncMock(), qr_login=mock.AsyncMock(return_value=qr), disconnect=mock.AsyncMock())
+            self.r._make_client = lambda: c
+            await self.r.qr_start(1, 7, target="scan")
+            first = self.r.login[1]["task"]
+            said = await self.r.on_login_callback(1, 7, "lg:qrnew")
+            await asyncio.sleep(0)
+            second = self.r.login[1]["task"]
+            out = (qr.made, said, first.cancelled() or first.done(), second is not first)
+            await self.r.cancel_login(1)
+            return out
+        made, said, first_gone, new_task = run(go())
+        self.assertEqual(made, 2)                                              # a new code
+        self.assertIn("לצלם", said)
+        self.assertTrue(first_gone and new_task)                               # the wait starts over for it
+        self.assertEqual(self.tg.edits[0][0], "editMessageMedia")
+        kb = self.r._qr_kb()
+        self.assertIn("lg:qrnew", [b["callback_data"] for row in kb["inline_keyboard"] for b in row])
+
+    def test_an_expired_scan_says_what_to_do(self):
+        e = type("AuthTokenExpiredError", (Exception,), {})()
+        self.assertIn("QR חדש עכשיו", self.r._login_error(e))
 
     def test_left_time(self):
         qr = FakeQr([])
