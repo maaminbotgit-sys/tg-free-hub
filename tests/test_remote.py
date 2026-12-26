@@ -132,11 +132,11 @@ class LoginTests(Base):
         self.say(1, "050-123 4567", mid=20)
         self.assertTrue(self.deleted(20))
         c = FakeLoginClient.instances[-1]
-        self.assertEqual(c.phone, "+0501234567")
+        self.assertEqual(c.phone, "+972501234567")                        # 2.47.4: the local 050 becomes +97250
         self.assertIn("לוח המספרים", [t for _, t, _ in self.tg.sent if "לוח המספרים" in t][-1])
         self.tap_code("12345")
         self.press("lg:ok")
-        self.assertEqual(c.signed[-1], ("+0501234567", "12345", "h1", None))
+        self.assertEqual(c.signed[-1], ("+972501234567", "12345", "h1", None))
         self.assertIn("דנה", self.last())
         raw = self.db.meta_get("tg_user_session_enc")
         self.assertTrue(raw) and self.assertNotIn("AAAA", raw)

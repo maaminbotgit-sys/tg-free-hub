@@ -16,14 +16,20 @@ class ParallelTests(unittest.TestCase):
         import tests as T
         files = sorted(f for f in os.listdir(T.HERE) if f.startswith("test_") and f.endswith(".py"))
         shares = T._shares(files, 8)
-        self.assertEqual(sorted(f for s in shares for f in s), files)          # every file, once
+        self.assertEqual([f for s in shares for f in s], files)                # every file, once, in order (2.47.4)
+        self.assertLessEqual(len(shares), 8)
         sizes = [sum(os.path.getsize(os.path.join(T.HERE, f)) for f in s) for s in shares]
         self.assertLess(max(sizes), 2 * (sum(sizes) / len(sizes)) + max(os.path.getsize(os.path.join(T.HERE, f)) for f in files))
 
     def test_workers(self):
+        from unittest import mock
+
         import tests as T
-        self.assertEqual(T._workers(3), min(3, min(8, os.cpu_count() or 2)))
-        self.assertLessEqual(T._workers(100), 8)
+        with mock.patch.dict(os.environ, {"HUB_TEST_WORKERS": ""}):
+            self.assertEqual(T._workers(3), min(3, min(8, os.cpu_count() or 2)))
+            self.assertLessEqual(T._workers(100), 8)
+        with mock.patch.dict(os.environ, {"HUB_TEST_WORKERS": "5"}):
+            self.assertEqual(T._workers(100), 5)
 
     def test_the_report_is_read_by_the_update_check(self):
         from app.updater import _test_summary

@@ -31,13 +31,19 @@ def _workers(n_files: int) -> int:
 
 
 def _shares(files: list[str], n: int) -> list[list[str]]:
-    """The biggest files first, each to the lightest share so far (sizes stand in for run time)."""
-    shares: list[list[str]] = [[] for _ in range(n)]
-    load = [0] * n
-    for f in sorted(files, key=lambda f: -os.path.getsize(os.path.join(HERE, f))):
-        i = load.index(min(load))
-        shares[i].append(f)
-        load[i] += os.path.getsize(os.path.join(HERE, f))
+    """2.47.4: alphabetical slices of about the same size (file sizes stand in for run time). Each worker runs its files
+    in the same order as the one-process run, so a test that leaves something behind for the next file in line does
+    so exactly as before; only the start of each slice is fresh."""
+    files = sorted(files)
+    size = {f: max(1, os.path.getsize(os.path.join(HERE, f))) for f in files}
+    total = sum(size.values())
+    shares: list[list[str]] = [[]]
+    acc = 0
+    for f in files:
+        if shares[-1] and len(shares) < n and acc >= total * len(shares) / n:
+            shares.append([])
+        shares[-1].append(f)
+        acc += size[f]
     return [s for s in shares if s]
 
 

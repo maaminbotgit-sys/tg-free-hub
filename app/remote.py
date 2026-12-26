@@ -262,7 +262,7 @@ class Remote:
 
     async def send_code(self, uid: int, chat: int, phone: str) -> None:
         st = self.login[uid]
-        phone = "+" + re.sub(r"\D", "", phone)
+        phone = self.clean_phone(phone)
         if len(phone) < 8:
             raise TgUserError("מספר לא תקין. כתוב אותו עם קידומת מדינה, למשל +972501234567")
         try:
@@ -279,14 +279,40 @@ class Remote:
         await self._show_keypad(uid, chat, new=True)
 
     @staticmethod
+    def clean_phone(raw: str) -> str:
+        """2.47.4: an Israeli number written the local way (050-1234567, or 972 with the 0 left in) became "+0501234567" /
+        "+9720501234567", which Telegram may read as ANOTHER number - and send the code to someone else's app. Now:
+        00... -> +...; a local 0 number -> +972 without the 0; 9720... -> 972..."""
+        text = (raw or "").strip()
+        digits = re.sub(r"\D", "", text)
+        plus = text.startswith("+")
+        if not plus and digits.startswith("00"):
+            digits = digits[2:]
+        elif not plus and digits.startswith("0") and len(digits) in (9, 10):
+            digits = "972" + digits[1:]
+        if digits.startswith("9720"):
+            digits = "972" + digits[4:]
+        return "+" + digits
+
+    @staticmethod
+    def show_phone(phone: str) -> str:
+        """+972501234567 -> +972 50-123-4567 (read back to the person, left to right)."""
+        d = phone.lstrip("+")
+        if d.startswith("972") and len(d) == 12:
+            return f"\u2066+972 {d[3:5]}-{d[5:8]}-{d[8:]}\u2069"
+        return f"\u2066{phone}\u2069"
+
+    @staticmethod
     def _where(sent, target: str = "me", phone: str = "") -> str:
         """2.47.1: where Telegram REALLY sent the code (it was always "to your app", even when it went by SMS, a call or
         an e-mail, or to the other account), and what to do when it does not come."""
         t = type(getattr(sent, "type", None)).__name__
         other = target == "scan"
         acct = "החשבון השני" if other else "החשבון שלך"
+        shown = Remote.show_phone(phone) if phone else ""
         if t == "SentCodeTypeApp":
-            out = (f"📨 טלגרם שלחה את הקוד לאפליקציית טלגרם של {acct}, לצ'אט \"Telegram\" (עם וי כחול). לא ב-SMS.")
+            out = (f"📨 טלגרם שלחה את הקוד לאפליקציית טלגרם של {acct}" + (f" ({shown})" if shown else "")
+                   + ", לצ'אט \"Telegram\" (עם וי כחול). לא ב-SMS.")
             if other:
                 out += ("\n\nהקוד לא מגיע לחשבון שלך אלא לחשבון השני: באפליקציית טלגרם עוברים לחשבון השני "
                         "(תפריט הצד ← החץ ליד השם) ופותחים שם את הצ'אט \"Telegram\".\n"
@@ -320,6 +346,8 @@ class Remote:
             out += f"\nלא הגיע? הכפתור למטה שולח אותו {way}" + (f" (אפשר אחרי {wait} שניות)." if wait else ".")
         elif nxt in ("NoneType", ""):
             out += "\nטלגרם לא מציעה דרך אחרת (שיחה או SMS) לחשבון הזה, רק את זו."
+        if shown:
+            out += f"\n\nזה לא המספר של {acct}? ❌ ביטול ושולחים שוב את המספר הנכון."
         return out
 
     @staticmethod
