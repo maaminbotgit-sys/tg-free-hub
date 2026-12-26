@@ -411,8 +411,8 @@ class VaultCopy:
         return "\n".join(lines)
 
     def placed_since(self, secs: float) -> int:
-        r = self.db.one("SELECT COUNT(*) c FROM vp_files WHERE tkey='v' AND added>?", (time.time() - secs,))
-        return int(r["c"] or 0) if r else 0
+        r = self.db.q_side("SELECT COUNT(*) c FROM vp_files WHERE tkey='v' AND added>?", (time.time() - secs,))
+        return int(r[0]["c"] or 0) if r else 0
 
     @staticmethod
     def _span(days: float) -> str:

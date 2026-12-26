@@ -54,7 +54,7 @@ class WhereTests(unittest.TestCase):
 
     def test_the_next_way_is_offered(self):
         text = Remote._where(sent("SentCodeTypeApp", nxt="CodeTypeSms", timeout=60), "scan")
-        self.assertIn("ב-SMS (אפשר אחרי 60 שניות)", text)
+        self.assertIn("שולח אותו ב-SMS (אפשר אחרי 60 שניות)", text)
 
 
 class FlowTests(unittest.TestCase):
@@ -122,6 +122,15 @@ class FlowTests(unittest.TestCase):
             run(self.r.submit_code(1, 7))
         self.assertEqual(reqs, [("email", "+972501234567", "HASH1", "123456")])
         fin.assert_awaited()
+
+    def test_the_button_says_how(self):
+        _, kb = self.r._keypad({"digits": "", "next": "CodeTypeCall"})
+        self.assertIn("📞 לקבל את הקוד בשיחה", [b["text"] for row in kb["inline_keyboard"] for b in row])
+        _, kb = self.r._keypad({"digits": "", "next": "CodeTypeSms"})
+        self.assertIn("📱 לשלוח ב-SMS", [b["text"] for row in kb["inline_keyboard"] for b in row])
+
+    def test_no_other_way(self):
+        self.assertIn("לא מציעה דרך אחרת", Remote._where(sent("SentCodeTypeApp"), "scan"))
 
     def test_the_button(self):
         st = {"digits": ""}

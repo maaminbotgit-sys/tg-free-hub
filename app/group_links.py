@@ -46,7 +46,7 @@ class GroupLinks:
         if ss is not None:
             ids = ss.sources()
         else:
-            ids = {int(r["chat_id"]) for r in self.db.q("SELECT DISTINCT chat_id FROM movie_sources WHERE src='grp' AND chat_id<0")}
+            ids = {int(r["chat_id"]) for r in self.db.q_side("SELECT DISTINCT chat_id FROM movie_sources WHERE src='grp' AND chat_id<0")}
             if self._has("tg_groups"):
                 ids |= {int(r["chat_id"]) for r in self.db.q("SELECT chat_id FROM tg_groups WHERE chat_id<0")}
         info = {}
@@ -73,8 +73,8 @@ class GroupLinks:
     def _last_msg(self, chat: int, known: int) -> int:
         if known:
             return known
-        r = self.db.one("SELECT MAX(msg_id) m FROM movie_sources WHERE chat_id=?", (int(chat),))
-        return int(r["m"] or 0) if r else 0
+        r = self.db.q_side("SELECT MAX(msg_id) m FROM movie_sources WHERE chat_id=?", (int(chat),))
+        return int(r[0]["m"] or 0) if r else 0
 
     @staticmethod
     def _full_request(ent):

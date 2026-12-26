@@ -273,7 +273,7 @@ class Remote:
         except Exception as e:  # noqa: BLE001
             raise TgUserError(self._login_error(e)) from None
         st.update(phone=phone, hash=sent.phone_code_hash, digits="", step="code", t=time.time(),
-                  via=type(getattr(sent, "type", None)).__name__)
+                  via=type(getattr(sent, "type", None)).__name__, next=type(getattr(sent, "next_type", None)).__name__)
         self.bot.pending[uid] = "login_code"
         await self.bot._send(chat, self._where(sent, st.get("target", "me"), phone), reply_markup={"remove_keyboard": True})
         await self._show_keypad(uid, chat, new=True)
@@ -292,7 +292,8 @@ class Remote:
                         "(תפריט הצד ← החץ ליד השם) ופותחים שם את הצ'אט \"Telegram\".\n"
                         "אם החשבון השני לא מחובר לשום אפליקציה, מחברים אותו קודם (תפריט הצד ← הוספת חשבון) ואז ‎/scanlogin שוב.")
         elif t in ("SentCodeTypeSms", "SentCodeTypeFirebaseSms"):
-            out = f"📱 הקוד נשלח ב-SMS למספר {phone}."
+            out = (f"📱 הקוד נשלח ב-SMS למספר {phone}.\nאם ה-SMS לא מגיע: טלגרם לא תמיד שולחת SMS כשמתחברים מבוט. "
+                   f"הדרך שתמיד עובדת: לחבר קודם את {acct} לאפליקציית טלגרם, ואז הקוד מגיע לשם.")
         elif t in ("SentCodeTypeSmsWord", "SentCodeTypeSmsPhrase"):
             out = f"📱 הקוד נשלח ב-SMS למספר {phone}, והפעם הוא מילה ולא מספר. לחץ \"📩 לא הגיע? לשלוח שוב\" כדי לקבל קוד במספרים."
         elif t == "SentCodeTypeCall":
@@ -316,7 +317,9 @@ class Remote:
                "CodeTypeFragmentSms": "ב-Fragment"}.get(nxt, "")
         wait = int(getattr(sent, "timeout", 0) or 0)
         if way:
-            out += f"\nלא הגיע? \"📩 לא הגיע? לשלוח שוב\" שולח אותו {way}" + (f" (אפשר אחרי {wait} שניות)." if wait else ".")
+            out += f"\nלא הגיע? הכפתור למטה שולח אותו {way}" + (f" (אפשר אחרי {wait} שניות)." if wait else ".")
+        elif nxt in ("NoneType", ""):
+            out += "\nטלגרם לא מציעה דרך אחרת (שיחה או SMS) לחשבון הזה, רק את זו."
         return out
 
     @staticmethod
@@ -343,7 +346,10 @@ class Remote:
         shown = "● " * len(st["digits"]) or "—"
         rows = [[_b(str(n), f"lg:d:{n}") for n in row] for row in ((1, 2, 3), (4, 5, 6), (7, 8, 9))]
         rows.append([_b("⌫", "lg:b"), _b("0", "lg:d:0"), _b("✅ שלח", "lg:ok")])
-        rows.append([_b("📩 לא הגיע? לשלוח שוב", "lg:re"), _b("❌ ביטול", "lg:x")])
+        nxt = st.get("next", "")                                    # 2.47.3: the button says how it will come
+        label = ("📞 לקבל את הקוד בשיחה" if nxt in ("CodeTypeCall", "CodeTypeFlashCall", "CodeTypeMissedCall")
+                 else "📱 לשלוח ב-SMS" if nxt == "CodeTypeSms" else "📩 לא הגיע? לשלוח שוב")
+        rows.append([_b(label, "lg:re"), _b("❌ ביטול", "lg:x")])
         text = ("🔢 הקש את הקוד שקיבלת מטלגרם בלוח המספרים.\n"
                 "(לא כותבים אותו בהודעה: טלגרם מבטל קוד שנשלח בצ'אט.)\n\n" + shown)
         return text, _kb(rows)
@@ -499,7 +505,7 @@ class Remote:
             elif act == "re":                                       # 2.47.1: the next way (SMS / a call), and where it went
                 sent = await self._resend(st)
                 st.update(hash=getattr(sent, "phone_code_hash", "") or st["hash"], digits="",
-                          via=type(getattr(sent, "type", None)).__name__)
+                          via=type(getattr(sent, "type", None)).__name__, next=type(getattr(sent, "next_type", None)).__name__)
                 await self.bot._send(chat, self._where(sent, st.get("target", "me"), st.get("phone", "")))
                 await self._show_keypad(uid, chat, new=True)
                 return "נשלח שוב"

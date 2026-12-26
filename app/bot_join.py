@@ -111,10 +111,8 @@ class BotJoin:
     # ------------------------------------------------------------------ which groups
     def waiting_groups(self, limit: int = 30) -> list[int]:
         """Source groups whose files still wait for the storage, the most waiting first."""
-        rows = self.db.q(
-            "SELECT s.chat_id, COUNT(*) n FROM movie_sources s WHERE s.src='grp' AND s.chat_id<0 AND NOT EXISTS "
-            "(SELECT 1 FROM vp_files f WHERE f.tkey='v' AND f.source_id=s.id) GROUP BY s.chat_id ORDER BY n DESC LIMIT ?",
-            (int(limit) * 3,))
+        from .scan_setup import waiting_by_chat
+        rows = [{"chat_id": c, "n": n} for c, n in sorted(waiting_by_chat(self.db).items(), key=lambda x: -x[1])][: int(limit) * 3]
         out = []
         now = time.time()
         for r in rows:

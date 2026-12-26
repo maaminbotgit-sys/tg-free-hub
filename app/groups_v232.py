@@ -445,7 +445,7 @@ class GroupsUI:
                  f"{'בשימוש' if features.on('scan_account') and su.configured() else 'החשבון האישי סורק'}"]
         ss = getattr(self.hub, "scansetup", None)
         if ss is not None and st.get("connected"):
-            lines += [""] + ss.lines()
+            lines += [""] + await asyncio.to_thread(ss.lines)
         if not su.configured():                                      # 2.45.0: what it takes, and connecting from here
             lines += ["", "מה צריך: חשבון טלגרם שני עם מספר אחר. כדאי לחבר אותו קודם לאפליקציית טלגרם "
                           "(הגדרות ← הוספת חשבון), כדי שהקוד יגיע לשם.",

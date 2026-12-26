@@ -26,6 +26,7 @@ import asyncio
 import logging
 import re
 import time
+import weakref
 
 from . import features
 from .telegram import TGError
@@ -63,6 +64,27 @@ def _flood(e: BaseException):
 def _restricted(e: BaseException) -> bool:
     from .speed import is_restricted
     return any(x is not None and is_restricted(x) for x in (e, getattr(e, "__cause__", None)))
+
+
+_WAITING: "weakref.WeakKeyDictionary" = weakref.WeakKeyDictionary()
+
+
+def waiting_by_chat(db, ttl: float = 600) -> dict[int, int]:
+    """2.47.3: files still waiting for the storage, per source chat. A long count on a big database: it runs on the
+    side connection (it never holds the lock every other query waits for - that blocked the bot for 14s) and is kept
+    for 10 minutes, shared by the bot joining and the scan account following."""
+    got = _WAITING.get(db)
+    if got and time.monotonic() - got[0] < ttl:
+        return got[1]
+    rows = db.q_side("SELECT s.chat_id, COUNT(*) n FROM movie_sources s WHERE s.src='grp' AND s.chat_id<0 AND NOT EXISTS "
+                     "(SELECT 1 FROM vp_files f WHERE f.tkey='v' AND f.source_id=s.id) GROUP BY s.chat_id")
+    out = {int(r["chat_id"]): int(r["n"]) for r in rows}
+    _WAITING[db] = (time.monotonic(), out)
+    return out
+
+
+def forget_waiting(db) -> None:
+    _WAITING.pop(db, None)
 
 
 def _requested(e: BaseException) -> bool:
@@ -143,18 +165,16 @@ class ScanSetup:
         t, got = self._sources
         if time.monotonic() - t < 600 and got:
             return got
-        got = {int(r["chat_id"]) for r in self.db.q("SELECT DISTINCT chat_id FROM movie_sources WHERE src='grp' AND chat_id<0")}
+        got = {int(r["chat_id"]) for r in self.db.q_side("SELECT DISTINCT chat_id FROM movie_sources WHERE src='grp' AND chat_id<0")}
         if self._has("tg_groups"):
-            got |= {int(r["chat_id"]) for r in self.db.q("SELECT chat_id FROM tg_groups WHERE chat_id<0")}
+            got |= {int(r["chat_id"]) for r in self.db.q_side("SELECT chat_id FROM tg_groups WHERE chat_id<0")}
         self._sources = (time.monotonic(), got)
         return got
 
     def candidates(self, limit: int = 5) -> list[int]:
         """2.46.0: every scanned group and channel. Those with the most files waiting first, then the rest, and the ones
         the bot copies from by itself last; not those it is in or asked to join, not those tried in the last week."""
-        rows = self.db.q("SELECT s.chat_id, COUNT(*) n FROM movie_sources s WHERE s.src='grp' AND s.chat_id<0 AND NOT EXISTS "
-                         "(SELECT 1 FROM vp_files f WHERE f.tkey='v' AND f.source_id=s.id) GROUP BY s.chat_id")
-        waiting = {int(r["chat_id"]): int(r["n"]) for r in rows}
+        waiting = waiting_by_chat(self.db)
         done = {int(r["chat_id"]): (r["state"], float(r["tried"])) for r in self.db.q("SELECT chat_id, state, tried FROM scan_in")}
         bj = getattr(self.hub, "botjoin", None)
         now = time.time()
