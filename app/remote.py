@@ -2,6 +2,9 @@
 
 * /login      - connect YOUR Telegram account (phone -> code on an inline keypad -> 2-step password). No make_session.py.
 * /scanlogin  - 2.45.0: the same, for the SEPARATE scan account (a second Telegram account; never the personal one).
+* /scanqr     - 2.48.0: the scan account by a QR code instead of a code: the bot shows the QR (renewed every ~30
+                seconds, edited in place), the second account scans it in Settings -> Devices -> Link Desktop Device.
+                No code has to arrive (Telegram did not deliver codes to a new number logging in from the bot).
 * /setapi     - TG_API_ID / TG_API_HASH without touching environment variables.
 * /settings   - change the common settings (toggles, limits) and keep them across restarts.
 * /users      - allow / remove users; strangers' access requests arrive with Approve / Deny buttons.
@@ -11,6 +14,8 @@
 
 Secrets (api_hash, session, 2FA password, login code) are never echoed back, and the messages that carry them are deleted.
 """
+import asyncio
+import datetime
 import json
 import logging
 import os
@@ -30,6 +35,8 @@ SETTINGS_KEY = "settings_json"
 USERS_KEY = "allowed_dyn_json"
 GROUPS_KEY = "sync_groups_json"
 LOGIN_TTL = 600           # seconds before an unfinished login is dropped
+QR_WAIT = 600             # 2.48.0: how long a QR login waits for the scan (the code itself is renewed every ~30s)
+QR_BUTTON = "📷 חיבור עם QR"
 REQUEST_COOLDOWN = 3600   # one access-request notification per stranger per hour
 DENY_COOLDOWN = 7 * 86400
 
@@ -178,6 +185,10 @@ class Remote:
     async def cancel_login(self, uid: int) -> None:
         st = self.login.get(uid)
         if st:
+            task = st.get("task")
+            if task is not None and not task.done() and task is not asyncio.current_task():
+                task.cancel()
+            await self._delete_qr(st)
             await self._drop_client(st)
         self._forget_login(uid)
 
@@ -203,8 +214,10 @@ class Remote:
         if st.get("target") == "scan":                       # 2.45.0: another number - never "send my number"
             return await self.bot._send(
                 chat, "🧑‍💻 חיבור חשבון סריקה\n\nשלח את מספר הטלפון של החשבון השני (לא של החשבון שלך), עם קידומת מדינה, "
-                      "למשל +972501234567.\nהקוד יגיע לאפליקציית טלגרם שבה החשבון השני מחובר (או ב-SMS).",
-                reply_markup={"keyboard": [[{"text": "❌ ביטול חיבור"}]], "resize_keyboard": True, "one_time_keyboard": True})
+                      "למשל +972501234567.\nהקוד יגיע לאפליקציית טלגרם שבה החשבון השני מחובר (או ב-SMS).\n\n"
+                      f"לא מגיע קוד? \"{QR_BUTTON}\": סורקים קוד מהחשבון השני, בלי קוד שצריך להגיע.",
+                reply_markup={"keyboard": [[{"text": QR_BUTTON}], [{"text": "❌ ביטול חיבור"}]], "resize_keyboard": True,
+                              "one_time_keyboard": True})
         await self.bot._send(
             chat, "📲 שלח את מספר הטלפון של החשבון (עם קידומת מדינה, למשל +972501234567),\nאו לחץ על הכפתור כדי לשלוח את המספר שלך.",
             reply_markup={"keyboard": [[{"text": "📲 שלח את המספר שלי", "request_contact": True}],
@@ -226,6 +239,8 @@ class Remote:
             except TGError:
                 pass
         st = self._alive(uid)
+        if text.strip() == QR_BUTTON:                          # 2.48.0: from the phone step
+            return await self.qr_start(uid, chat, target=(st or {}).get("target", "scan"))
         if text.strip() in ("❌ ביטול חיבור", "ביטול"):
             await self.cancel_login(uid)
             return await self.bot._send(chat, "בוטל.", reply_markup={"remove_keyboard": True})
@@ -378,6 +393,7 @@ class Remote:
         label = ("📞 לקבל את הקוד בשיחה" if nxt in ("CodeTypeCall", "CodeTypeFlashCall", "CodeTypeMissedCall")
                  else "📱 לשלוח ב-SMS" if nxt == "CodeTypeSms" else "📩 לא הגיע? לשלוח שוב")
         rows.append([_b(label, "lg:re"), _b("❌ ביטול", "lg:x")])
+        rows.append([_b("📷 במקום זה: חיבור עם QR", "lg:qr")])
         text = ("🔢 הקש את הקוד שקיבלת מטלגרם בלוח המספרים.\n"
                 "(לא כותבים אותו בהודעה: טלגרם מבטל קוד שנשלח בצ'אט.)\n\n" + shown)
         return text, _kb(rows)
@@ -426,6 +442,137 @@ class Remote:
                 return await self._show_keypad(uid, chat, new=True)
             raise TgUserError(self._login_error(e)) from None
         await self._finish(uid, chat)
+
+    # ------------------------------------------------------------------ 2.48.0: login by QR code
+    async def qr_start(self, uid: int, chat: int, target: str = "scan") -> None:
+        """Telegram's own QR login: no code has to arrive. The second account scans the picture in Settings -> Devices
+        -> Link Desktop Device; the picture is renewed every ~30 seconds (edited in place) for up to 10 minutes."""
+        if not self.api_ready():
+            return await self.login_start(uid, chat, target)
+        await self.cancel_login(uid)
+        st = {"step": "qr", "chat": chat, "t": time.time(), "digits": "", "msg": 0, "target": "scan" if target == "scan" else "me"}
+        self.login[uid] = st
+        try:
+            c = self._make_client()
+            st["client"] = c
+            await c.connect()
+            st["qr"] = await c.qr_login()
+        except Exception as e:  # noqa: BLE001
+            await self.cancel_login(uid)
+            return await self.bot._send(chat, f"❌ {self._login_error(e)}", reply_markup={"remove_keyboard": True})
+        await self.bot._send(chat, self._qr_help(st), reply_markup={"remove_keyboard": True})
+        await self._show_qr(st)
+        st["task"] = asyncio.get_running_loop().create_task(self._qr_wait(uid, chat, st))
+
+    @staticmethod
+    def _qr_help(st: dict) -> str:
+        other = st.get("target") == "scan"
+        acct = "החשבון השני" if other else "החשבון"
+        return ("📷 חיבור עם QR\n\n"
+                "1. פותחים את התמונה שלמטה על מסך אחר: טלגרם במחשב, web.telegram.org, טאבלט או טלפון אחר.\n"
+                f"2. בטלפון עוברים ל{acct} ← הגדרות ← מכשירים ← \"קישור מכשיר\" (Link Desktop Device), וסורקים.\n"
+                "3. זהו: הבוט ממשיך לבד.\n\n"
+                "הקוד מתחלף לבד כל חצי דקה, ומחכה 10 דקות.\n"
+                f"אם הטלפון כותב שהמכשיר חדש מדי: טלגרם מאשרת מכשיר חדש רק מ{acct} שמחובר לטלפון כבר 24 שעות. "
+                "אז מנסים שוב מחר.")
+
+    @staticmethod
+    def _qr_caption(st: dict) -> str:
+        return "📷 סורקים מהחשבון השני: הגדרות ← מכשירים ← קישור מכשיר" if st.get("target") == "scan" else \
+            "📷 סורקים מהחשבון: הגדרות ← מכשירים ← קישור מכשיר"
+
+    async def _show_qr(self, st: dict) -> None:
+        from . import qrimg
+        chat = st["chat"]
+        data = qrimg.png(st["qr"].url, scale=10)
+        kb = _kb([[_b("❌ ביטול", "lg:x")]])
+        if st.get("qr_msg"):
+            try:
+                await self.bot.tg.call_files("editMessageMedia", files={"qr": ("qr.png", data)}, chat_id=chat,
+                                             message_id=st["qr_msg"], reply_markup=kb,
+                                             media={"type": "photo", "media": "attach://qr", "caption": self._qr_caption(st)})
+                return
+            except Exception:  # noqa: BLE001 - a new picture instead
+                await self._delete_qr(st)
+        msg = await self.bot.tg.send_photo_bytes(chat, data, self._qr_caption(st), reply_markup=kb)
+        st["qr_msg"] = int((msg or {}).get("message_id") or 0) if isinstance(msg, dict) else 0
+
+    async def _delete_qr(self, st: dict, *_a) -> None:
+        mid = st.pop("qr_msg", 0) if st else 0
+        if mid:
+            try:
+                await self.bot.tg.call("deleteMessage", chat_id=st["chat"], message_id=mid)
+            except Exception:  # noqa: BLE001
+                pass
+
+    @staticmethod
+    def _qr_left(qr) -> float:
+        try:
+            left = (qr.expires - datetime.datetime.now(tz=datetime.timezone.utc)).total_seconds()
+        except Exception:  # noqa: BLE001
+            left = 30.0
+        return max(5.0, min(60.0, left))
+
+    @staticmethod
+    def _import_token(token: bytes):
+        from telethon.tl.functions.auth import ImportLoginTokenRequest
+        return ImportLoginTokenRequest(token)
+
+    async def _qr_done(self, st: dict) -> bool:
+        """After a scan Telegram answers the next export with "success" (or "go to DC n"). If the update that says
+        "scanned" never reached us, this still finishes the login within one renewal."""
+        resp = getattr(st["qr"], "_resp", None)
+        name = type(resp).__name__
+        c = st["client"]
+        if name == "LoginTokenMigrateTo":
+            await c._switch_dc(resp.dc_id)
+            resp = await c(self._import_token(resp.token))
+            name = type(resp).__name__
+        if name == "LoginTokenSuccess":
+            await c._on_login(resp.authorization.user)
+            return True
+        return False
+
+    async def _qr_wait(self, uid: int, chat: int, st: dict) -> None:
+        deadline = time.monotonic() + QR_WAIT
+        try:
+            while True:
+                if self.login.get(uid) is not st:
+                    return                                           # cancelled, or another login started
+                try:
+                    await st["qr"].wait(timeout=self._qr_left(st["qr"]))
+                    break                                            # scanned and approved
+                except asyncio.TimeoutError:
+                    if time.monotonic() >= deadline:
+                        await self.cancel_login(uid)
+                        await self.bot._send(chat, "⌛ עברו 10 דקות בלי סריקה. להתחיל שוב: ‎/scanqr")
+                        return
+                    await st["qr"].recreate()
+                    if await self._qr_done(st):                      # scanned, but the update did not come: done anyway
+                        break
+                    st["t"] = time.time()
+                    await self._show_qr(st)
+        except asyncio.CancelledError:
+            raise
+        except Exception as e:  # noqa: BLE001
+            if type(e).__name__ == "SessionPasswordNeededError":     # scanned; the account also has a password
+                await self._delete_qr(st)
+                st.update(step="password", t=time.time())
+                self.bot.pending[uid] = "login_pw"
+                await self.bot._send(chat, "✅ נסרק. 🔐 יש לחשבון אימות דו-שלבי: שלח את הסיסמה (ההודעה תימחק מיד).",
+                                     reply_markup=_kb([[_b("❌ ביטול", "lg:x")]]))
+                return
+            await self.cancel_login(uid)
+            await self.bot._send(chat, f"❌ {self._login_error(e)}")
+            return
+        await self._delete_qr(st)
+        st["t"] = time.time()
+        st.pop("task", None)
+        try:
+            await self._finish(uid, chat)
+        except Exception as e:  # noqa: BLE001
+            log.warning("qr login finish: %s", e)
+            await self.bot._send(chat, f"❌ {self._login_error(e)}")
 
     async def submit_password(self, uid: int, chat: int, password: str) -> None:
         st = self.login[uid]
@@ -522,6 +669,9 @@ class Remote:
         if act == "re0":
             await self.login_start(uid, chat, target=(self.login.get(uid) or {}).get("target", "me"))
             return ""
+        if act == "qr":                                              # 2.48.0
+            await self.qr_start(uid, chat, target=(self.login.get(uid) or {}).get("target", "scan"))
+            return "QR"
         st = self._alive(uid)
         if not st or st.get("step") != "code":
             return "אין חיבור פעיל. שלח /login"

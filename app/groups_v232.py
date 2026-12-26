@@ -392,6 +392,8 @@ class GroupsUI:
             return await self.join_screen(chat)
         if cmd == "/scanlogin":                                      # 2.45.0: connect it from here, like /login
             return await self.bot.remote.login_start(uid, chat, target="scan")
+        if cmd == "/scanqr":                                         # 2.48.0: by a QR code, no code has to arrive
+            return await self.bot.remote.qr_start(uid, chat, target="scan")
         if cmd == "/scanlink":                                       # 2.46.0: invite links for the private ones
             ss = getattr(self.hub, "scansetup", None)
             n = ss.add_links(rest) if ss is not None else 0
@@ -449,8 +451,9 @@ class GroupsUI:
         if not su.configured():                                      # 2.45.0: what it takes, and connecting from here
             lines += ["", "מה צריך: חשבון טלגרם שני עם מספר אחר. כדאי לחבר אותו קודם לאפליקציית טלגרם "
                           "(הגדרות ← הוספת חשבון), כדי שהקוד יגיע לשם.",
-                      "חיבור: ‎/scanlogin (מספר, קוד ואם יש סיסמה דו-שלבית). מחרוזת סשן מוכנה: ‎/setscansession"]
-            rows = [[_b("📲 לחבר חשבון סריקה", "g2:slog")]]
+                      "חיבור: ‎/scanlogin (מספר, קוד ואם יש סיסמה דו-שלבית), או ‎/scanqr: סורקים QR מהחשבון השני, בלי קוד. "
+                      "מחרוזת סשן מוכנה: ‎/setscansession"]
+            rows = [[_b("📲 לחבר חשבון סריקה", "g2:slog")], [_b("📷 לחבר עם QR (בלי קוד)", "g2:sqr")]]
         else:
             rows = [[_b("🔄 לבדוק עכשיו את המחסן", "g2:schk")], [_b("📋 לאן הוא עוד לא נכנס", "g2:smis")],
                     [_b("🔗 קישורים לכל הקבוצות", "g2:glinks")],
@@ -462,6 +465,9 @@ class GroupsUI:
         act = p[1] if len(p) > 1 else ""
         if act == "slog":                                            # 2.45.0: the scan account, connected from the bot
             await self.bot.remote.login_start(uid, chat, target="scan")
+            return ""
+        if act == "sqr":                                             # 2.48.0
+            await self.bot.remote.qr_start(uid, chat, target="scan")
             return ""
         if act == "schk":
             ss = getattr(self.hub, "scansetup", None)
