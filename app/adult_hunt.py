@@ -52,6 +52,8 @@ AGAIN_DAYS = 14                  # a title with nothing found is searched again 
 LIMIT = 40                       # messages read per Telegram search
 YEAR = re.compile(r"\b(19[2-9]\d|20[0-4]\d)\b")
 ACCTS = ("scan", "me")
+DEEP_PAGES = 3                   # 2.51.1: TMDB discover pages read per strategy per round
+DEEP_MAX = 200
 
 
 def norm(s: str) -> list[str]:
@@ -95,6 +97,60 @@ class AdultHunt:
                          "(SELECT 1 FROM movies m JOIN movie_sources s ON s.movie_id=m.id WHERE m.tmdb_id=a.tmdb_id AND m.type='movie') "
                          "ORDER BY a.popularity DESC" + (f" LIMIT {int(limit)}" if limit else ""))
         return [dict(r) for r in rows]
+
+    # ------------------------------------------------------------------ 1b. 2.51.1: deeper into TMDB
+    async def deep_round(self, pages: int = DEEP_PAGES) -> int:
+        """More adult titles from TMDB: the adult module's four discover strategies read past their first 3 pages, page
+        by page (where each one got to is kept), for every category, down to 1 vote, until TMDB has no more. -> new titles."""
+        ad = getattr(self.hub, "adult", None)
+        try:
+            tmdb = self.hub.movies.tmdb()
+        except Exception:  # noqa: BLE001
+            tmdb = None
+        if ad is None or tmdb is None or not hasattr(ad, "discover_page"):
+            return 0
+        from .movies.adult import TIERS
+        before = int(self.db.one("SELECT COUNT(*) c FROM adult_titles")["c"] or 0)
+        cert = ad.cert()
+        for tier in TIERS:
+            kw = ad.keyword_ids(tier)
+            for s in (1, 2, 4, 3):
+                if s == 3 and tier != TIERS[0]:
+                    continue                                       # the certification alone is the same for every category
+                key = f"ahunt:page:{tier}:{s}"
+                at = self.db.meta_get(key, "0")
+                if at == "end":
+                    continue
+                page = int(at or 0)
+                for _ in range(pages):
+                    page += 1
+                    if page > DEEP_MAX:
+                        at = "end"
+                        break
+                    try:
+                        items = await ad.discover_page(tmdb, s, kw, cert, page, votes=1)
+                    except Exception as e:  # noqa: BLE001 - the next time from here
+                        log.info("hunt deep %s/%s p%s: %s", tier, s, page, e)
+                        page -= 1
+                        break
+                    if items is None:
+                        at = "end"
+                        break
+                    if items:
+                        ad.merge(items, tier if s != 3 else "", by_cert=s in (3, 4))
+                    at = str(page)
+                    if len(items) < 20:
+                        at = "end"
+                        break
+                self.db.meta_set(key, at)
+        new = int(self.db.one("SELECT COUNT(*) c FROM adult_titles")["c"] or 0) - before
+        if new > 0:
+            try:
+                await asyncio.to_thread(ad.classify_all)           # catalog titles that are now known as adult
+            except Exception as e:  # noqa: BLE001
+                log.info("hunt classify: %s", e)
+            self.db.meta_set("ahunt:deep_new", str(int(self.db.meta_get("ahunt:deep_new", "0") or 0) + new))
+        return max(0, new)
 
     # ------------------------------------------------------------------ 2. the names
     def names_of(self, tid: int) -> list[str]:
@@ -386,10 +442,15 @@ class AdultHunt:
 
     # ------------------------------------------------------------------ the round, the loop, the numbers
     async def round(self, say=None, force_full: bool = False) -> dict:
-        out = {"names": 0, "local": 0, "queries": 0, "files": 0}
+        out = {"tmdb": 0, "names": 0, "local": 0, "queries": 0, "files": 0}
         if not self.ready() or self.lock.locked():
             return out
         async with self.lock:
+            try:
+                out["tmdb"] = await self.deep_round()                 # 2.51.1: more adult titles from TMDB first
+            except Exception as e:  # noqa: BLE001
+                log.info("hunt deep: %s", e)
+                out["tmdb"] = 0
             out["names"] = await self.name_round()
             full_at = float(self.db.meta_get("ahunt:full_at", "0") or 0)
             full = force_full or time.time() - full_at >= FULL_EVERY
@@ -406,7 +467,7 @@ class AdultHunt:
         return out
 
     async def loop(self) -> None:
-        await self.sleep(240)
+        await self.sleep(60)
         while True:
             try:
                 await self.round()

@@ -36,6 +36,7 @@ from .vp_layout import LAYOUT_FLAT, LayoutMixin
 from .vp_stream import StreamMixin
 
 log = logging.getLogger("vault.posts")
+DONE_RULES = "2.51.2"           # the rules a post is built by; raise it when they change, and every post is built again
 
 # 2.40.6: a "title" with more files than this is thousands of badly named files that were read as one name (one real
 # catalog had a "movie" with 404,835 files). It is not sent to the storage, and the admin is told its name.
@@ -132,6 +133,11 @@ class TitlePosts(StreamMixin, LayoutMixin):
             have = {r[1] for r in self.db.conn.execute("PRAGMA table_info(vp_queue)")}
             if "pos" not in have:                                         # 2.39.0 (ה): the order of "send everything"
                 self.db.conn.execute("ALTER TABLE vp_queue ADD COLUMN pos INTEGER NOT NULL DEFAULT 0")
+            have = {r[1] for r in self.db.conn.execute("PRAGMA table_info(vp_done)")}
+            if "ver" not in have:                                         # 2.51.2: built by which rules
+                self.db.conn.execute("ALTER TABLE vp_done ADD COLUMN ver TEXT NOT NULL DEFAULT ''")
+            # 2.51.2: a post built by older rules is built again by "🧱 לסדר מחדש" (only by the current ones it is skipped)
+            self.db.conn.execute("DELETE FROM vp_done WHERE ver!=?", (DONE_RULES,))
             self.db.conn.commit()
         self._coll_lock: asyncio.Lock | None = None
         self._stream_schema()
@@ -207,11 +213,21 @@ class TitlePosts(StreamMixin, LayoutMixin):
     def target(self, tkey: str) -> dict | None:
         return next((t for t in self.targets() if t["key"] == tkey), None)
 
+    def _still_missing(self, tkey: str, mid: int) -> bool:
+        """A file of this title from a source group that is not yet in this place (and is not a twin / a sample)."""
+        twins = ("AND NOT EXISTS (SELECT 1 FROM vp_twins w WHERE w.tkey=? AND w.source_id=s.id) "
+                 if self.db.one("SELECT 1 FROM sqlite_master WHERE type='table' AND name='vp_twins'") else "")
+        samples = ("AND NOT EXISTS (SELECT 1 FROM sample_sources x WHERE x.source_id=s.id) "
+                   if self.db.one("SELECT 1 FROM sqlite_master WHERE type='table' AND name='sample_sources'") else "")
+        args = (int(mid), tkey) + ((tkey,) if twins else ())
+        return bool(self.db.one("SELECT 1 FROM movie_sources s WHERE s.movie_id=? AND NOT EXISTS (SELECT 1 FROM vp_files f "
+                                "WHERE f.tkey=? AND f.source_id=s.id) " + twins + samples + "LIMIT 1", args))
+
     def mark_done(self, tkey: str, pid: int) -> None:
         """2.51.0: this post is built the current way (in order, original captions): a full rebuild skips it."""
         if features.on("orig_captions"):
-            self.db.x("INSERT OR REPLACE INTO vp_done(tkey, movie_id, at) VALUES(?,?,?)", (tkey, int(pid), time.time()),
-                      mark_dirty=False)
+            self.db.x("INSERT OR REPLACE INTO vp_done(tkey, movie_id, at, ver) VALUES(?,?,?,?)",
+                      (tkey, int(pid), time.time(), DONE_RULES), mark_dirty=False)
 
     def is_done(self, tkey: str, pid: int) -> bool:
         return bool(self.db.one("SELECT 1 FROM vp_done WHERE tkey=? AND movie_id=?", (tkey, int(pid))))
@@ -313,14 +329,23 @@ class TitlePosts(StreamMixin, LayoutMixin):
             per_target = [self.db.q(f"SELECT * FROM vp_queue WHERE {where} ORDER BY prio DESC, pos, added LIMIT ?", (limit,))]
         total = sum(len(x) for x in per_target)
 
+        own = ("a", "o")                           # 2.51.1: places whose titles never come through the main storage
+
         async def run_rows(rows):
             for r in rows:
                 try:
-                    n = await self.place_title(r["tkey"], r["movie_id"], bridge=bridge)
+                    n = await self.place_title(r["tkey"], r["movie_id"], bridge=bridge,
+                                               **({"bulk": True} if r["tkey"] in own else {}))
                 except PostsError as e:
                     log.info("posts %s/%s: %s", r["tkey"], r["movie_id"], e)
                     n = 0
-                self.db.x("DELETE FROM vp_queue WHERE tkey=? AND movie_id=?", (r["tkey"], r["movie_id"]), mark_dirty=False)
+                if not n and r["tkey"] in own and self._still_missing(r["tkey"], r["movie_id"]):
+                    # 2.51.1: nothing could come this round (🐢, the day's ceiling, an account not in the group yet): it
+                    # stays in the queue, at the back, and is tried again later instead of being dropped
+                    self.db.x("UPDATE vp_queue SET added=?, pos=pos+1 WHERE tkey=? AND movie_id=?",
+                              (time.time(), r["tkey"], r["movie_id"]), mark_dirty=False)
+                else:
+                    self.db.x("DELETE FROM vp_queue WHERE tkey=? AND movie_id=?", (r["tkey"], r["movie_id"]), mark_dirty=False)
                 done["titles"] += 1
                 done["files"] += n
                 if progress:

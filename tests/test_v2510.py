@@ -37,6 +37,8 @@ class Base(Fast, unittest.TestCase):
         self.hub = hub_with_vault()
         self.db, self.crew = self.hub.db, self.hub.crew
         self.crew.sleep = mock.AsyncMock()
+        if getattr(self.hub, "jobs", None) is not None:
+            self.hub.jobs.tg = self.hub.tg                        # the jobs' Telegram is the test's one
 
 
 class Account:
@@ -183,22 +185,21 @@ class MaxRunTests(Base):
                 self.db.meta_set("crew:full:me", "1")
                 self.assertTrue(self.crew.start_max(7))
                 self.assertFalse(self.crew.start_max(7))
-                await self.crew._task
+                await (self.crew._job.task if self.crew._job is not None else self.crew._task)   # 2.51.1: a task
                 return mk
         mk = run(go())
         self.assertEqual(mk.await_args[0][0], 0)
         self.assertTrue(mk.await_args[1]["keep_going"])
         self.assertEqual(self.db.meta_get("crew:full:me"), "")          # pressed again: BotFather is asked again
         self.assertEqual(self.db.meta_get("crew:max"), "")
-        self.assertTrue(any("✅ סיימתי" in str(c) for c in self.hub.tg.calls))
+        self.assertTrue(any("נוצרו עכשיו 1" in str(c) for c in self.hub.tg.calls + self.hub.tg.sent))
 
     def test_resumes_after_a_restart(self):
         self.db.meta_set("crew:max", "7")
         seen = []
 
         async def go():
-            with mock.patch.object(self.crew, "_run_max", side_effect=lambda chat, resumed=False: seen.append((chat, resumed))
-                                   or asyncio.sleep(0)):
+            with mock.patch.object(self.crew, "_launch_max", side_effect=lambda chat, resumed: seen.append((chat, resumed))):
                 n = [0]
 
                 async def sl(secs):
@@ -571,7 +572,7 @@ class HuntTests(Base):
                     await self.crew.callback(777, 7, "crew:hunt", "cb", None)
                     await asyncio.sleep(0.05)
                 run(go())
-        self.assertTrue(any("4 קבצים חדשים" in str(c) for c in self.hub.tg.calls))
+        self.assertTrue(any("4 קבצים חדשים" in str(c) for c in self.hub.tg.calls + self.hub.tg.sent))
 
 
 if __name__ == "__main__":

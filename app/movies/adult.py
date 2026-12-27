@@ -310,6 +310,22 @@ class Adult:
         return row["name"]
 
     # ------------------------------------------------------------------ titles (ט.3)
+    async def discover_page(self, tmdb, strategy: int, kw: list[int], cert: tuple[str, str] | None, page: int,
+                            votes: int | None = None) -> list[dict] | None:
+        """2.51.1: one page of one strategy (adult_hunt reads deeper than the 3 pages here). None: nothing to ask."""
+        p = {"include_adult": "true", "sort_by": "popularity.desc", "vote_count.gte": VOTES[strategy] if votes is None else votes,
+             "language": "he-IL"}
+        if strategy in (1, 2, 4):
+            if not kw:
+                return None
+            p["with_keywords"] = with_keywords(kw)
+        if strategy == 2:
+            p["with_genres"] = "10749"
+        if strategy in (3, 4):
+            p["certification_country"], p["certification"] = cert or ("IL", "18")
+        data = await tmdb.get("/discover/movie", page=int(page), **p)
+        return [r for r in (data.get("results") or []) if r.get("id")]
+
     async def _discover(self, tmdb, strategy: int, kw: list[int], cert: tuple[str, str] | None) -> list[dict]:
         p = {"include_adult": "true", "sort_by": "popularity.desc", "vote_count.gte": VOTES[strategy], "language": "he-IL"}
         if strategy in (1, 2, 4):

@@ -56,6 +56,7 @@ class StorageCrew:
         self.last_skipped = {"done": 0, "adult": 0}
         self._stop = False
         self._task = None
+        self._job = None
 
     @staticmethod
     def on() -> bool:
@@ -300,19 +301,69 @@ class StorageCrew:
             features._current.set_state("helper_bots", "on")
         return {"made": made, "problems": problems}
 
+    # ------------------------------------------------------------------ 2.51.1: long actions as background tasks
+    def task(self, uid: int, kind: str, label: str, run) -> bool:
+        """Runs run(say) as a task of 📋 המשימות שלי (no progress messages in the chat). False: no task manager here
+        (then the caller shows its progress in a message, as before)."""
+        jobs = getattr(self.hub, "jobs", None)
+        if jobs is None or not hasattr(jobs, "start_task"):
+            return False
+        job = jobs.start_task(int(uid), kind, label, run)
+        if kind == "bots":
+            self._job = job
+        return True
+
+    async def _tell_task(self, chat: int, what: str) -> None:
+        try:
+            await self.hub.tg.send_message(chat, f"{what} רץ ברקע. ההתקדמות ב-📋 המשימות שלי, ובסוף תגיע הודעה אחת.")
+        except Exception:  # noqa: BLE001
+            pass
+
     # ------------------------------------------------------------------ 2.51.0: as many as possible, in the background
     def running(self) -> bool:
         return bool(self.db.meta_get("crew:max", ""))
 
+    def _max_running(self) -> bool:
+        job = getattr(self, "_job", None)
+        return bool((self._task is not None and not self._task.done()) or (job is not None and job.active))
+
     def start_max(self, chat: int) -> bool:
         """The make-all run, in the background (it can take hours: BotFather makes you wait between bots)."""
-        if self.busy or (self._task is not None and not self._task.done()):
+        if self.busy or self._max_running():
             return False
         for a in ACCOUNTS:                                         # pressed again: BotFather is asked again
             self.db.meta_set(f"crew:full:{a}", "")
         self.db.meta_set("crew:max", str(int(chat)))
-        self._task = asyncio.get_running_loop().create_task(self._run_max(int(chat)))
+        self._launch_max(int(chat), False)
         return True
+
+    def _launch_max(self, chat: int, resumed: bool) -> None:
+        self._stop = False
+        if not self.task(chat, "bots", "כמה בוטים עוזרים שאפשר, משני החשבונות", lambda say: self._max_body(say, resumed)):
+            self._task = asyncio.get_running_loop().create_task(self._run_max(chat, resumed))
+
+    async def _max_body(self, say, resumed: bool = False) -> str:
+        """The make-all run itself. -> the summary."""
+        if resumed:
+            await say("🔁 ממשיך אחרי הפעלה מחדש…")
+        try:
+            res = await self.make(0, say, keep_going=True)
+        except asyncio.CancelledError:                             # 🛑 in 📋 המשימות שלי
+            self.stop_max()
+            raise
+        except CrewError:
+            self.db.meta_set("crew:max", "")
+            raise
+        stopped = self._stop
+        self.db.meta_set("crew:max", "")
+        rows = self.hub.helpers.rows() if getattr(self.hub, "helpers", None) is not None else []
+        text = (("⏹ עצרתי. " if stopped else "") + f"נוצרו עכשיו {len(res['made'])} בוטים עוזרים, ויש בסך הכול {len(rows)}.\n"
+                + " · ".join(f"{ACCOUNTS[a]} יצר {self.made_by(a)}" for a in ACCOUNTS))
+        if res["problems"]:
+            text += "\n" + "\n".join("⚠️ " + p for p in res["problems"][-4:])
+        if res["made"]:
+            text += "\nעכשיו: \"🧱 לסדר את כל המחסן מחדש\" ב-‎/crew."
+        return text
 
     def stop_max(self) -> None:
         self._stop = True
@@ -364,9 +415,8 @@ class StorageCrew:
         while True:
             try:
                 chat = self.db.meta_get("crew:max", "")
-                if chat and not self.busy and (self._task is None or self._task.done()):
-                    self._stop = False
-                    self._task = asyncio.get_running_loop().create_task(self._run_max(int(chat), resumed=True))
+                if chat and not self.busy and not self._max_running():
+                    self._launch_max(int(chat), True)
             except asyncio.CancelledError:
                 raise
             except Exception as e:  # noqa: BLE001
@@ -524,6 +574,7 @@ class StorageCrew:
         kb += [each[i:i + 2] for i in range(0, len(each), 2)] if len(each) > 1 else []
         if ad is not None:
             kb += [[{"text": "🔞 לשלוח את כל המבוגרים למבוגרים", "callback_data": "crew:adult"}]]
+            kb += [[{"text": "🔞 למה לא נשלח למבוגרים?", "callback_data": "crew:why"}]]
             hunt = getattr(self.hub, "adulthunt", None)
             if hunt is not None and hunt.ready():
                 kb += [[{"text": "🔎 לחפש מבוגרים מ-TMDB עכשיו", "callback_data": "crew:hunt"}]]
@@ -548,12 +599,87 @@ class StorageCrew:
                 "there": int(self.db.one("SELECT COUNT(DISTINCT movie_id) c FROM vp_files WHERE tkey='a'")["c"] or 0),
                 "queued": int(self.db.one("SELECT COUNT(*) c FROM vp_queue WHERE tkey='a' AND prio>=0")["c"] or 0)}
 
+    def adult_why(self) -> str:
+        """2.51.1: why nothing (or little) goes to the adult group, checked one by one. The first ❌ is the reason."""
+        posts = getattr(self.hub, "vault_posts", None)
+        vc = getattr(self.hub, "vault_copy", None)
+        sp = getattr(self.hub, "speed", None)
+        ad = getattr(self.hub, "adult", None)
+        rows: list[tuple[bool, str]] = []
+
+        def check(ok: bool, good: str, bad: str):
+            rows.append((ok, good if ok else bad))
+        on = features.on
+        check(on("adult_module"), "המודול למבוגרים פועל", "המודול למבוגרים כבוי: ‎/feat adult_module on")
+        av = ad.vault() if ad is not None else None
+        check(bool(av), f"קבוצת המבוגרים: {(av or {}).get('title') or ''}", "אין קבוצת מבוגרים מוגדרת: ‎/adult")
+        t = posts.target("a") if posts is not None else None
+        if av:
+            check(av.get("chat_type") != "channel", "קבוצת המבוגרים היא קבוצה, אז החשבונות יכולים להעביר אליה",
+                  "קבוצת המבוגרים היא ערוץ: לערוץ החשבונות לא מעבירים ישר, רק הבוט מעתיק מה שכבר אצלו")
+        if vc is not None:
+            check(not vc.paused(), "השליחה למחסן לא עצורה", "השליחה למחסן עצורה (⏸): ‎\"▶️ להמשיך לשלוח\" בהודעה הנעוצה")
+        for k, name in (("vault_bg_copy", "העתקה ברקע"), ("vault_bulk_forward", "העברה ישירה של החשבונות"),
+                        ("fwd_all_places", "החשבונות מעבירים לכל מקום")):
+            check(on(k), f"{name} פועלת", f"{name} כבויה: ‎/feat {k} on")
+        if sp is not None:
+            p = sp.preset()
+            check(p in ("fast", "max"), f"המהירות {sp.label()}",
+                  "המהירות היא 🐢: בה חשבון הסריקה והחשבון האישי לא מעבירים ישר, ולמבוגרים כמעט כלום לא זז. ‎/speed ← ⚡ או 🚀")
+            if p == "fast":
+                check(on("scan_direct_fast"), "ב-⚡ חשבון הסריקה מעביר ישר",
+                      "ב-⚡ חשבון הסריקה לא מעביר ישר (scan_direct_fast כבוי): ‎/feat scan_direct_fast on, או 🚀")
+            check(not sp.halted(), "הבלם לא עצר את החשבונות", f"🛑 הבלם עצר את החשבונות לעוד {sp.halt_left_h()} שעות")
+        if vc is not None:
+            scan = vc.scan_ok()
+            me = vc.personal_ok()
+            g2 = getattr(self.hub, "g2", None)
+            su = getattr(g2, "scan_user", None) if g2 is not None else None
+            connected = su is not None and su.configured()
+            check(connected, "חשבון הסריקה מחובר", "חשבון הסריקה לא מחובר: ‎/scanlogin או ‎/scanqr")
+            if connected:
+                check(vc.fwd_left_today() > 0, f"לחשבון הסריקה נשארו היום {vc.fwd_left_today():,} העברות",
+                      "חשבון הסריקה גמר את התקרה של היום, וממשיך מחר")
+                if t is not None:
+                    joined = self.db.meta_get(f"scanfollow:place:{t['chat_id']}", "").startswith(f"{t['chat_id']}:")
+                    blocked = float(self.db.meta_get(f"bulk:noto:{t['chat_id']}", "0") or 0) > time.time()
+                    check(joined and not blocked, "חשבון הסריקה נמצא בקבוצת המבוגרים ויכול לשלוח בה",
+                          "חשבון הסריקה עוד לא בקבוצת המבוגרים (או בלי הרשאת שליחה). הבוט מכניס אותו לבד, וצריך שלבוט תהיה שם "
+                          "הרשאת \"הזמנת משתמשים\" ו\"הוספת מנהלים\". אפשר גם להוסיף אותו ידנית כמנהל")
+            check(me or scan, "יש חשבון שיכול להעביר עכשיו" + (" (" + ", ".join(
+                x for x, ok in (("חשבון הסריקה", scan), ("החשבון האישי", me)) if ok) + ")" if (me or scan) else ""),
+                  "אף חשבון לא יכול להעביר עכשיו")
+            check(vc.left_today() > 0 or me or scan, f"דרך הבוט נשארו היום {vc.left_today():,} שליחות של החשבון האישי",
+                  "גם השליחה דרך הבוט גמרה את התקרה של היום")
+        if t is not None and vc is not None:
+            waiting = len(vc.waiting_in(t, 500))
+            today = int(self.db.one("SELECT COUNT(*) c FROM vp_files WHERE tkey='a' AND added>=?",
+                                    (time.time() - 86400,))["c"] or 0)
+            queued = int(self.db.one("SELECT COUNT(*) c FROM vp_queue WHERE tkey='a' AND prio>=0")["c"] or 0)
+            rows.append((True, f"ממתינים לקבוצת המבוגרים: {waiting:,}{'+' if waiting >= 500 else ''} כותרים · בתור: {queued:,} · "
+                               f"הגיעו ב-24 השעות האחרונות: {today:,} קבצים"))
+        bad = [r for ok, r in rows if not ok]
+        head = ("🔞 למה לא נשלח למבוגרים\n\n" + (f"❗ הסיבה העיקרית: {bad[0]}\n\n" if bad else "✅ אין שום דבר שעוצר. "
+                "הקבצים עוברים בקצב של החשבונות (תקרה יומית והפסקות), ושומרים מקום לכל השאר במחסן.\n\n"))
+        return head + "\n".join(("✅ " if ok else "❌ ") + r for ok, r in rows)
+
     def push_adults(self) -> int:
         """Every adult title that is not whole in the adult group goes into its queue first (prio 1). -> how many."""
         am = getattr(self.hub, "adultmove", None)
         if am is not None:
             return am.fill(force=True)
         return 0
+
+    async def _hunt_body(self, say) -> str:
+        hunt = self.hub.adulthunt
+        await say("🔎 קורא עוד כותרים למבוגרים מ-TMDB ואת השמות שלהם…")
+
+        async def step(o: dict):
+            await say(f"🔎 מחפש בטלגרם: {o['titles']} כותרים נבדקו, {o['queries']} חיפושים, נמצאו {o['files']} קבצים")
+        r = await hunt.round(say=step, force_full=True)
+        return (f"{r.get('tmdb', 0)} כותרים חדשים למבוגרים מ-TMDB, {r['names']} עם שמות חדשים, {r['local']} קבצים במה שכבר נסרק, "
+                f"{r['queries']} חיפושים בטלגרם, {r['files']} קבצים חדשים בדרך לקבוצת המבוגרים.\n"
+                "החיפוש ממשיך לבד כל 20 דקות.\n" + hunt.line())
 
     async def _hunt_and_report(self, chat: int) -> None:
         tg = self.hub.tg
@@ -576,7 +702,8 @@ class StorageCrew:
             r = None
             log.warning("hunt now: %s", e)
         text = ("❌ החיפוש נעצר. אפשר לנסות שוב בעוד כמה דקות." if r is None else
-                f"🔎 סיימתי סבב: {r['names']} שמות חדשים מ-TMDB, {r['local']} קבצים נמצאו במה שכבר נסרק, "
+                f"🔎 סיימתי סבב: {r.get('tmdb', 0)} כותרים חדשים למבוגרים מ-TMDB, {r['names']} עם שמות חדשים, "
+                f"{r['local']} קבצים נמצאו במה שכבר נסרק, "
                 f"{r['queries']} חיפושים בטלגרם, ובסך הכול {r['files']} קבצים חדשים בדרך לקבוצת המבוגרים.\n"
                 "החיפוש ממשיך לבד כל 20 דקות, עד 150 חיפושים ביום לכל חשבון.\n" + hunt.line())
         if msg_id:
@@ -587,7 +714,16 @@ class StorageCrew:
                 pass
         await tg.send_message(chat, text)
 
+    async def _join_body(self, say, places: set[str] | None) -> str:
+        res = await self.join_all(places, say)
+        text = f"{res['helpers']} בוטים עוזרים נכנסו כמנהלים ל-{res['places']} מקומות במחסן."
+        if res["failed"]:
+            text += "\n⚠️ לא הצליח ב: " + ", ".join(res["failed"][:6]) + "\nבדרך כלל כי לחשבון האישי אין שם הרשאה להוסיף מנהלים."
+        return text
+
     async def _join_and_report(self, chat: int, places: set[str] | None) -> None:
+        if self.task(chat, "join", "הבוטים העוזרים לכל המקומות במחסן", lambda say: self._join_body(say, places)):
+            return await self._tell_task(chat, "📥 הכנסת העוזרים")
         tg = self.hub.tg
         msg = await tg.send_message(chat, "📥 מכניס את הבוטים העוזרים לכל המקומות במחסן… 0%")
         msg_id = int((msg or {}).get("message_id") or 0) if isinstance(msg, dict) else 0
@@ -618,6 +754,12 @@ class StorageCrew:
             if an is None:
                 return
             await tg.call("answerCallbackQuery", callback_query_id=cb_id, text="🕶 מתחיל")
+            want0 = act == "anon"
+
+            async def anon_body(say):
+                return an.report(await an.apply(want0, say), want0)
+            if self.task(uid, "anon", "כולם אנונימיים במחסן" if want0 else "ביטול האנונימיות במחסן", anon_body):
+                return await self._tell_task(chat, "🕶 עדכון ההרשאות")
             msg = await tg.send_message(chat, "🕶 מעדכן הרשאות במחסן… 0%")
             msg_id = int((msg or {}).get("message_id") or 0) if isinstance(msg, dict) else 0
 
@@ -638,8 +780,11 @@ class StorageCrew:
                 return await tg.call("answerCallbackQuery", callback_query_id=cb_id, show_alert=True,
                                      text="צריך חשבון מחובר: ‎/login או ‎/scanlogin.")
             ok = self.start_max(chat)
-            return await tg.call("answerCallbackQuery", callback_query_id=cb_id,
-                                 text="🤖 מתחיל. זה ממשיך לבד גם כש-BotFather מבקש לחכות." if ok else "כבר יוצר בוטים.")
+            await tg.call("answerCallbackQuery", callback_query_id=cb_id,
+                          text="🤖 מתחיל. זה ממשיך לבד גם כש-BotFather מבקש לחכות." if ok else "כבר יוצר בוטים.")
+            if ok and self._job is not None:
+                await self._tell_task(chat, "🤖 יצירת הבוטים")
+            return
         if act == "stopmax":
             self.stop_max()
             return await tg.call("answerCallbackQuery", callback_query_id=cb_id, text="⏹ עוצר אחרי הבוט הנוכחי")
@@ -651,6 +796,9 @@ class StorageCrew:
                 return await tg.call("answerCallbackQuery", callback_query_id=cb_id, show_alert=True,
                                      text="אין קבוצת מבוגרים מוגדרת. מגדירים אותה ב-‎/adult.")
             n = await asyncio.to_thread(self.push_adults)
+            ss = getattr(self.hub, "scansetup", None)                 # 2.51.1: the scan account into the adult group now
+            if ss is not None and hasattr(ss, "in_places"):
+                asyncio.get_running_loop().create_task(ss.in_places(force=True))
             await tg.call("answerCallbackQuery", callback_query_id=cb_id, text=f"🔞 {n:,} כותרים בתור")
             am = getattr(self.hub, "adultmove", None)
             gone = am is not None and am.on()
@@ -660,6 +808,12 @@ class StorageCrew:
                                         + ("• 5 דקות אחרי שכותר שלם בקבוצת המבוגרים, הוא נמחק מהמחסן הראשי ומהקבוצה הפרטית."
                                            if gone else "• הם נשארים גם במקומות הקודמים. למחוק משם: ‎/feat adult_move_purge on")
                                         + "\nההתקדמות ב-📣 וב-‎/crew.")
+            return
+        if act == "why":                                          # 2.51.1
+            if not self.adult_ok(uid):
+                return await tg.call("answerCallbackQuery", callback_query_id=cb_id, text="רק הבעלים.")
+            await tg.call("answerCallbackQuery", callback_query_id=cb_id, text="🔞 בודק")
+            await tg.send_message(chat, await asyncio.to_thread(self.adult_why))
             return
         if act == "hunt":                                         # 2.51.0: adult titles from TMDB, looked for now
             if not self.adult_ok(uid):
@@ -671,6 +825,8 @@ class StorageCrew:
             if hunt.lock.locked():
                 return await tg.call("answerCallbackQuery", callback_query_id=cb_id, text="🔎 כבר מחפש עכשיו.")
             await tg.call("answerCallbackQuery", callback_query_id=cb_id, text="🔎 מתחיל לחפש")
+            if self.task(uid, "hunt", "כותרים למבוגרים מ-TMDB, בעברית, באנגלית ובשם בישראל", self._hunt_body):
+                return await self._tell_task(chat, "🔎 החיפוש")
             asyncio.get_running_loop().create_task(self._hunt_and_report(chat))
             return
         if act == "links":                                        # 2.51.0
@@ -691,7 +847,8 @@ class StorageCrew:
             await tg.call("answerCallbackQuery", callback_query_id=cb_id, text=f"🧱 {n:,} פוסטים בתור לסידור")
             await tg.send_message(chat, f"🧱 {where}: {n:,} פוסטים יסודרו מחדש, לפי הסדר ועם הכיתוב המקורי. "
                                         "ההתקדמות ב-📣. ⏸ בהודעה הנעוצה עוצר את זה."
-                                        + (f"\n✅ {sk['done']:,} פוסטים כבר מסודרים, אז אף בוט לא נוגע בהם שוב." if sk["done"] else "")
+                                        + (f"\n✅ {sk['done']:,} פוסטים כבר מסודרים לפי הכללים של עכשיו, אז אף בוט לא נוגע בהם "
+                                           "שוב. מה שסודר לפי כללים ישנים יותר מסודר שוב." if sk["done"] else "")
                                         + (f"\n🔞 {sk['adult']:,} כותרים למבוגרים לא מסודרים כאן, כי הם עוברים לקבוצת המבוגרים."
                                            if sk["adult"] else ""))
             if self.missing(only) and self.hub.tguser.configured():   # 2.50.0: the helpers go there first
@@ -700,6 +857,16 @@ class StorageCrew:
         if act == "make":
             n = max(1, min(10, int(parts[2]) if len(parts) > 2 and parts[2].isdigit() else 7))
             await tg.call("answerCallbackQuery", callback_query_id=cb_id, text="🤖 מתחיל")
+
+            async def make_body(say):
+                res = await self.make(n, say)
+                text = (f"נוצרו {len(res['made'])} בוטים עוזרים, וכולם מנהלים במחסן: " + ", ".join(res["made"])
+                        if res["made"] else "לא נוצר אף בוט.")
+                if res["problems"]:
+                    text += "\n" + "\n".join("⚠️ " + p for p in res["problems"][:4])
+                return text
+            if not self.busy and self.task(uid, "bots", f"{n} בוטים עוזרים", make_body):
+                return await self._tell_task(chat, "🤖 יצירת הבוטים")
             msg = await tg.send_message(chat, "🤖 מתחיל ליצור בוטים עוזרים… 0%")
             msg_id = int((msg or {}).get("message_id") or 0) if isinstance(msg, dict) else 0
 

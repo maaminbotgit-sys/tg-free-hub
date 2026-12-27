@@ -134,6 +134,10 @@ class Hub:
         self.botlinks = BotLinks(self)                   # 2.51.0: /botlinks, the groups the bot itself is in
         from .adult_hunt import AdultHunt
         self.adulthunt = AdultHunt(self)                 # 2.51.0: adult titles from TMDB looked for by name
+        from .title_fix import TitleFix
+        self.titlefix = TitleFix(self)                   # 2.51.1: files that sat under another title's caption
+        from .scan_groups import ScanGroups
+        self.scangroups = ScanGroups(self)               # 2.51.2: the scan account's own groups are read too
         from .orig_recap import OrigRecap
         self.origrecap = OrigRecap(self)                 # 2.49.0: the files already in the storage get their own captions
         from .storage_anon import StorageAnon

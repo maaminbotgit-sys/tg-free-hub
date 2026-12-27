@@ -346,12 +346,20 @@ class Movies:
                "file_row": 0, "name": fname, "size": r["size"] or 0, "duration": r["duration"] or 0,
                "ts": r["ts"] or 0, "flags": flags_of(fname, cap)}
         if acc is None or not acc.enabled():
-            p = P.parse(self.admin.renamed(fname), self.admin.renamed(cap))
+            p = P.parse(self.admin.renamed(fname), self.admin.renamed(cap), self._group_tags(r["chat_id"]))
             if not p:
                 return None
             src["name"] = fname or p["title"]
             return self._upsert(cur, p, G.from_text(cap), src)
         return self._accurate(cur, r, fname, cap, src, acc)
+
+    def _group_tags(self, chat) -> list:
+        """2.51.1: the words this group puts at the start of every file name (learned by title_fix)."""
+        tf = getattr(self.hub, "titlefix", None)
+        try:
+            return tf.tags_for(int(chat)) if tf is not None else []
+        except Exception:  # noqa: BLE001
+            return []
 
     def _accurate(self, cur, r, fname: str, cap: str, src: dict, acc) -> int | None:
         """movie_accuracy (2.32.0): context, the group's template, the file id, the score and the review queue."""
@@ -365,7 +373,7 @@ class Movies:
                 hit = cur.execute("SELECT s.movie_id FROM src_keep k JOIN movie_sources s ON s.chat_id=k.chat_id AND "
                                   "s.msg_id=k.msg_id AND s.src='grp' WHERE k.doc=? LIMIT 1", (doc,)).fetchone()
             if hit:
-                pp = P.parse(self.admin.renamed(fname), self.admin.renamed(cap)) or {}
+                pp = P.parse(self.admin.renamed(fname), self.admin.renamed(cap), self._group_tags(r["chat_id"])) or {}
                 st["same_file"] = st.get("same_file", 0) + 1
                 return self._attach(cur, hit[0], pp, src)
             if cur.execute("SELECT 1 FROM review_queue WHERE kind='movie' AND doc_id=? AND status!='approved' LIMIT 1", (doc,)).fetchone():
@@ -373,9 +381,12 @@ class Movies:
         done = acc.decided(cur, "movie", r["chat_id"], r["msg_id"])
         ctx = cap or acc.context(cur, r)
         p = None
+        tags = self._group_tags(r["chat_id"])
         tpl = getattr(self, "templates", None)
         if tpl is not None and _feat_on("group_templates"):
             t = tpl.title_of(r["chat_id"], ctx)
+            if t and _feat_on("title_conflict_he") and P.caption_conflict(self.admin.renamed(fname), t, tags):
+                t = ""                                       # 2.51.1: the file is something else than the caption's title
             if t:
                 p = P.parse("", self.admin.renamed(t))
                 if p:
@@ -384,7 +395,7 @@ class Movies:
                         if q.get(k) and not p.get(k):
                             p[k] = q[k]
         if not p:
-            p = P.parse(self.admin.renamed(fname), self.admin.renamed(ctx))
+            p = P.parse(self.admin.renamed(fname), self.admin.renamed(ctx), tags)
         if done is not None:
             if done[0] != "approved":
                 return None
@@ -544,9 +555,16 @@ class Movies:
         if not keys or self._gone(cur, src["ref"]):
             return 0
         mid = None
+        en = {k for k in keys if p.get("title_en") and P.norm(p["title_en"]) and P.norm(p["title_en"]) in k}
         for k in keys:
             row = cur.execute("SELECT movie_id FROM movie_keys WHERE key=?", (k,)).fetchone()
             if row:
+                if en and k not in en and _feat_on("title_conflict_he"):
+                    # 2.51.1: the file's English name, not the caption's Hebrew one, says what it is: a title found only
+                    # by the caption's name, whose English name has nothing in common with the file's, is another film
+                    m = cur.execute("SELECT title_en, orig_title FROM movies WHERE id=?", (row[0],)).fetchone()
+                    if m and (m[0] or m[1]) and not P.same_words(p["title_en"], m[0] or "", m[1] or ""):
+                        continue
                 mid = row[0]
                 break
         if mid is None:

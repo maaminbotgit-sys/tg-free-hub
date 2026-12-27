@@ -641,6 +641,9 @@ class ScanSetup:
         vault = "נמצא במחסן ✅" if t and self.db.meta_get("scanfollow:vault", "").startswith(f"{t['chat_id']}:") else "עוד לא נבדק במחסן"
         out = [f"📦 {vault}", f"👥 נמצא ב-{c['in']:,} מתוך {c['sources']:,} הקבוצות והערוצים שנסרקו · היום הצטרף ל-{c['today']} "
                               f"(עד {self.per_day()} ביום)"]
+        sg = getattr(self.hub, "scangroups", None)                 # 2.51.2: its own groups are read too
+        if sg is not None and sg.line():
+            out.append(sg.line())
         if c["requested"]:
             out.append(f"⏳ {c['requested']:,} בקשות הצטרפות מחכות לאישור. כשמאשרים, הוא מתחיל להעביר תוך 2 דקות.")
         if c["links"]:

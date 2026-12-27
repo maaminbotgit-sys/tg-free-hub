@@ -145,6 +145,19 @@ class UpdateUI:
         t.add_done_callback(self._tasks.discard)
 
     async def _install(self, uid: int, chat: int, info: dict, force: bool) -> None:
+        jobs = getattr(self.hub, "jobs", None)
+        if jobs is not None and hasattr(jobs, "start_task"):       # 2.51.1: in the background, in 📋 המשימות שלי
+            ver = str(info.get("version") or "")
+
+            async def body(say):
+                res = await self.up.install(chat, info=info, progress=say, force=force)
+                await self._after_install(uid, chat, res)
+                return ("⚠️ חלק מהבדיקות נכשלו, אז הגרסה לא הותקנה. הפרטים בהודעה." if res.get("tests_failed") else
+                        "✅ הותקנה. הבוט עולה מחדש עם הגרסה החדשה.")
+            jobs.start_task(uid, "update", f"גרסה {ver}".strip(), body)
+            await self.say(chat, f"⬆️ העדכון{(' לגרסה ' + ver) if ver else ''} רץ ברקע. ההתקדמות ב-📋 המשימות שלי. "
+                                 "בסוף הבוט עולה מחדש לבד, או מודיע אם משהו נכשל.")
+            return
         mid = None
         try:
             m = await self.tg.send_message(chat, "⏳ מתחיל…")
@@ -161,6 +174,9 @@ class UpdateUI:
                     pass
             await self.tg.send_message(chat, text)
         res = await self.up.install(chat, info=info, progress=progress, force=force)
+        await self._after_install(uid, chat, res)
+
+    async def _after_install(self, uid: int, chat: int, res: dict) -> None:
         if res.get("tests_failed"):
             await self.say(chat, "⚠️ חלק מהבדיקות של הגרסה החדשה נכשלו, אז עוד לא עברתי אליה. הבוט ממשיך כרגיל.\n"
                                  + (res.get("summary") or "") + "\n\n" + res["output"][-900:],

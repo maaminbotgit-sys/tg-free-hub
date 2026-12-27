@@ -30,7 +30,10 @@ NO_LIMIT_MB = 10**7
 
 
 KIND_HE = {"download": "הורדה", "clip": "חיתוך קטע", "video": "סרטון AI", "sync": "סריקת קבוצה",
-           "catalog": "קטלוג סרטים", "music": "ייבוא שירים", "scan": "סריקת קבצים"}
+           "catalog": "קטלוג סרטים", "music": "ייבוא שירים", "scan": "סריקת קבצים",
+           # 2.51.1: long admin actions that run in the background (start_task)
+           "update": "עדכון גרסה", "bots": "יצירת בוטים עוזרים", "join": "הכנסת העוזרים למחסן",
+           "anon": "אנונימיות במחסן", "hunt": "חיפוש מבוגרים מ-TMDB"}
 STATUS_ICON = {"queued": "🕒", "running": "⏳", "done": "✅", "failed": "❌", "cancelled": "🛑"}
 FRACTION = re.compile(r"(\d[\d,]*(?:\.\d+)?)\s*(?:MB|GB)?\s*(?:/|מתוך)\s*(\d[\d,]*(?:\.\d+)?)")
 REPOST_AFTER = 120          # a job that ran longer than this ends with a NEW message (the phone shows a notification)
@@ -245,17 +248,26 @@ class Jobs:
         return self._start("video", uid, topic, lambda j, d: self._do_video(j, d, topic, lang, scenes, style))
 
     # ------------------------------------------------------------ plumbing
-    def start_sync(self, uid: int, ref: str) -> Job:
+    def _reader(self, via: str):
+        """2.51.2: the account that reads a group's history: the personal one, or the scan account (its own groups)."""
+        if via == "scan":
+            g2 = getattr(self.hub, "g2", None)
+            return getattr(g2, "scan_user", None) if g2 is not None else None
+        return self.hub.tguser
+
+    def start_sync(self, uid: int, ref: str, via: str = "me") -> Job:
         if not self.hub.is_admin(uid):
             raise JobError("שליפת היסטוריית קבוצות זמינה למנהלים בלבד.")
-        if not self.hub.tguser.configured():
-            raise JobError("חסר חיבור לחשבון הטלגרם שלך (TG_API_ID, TG_API_HASH וסשן). ראה TGUSER_HE.md.")
+        reader = self._reader(via)
+        if reader is None or not reader.configured():
+            raise JobError("חשבון הסריקה לא מחובר (‎/scanlogin)." if via == "scan" else
+                           "חסר חיבור לחשבון הטלגרם שלך (TG_API_ID, TG_API_HASH וסשן). ראה TGUSER_HE.md.")
         # group scans never count against the per-user limit: they wait in their own queue (one scan at a time,
         # Telegram slows down parallel scans anyway), and asking for a group that is already queued is a no-op
         same = self.active("sync", str(ref))
         if same:
             return same
-        return self._start("sync", uid, str(ref), lambda j, d: self._do_sync(j, ref), heavy=False, lane="sync")
+        return self._start("sync", uid, str(ref), lambda j, d: self._do_sync(j, ref, via), heavy=False, lane="sync")
 
     def start_catalog(self, uid: int, full: bool = False, scan: bool = True) -> Job:
         """Movie catalog: read file details from the scanned groups, build the catalog, add posters and genres."""
@@ -266,6 +278,29 @@ class Jobs:
             return same
         return self._start("catalog", uid, "קטלוג סרטים" + (" (מלא)" if full else ""),
                            lambda j, d: self._do_catalog(j, full, scan), heavy=False, lane="catalog")
+
+    def start_task(self, uid: int, kind: str, label: str, run, card: bool = False) -> Job:
+        """2.51.1: a long admin action in the background. run(say) is awaited; say(text) sets the live line that
+        📋 המשימות שלי shows (with a bar when it has "X מתוך Y"); what run returns is the result. No card in the
+        chat unless card=True: only one short message when it ends. The same kind runs one at a time."""
+        same = self.active(kind)
+        if same:
+            return same
+
+        async def fn(job, _workdir):
+            async def say(text) -> None:
+                job.detail = str(text or "")
+            try:
+                res = await run(say)
+            except (JobError, asyncio.CancelledError):
+                raise
+            except Exception as e:  # noqa: BLE001
+                from .errors_he import is_hebrew
+                if is_hebrew(str(e)):
+                    raise JobError(str(e)) from None                # the action's own Hebrew message
+                raise
+            job.result = str(res or "").strip()
+        return self._start(kind, uid, label, fn, heavy=False, lane=f"task:{kind}", chat=None if card else 0, admit=False)
 
     def start_music_import(self, uid: int, chat_id: int) -> Job:
         """The songs of a group join the music library (read with the admin's account, nothing is downloaded)."""
@@ -659,8 +694,8 @@ class Jobs:
                 filelib.index_message(self.hub.db, m)
         return sent
 
-    async def _do_sync(self, job: Job, ref: str):
-        job.detail = "מתחבר לחשבון שלך…"
+    async def _do_sync(self, job: Job, ref: str, via: str = "me"):
+        job.detail = "מתחבר לחשבון הסריקה…" if via == "scan" else "מתחבר לחשבון שלך…"
 
         def progress(stats):
             job.detail = f"נשלפו {stats.fetched:,} הודעות (עד {stats.last_date[:10]})"
@@ -672,7 +707,7 @@ class Jobs:
         gx = getattr(self.hub, "groups", None)
         rid = gx.run_start("sync", 0, str(ref)) if gx and (features.on("scan_report") or features.on("scan_history")) else 0
         try:
-            stats, g = await self.hub.tguser.sync_group(ref, progress=progress, sleep=nap)
+            stats, g = await (self._reader(via) or self.hub.tguser).sync_group(ref, progress=progress, sleep=nap)
         except BaseException as e:
             if rid:                                   # scan_history: a failed or stopped scan is in the list too
                 gx.run_end(rid, error=("נעצרה" if isinstance(e, asyncio.CancelledError) else str(e)) or type(e).__name__)

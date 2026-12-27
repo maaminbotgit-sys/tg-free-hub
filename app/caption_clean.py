@@ -11,6 +11,10 @@ from __future__ import annotations
 import re
 
 URL = re.compile(r"(?i)(?:\b(?:https?://|www\.|tg://)[^\s<>\"'”»\)\]\}]+|\b(?:t|telegram)\.me/[^\s<>\"'”»\)\]\}]+)")
+# 2.51.2: a bare short link without http ("solo.to/natimedia", "bit.ly/x", "linktr.ee/x"): a domain with a path, or a
+# short-link domain alone
+BARE = re.compile(r"(?i)(?<![\w@./])(?:[a-z0-9][a-z0-9-]{0,40}\.)+(?:(?:com|net|org|io|co|tv|app|il|info|biz|site|xyz|club|"
+                  r"online|live)(?=/)|(?:to|ly|me|link|bio|gg|ee|page|cc|su))(?:/[^\s<>\"'”»\)\]\}]*)?(?![\w.])")
 MENTION = re.compile(r"(?<![\w@.])@[A-Za-z][A-Za-z0-9_]{3,31}\b")
 EMPTY_BRACKETS = re.compile(r"[\(\[\{]\s*[\)\]\}]")
 BRIDGE_TAG = re.compile(r"⟦[^⟧]{0,80}⟧")             # the bot's own mark on a bridged file (never shown to people)
@@ -26,7 +30,7 @@ def strip_links(text: str) -> str:
         return ""
     out: list[str] = []
     for line in str(text).splitlines():
-        new = MENTION.sub("", URL.sub("", line))
+        new = MENTION.sub("", BARE.sub("", URL.sub("", line)))
         if new != line:
             new = EMPTY_BRACKETS.sub("", new)
             new = re.sub(r"[ \t]{2,}", " ", new).strip(EDGE)

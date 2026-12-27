@@ -19,13 +19,15 @@ _LAT = re.compile(r"[A-Za-z]")
 _YEAR = re.compile(r"(?<![\d])(19\d\d|20[0-4]\d)(?![\d])(?![-_./]\d{1,2}[-_./]\d{1,2})")
 _SXE = re.compile(r"(?<![a-z0-9])s(\d{1,2})[ ._-]?e(\d{1,3})(?![0-9])", re.I)
 _NXN = re.compile(r"(?<![\d])(\d{1,2})x(\d{2,3})(?![\d])")
-_SEASON_HE = re.compile(r"עונה\s*(\d{1,2})")
+_SEASON_HE = re.compile(r"עונה\s*((?:19|20)\d\d|\d{1,2})(?!\d)")   # 2.51.2: "עונה 2026" is season 2026, not 20
 _EP_HE = re.compile(r"פרק\s*(\d{1,3})")
 # 2.40.3 episode_short_he: the short forms groups use - "ע3 פ41", "ע'3 פ'41", "ע׳3", "ע-3", "ע3פ41". The letter must stand
 # alone (not the end of a word: "שבוע 3" is not a season) and a number follows at once (spaces / ' / - between are fine)
 _SEASON_HE_S = re.compile(r"(?<![א-ת])ע\s*['׳\"״]?\s*[-.]?\s*(\d{1,2})(?!\d)")
 _EP_HE_S = re.compile(r"(?<![א-ת])פ\s*['׳\"״]?\s*[-.]?\s*(?!(?:19|20)\d\d(?!\d))(\d{1,4})(?!\d)")   # (never a year)
 _SEASON_EN = re.compile(r"\bseason\s*(\d{1,2})\b", re.I)
+_SEASON_HE_R = re.compile(r"(?<![\w])(\d{1,2})\s*ע(?![א-ת])")      # 2.51.1: "6ע" (typed the other way round), with an episode
+_MARK_TOKEN = re.compile(r"^(?:\d{1,4}[עפ]|[עפ]\d{1,4})$")
 _EP_EN = re.compile(r"\b(?:episode|ep)\s*(\d{1,3})\b", re.I)
 _PART = re.compile(r"(?:\bpart|\bcd|\bpt|חלק)\s*[._-]?\s*(\d)\b", re.I)
 _QUALITY = re.compile(r"(?<![a-z0-9])(2160p|4k|uhd|1440p|2k|1080p|1080i|720p|576p|480p|360p|240p)(?![a-z0-9])", re.I)
@@ -165,8 +167,88 @@ def quality(*texts: str) -> str:
     return ""
 
 
-def parse(file_name: str = "", caption: str = "") -> dict | None:
-    """-> {title, title_he, title_en, year, type, season, episode, part, quality} or None if nothing usable."""
+def _he_words(t: str) -> set[str]:
+    out = set()
+    for w in norm(t).split():
+        if len(w) < 2 or w.isdigit():
+            continue
+        out.add(w[1:] if len(w) > 3 and w[0] in "הובלמשכ" else w)
+    return out
+
+
+def clean_he_name(t: str) -> str:
+    """2.51.1: a Hebrew file name's title without its loose letters and episode marks at the ends ("ז מ ... 6ע")."""
+    w = (t or "").split()
+    while w and (_MARK_TOKEN.match(w[-1]) or (len(w[-1]) == 1 and _HEB.search(w[-1]))):
+        w.pop()
+    while len(w) > 2 and len(w[0]) == 1 and _HEB.search(w[0]):
+        w.pop(0)
+    return " ".join(w)
+
+
+_STOP_HE = {"סרט", "סרטים", "הסרט", "מדובב", "מדובבת", "מתורגם", "מתורגמת", "תרגום", "כתוביות", "עברית", "בעברית", "חדש",
+            "חדשה", "מלא", "מלאה", "איכות", "גבוהה", "פרק", "פרקים", "עונה", "חלק", "צפייה", "לצפייה", "ישירה", "ישיר",
+            "להורדה", "הורדה", "גרסה", "גירסה", "דיבוב", "תת", "סדרה", "הסדרה", "סדרת", "במאי", "קישור"}
+
+
+_BRAND_HE = {"סרטים", "מדיה", "מדיות", "הפקות", "תרגומים", "פליקס", "טיוי", "קולנוע", "סטודיו"}
+_STOP_EN = {"the", "a", "an", "of", "and", "in", "on", "to"}
+
+
+def same_words(a: str, *others: str) -> bool:
+    """2.51.1: two English titles share a word (one of the others)."""
+    wa = {w for w in norm(a).split() if w not in _STOP_EN and len(w) > 1}
+    if not wa:
+        return True
+    for o in others:
+        wo = {w for w in norm(o or "").split() if w not in _STOP_EN and len(w) > 1}
+        if wo and wa & wo:
+            return True
+    return not any(o for o in others)
+
+
+def file_he_words(file_name: str, tags=()) -> list[str]:
+    """2.51.1: the Hebrew words of a file's own name, in order: without the group's tag at its start (a word or two the
+    group puts on every file, learned per group), loose letters, episode / year / quality marks and generic words."""
+    stem = file_name or ""
+    if "." in stem and stem.rsplit(".", 1)[1].lower() in VIDEO_EXT:
+        stem = stem.rsplit(".", 1)[0]
+    raw = [t for t in re.split(r"[\s._\-\[\]()]+", digits(stem)) if t]
+    heb = [t for t in raw if _HEB.search(t) and not re.search(r"\d", t) and len(norm(t)) > 1 and not _LAT.search(t)]
+    if len(heb) > 2 and norm(heb[1]) in _BRAND_HE:
+        heb = heb[2:]                                # "נריה סרטים ...", "נתי מדיה ...": the uploader, not the title
+    out = [t for t in heb if norm(t) not in _STOP_HE]
+    for tag in sorted(tags or (), key=len, reverse=True):
+        n = len(tag)
+        if len(out) > n and tuple(norm(t) for t in out[:n]) == tuple(tag):
+            out = out[n:]
+            break
+    return out
+
+
+def caption_conflict(file_name: str, cap_title: str, tags=()) -> list[str]:
+    """The file's own Hebrew words when they have not one word in common with the caption's Hebrew title (a file of
+    one thing posted under another title's caption), else []."""
+    if not cap_title or not _HEB.search(cap_title):
+        return []
+    fw = file_he_words(file_name, tags)
+    if not fw or not any(len(norm(w)) >= 3 for w in fw):
+        return []
+    cw = _he_words(cap_title)
+    if not cw or (_he_words(" ".join(fw)) & cw):
+        return []
+    return fw
+
+
+def titles_conflict(a: str, b: str) -> bool:
+    """Two Hebrew titles with not one word in common (a file of one thing posted under another one's caption)."""
+    wa, wb = _he_words(a), _he_words(b)
+    return len(wa) >= 2 and bool(wb) and not (wa & wb)
+
+
+def parse(file_name: str = "", caption: str = "", tags=()) -> dict | None:
+    """-> {title, title_he, title_en, year, type, season, episode, part, quality} or None if nothing usable.
+    tags: the group's own tags at the start of its file names (2.51.1, learned per group)."""
     file_name = digits(file_name or "")
     caption = digits(caption or "")
     both = f"{file_name}\n{caption}"
@@ -180,6 +262,12 @@ def parse(file_name: str = "", caption: str = "") -> dict | None:
             or not (_HEB.search(fn_title) or _LAT.search(fn_title)) or fn_title.lower() in _GENERIC):
         fn_title = ""
     title_he = next((t for t in (cap_title, fn_title) if t and _HEB.search(t)), "")
+    conflict = False
+    if features.on("title_conflict_he") and cap_title and file_name:
+        fw = caption_conflict(file_name, cap_title, tags)
+        if fw:                                       # 2.51.1: the file says what it is; the caption is another title's
+            title_he, conflict = " ".join(fw), True
+            fn_title = title_he
     title_en = next((t for t in (fn_title, cap_title) if t and (_LAT.search(t) or numeric_name) and not _HEB.search(t)), "")
     if features.on("title_split_dual"):             # "Avengers \\ הנוקמים": each name is searched on its own
         for src in (title_he, title_en):
@@ -200,6 +288,8 @@ def parse(file_name: str = "", caption: str = "") -> dict | None:
         if features.on("episode_short_he"):
             ms = ms or _SEASON_HE_S.search(both)
             me = me or _EP_HE_S.search(both)
+        if me and not ms and features.on("title_conflict_he"):
+            ms = _SEASON_HE_R.search(both)
         if ms:
             season = int(ms.group(1))
         if me:
@@ -210,7 +300,7 @@ def parse(file_name: str = "", caption: str = "") -> dict | None:
         if mp:
             part = int(mp.group(1))
     first, second = (file_name, caption) if fn_title else (caption, file_name)
-    years = [int(y) for y in _YEAR.findall(first)] or [int(y) for y in _YEAR.findall(second)]
+    years = [int(y) for y in _YEAR.findall(first)] or ([] if conflict else [int(y) for y in _YEAR.findall(second)])
     if numeric_name or (years and str(years[0]) == title):
         years = [y for y in years if str(y) != title]
     year = years[0] if years else 0

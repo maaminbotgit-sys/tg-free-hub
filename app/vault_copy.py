@@ -29,6 +29,7 @@ from . import features
 from .telegram import TGError
 
 log = logging.getLogger("vault.copy")
+SLOW_ADULT_BATCH = 10           # 2.51.1: files a round into the adult group at 🐢, by the scan account
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS vault_songs(track_id INTEGER PRIMARY KEY, msg_id INTEGER NOT NULL, added REAL NOT NULL);
@@ -107,6 +108,9 @@ class VaultCopy:
 
     def scan_ok(self) -> bool:
         sp = getattr(self.hub, "speed", None)
+        if getattr(self, "_slow_adult", False) and sp is not None and not sp.halted():   # 2.51.1: 🐢, the adult group only
+            g2 = getattr(self.hub, "g2", None)
+            return bool(g2 is not None and features.on("scan_account") and g2.scan_user.configured()) and self.fwd_left_today() > 0
         return sp is not None and sp.bulk_forward_ok() and self.fwd_left_today() > 0
 
     def accounts_for(self, chat: int) -> list[str]:
@@ -144,6 +148,8 @@ class VaultCopy:
         return min(accts, key=lambda a: (self._next_free(a), 0 if a == "scan" else 1))
 
     def batch_for(self, acct: str) -> int:
+        if getattr(self, "_slow_adult", False) and acct == "scan":
+            return max(1, min(SLOW_ADULT_BATCH, self.fwd_left_today()))
         if acct == "me":
             return max(1, min(int(features.cfg(self.PERSONAL, "batch", 20) or 20), 100, self.p_left_today()))
         return max(1, min(100, int(self.hub.speed.ramp().get("batch", 20)), self.fwd_left_today()))
@@ -511,6 +517,7 @@ class VaultCopy:
     # the adult group, restricted ones only to the private group), so the accounts forward them there directly. The
     # genre groups take normal titles, which reach the main storage anyway; the bots copy them from there.
     OWN_PLACES = ("a", "o")
+    _slow_adult = False
 
     def waiting_in(self, t: dict, n: int = 40) -> list[int]:
         """Up to n titles that this place wants and still lacks files from a source group."""
@@ -533,20 +540,30 @@ class VaultCopy:
         if posts is None or not features.on("fwd_all_places") or self.paused():
             return 0
         done = 0
+        sp = getattr(self.hub, "speed", None)
         for t in posts.targets():
-            if t["key"] not in self.OWN_PLACES or not self.bulk_ok(t) or done >= limit:
-                continue
-            for mid in await asyncio.to_thread(self.waiting_in, t, limit):
-                if done >= limit or self.paused():
-                    break
-                if posts.huge(mid):
+            # 2.51.1 adult_slow_forward: at 🐢 the scan account still forwards into the adult group, 10 files a round
+            slow = (t["key"] == "a" and sp is not None and sp.preset() == "slow" and features.on("adult_slow_forward"))
+            self._slow_adult = slow
+            try:
+                if t["key"] not in self.OWN_PLACES or not self.bulk_ok(t) or done >= limit:
                     continue
-                try:
-                    n = await posts.place_title(t["key"], mid, bridge=False, bulk=True)
-                except Exception as e:  # noqa: BLE001 - the next title
-                    log.info("places copy %s %s: %s", t["key"], mid, e)
-                    continue
-                done += n
+                cap = min(limit, SLOW_ADULT_BATCH) if slow else limit
+                got = 0
+                for mid in await asyncio.to_thread(self.waiting_in, t, cap):
+                    if got >= cap or done >= limit or self.paused():
+                        break
+                    if posts.huge(mid):
+                        continue
+                    try:
+                        n = await posts.place_title(t["key"], mid, bridge=False, bulk=True)
+                    except Exception as e:  # noqa: BLE001 - the next title
+                        log.info("places copy %s %s: %s", t["key"], mid, e)
+                        continue
+                    done += n
+                    got += n
+            finally:
+                self._slow_adult = False
         if done:
             k = f"fwdplaces:{self._day()}"
             self.db.meta_set(k, str(int(self.db.meta_get(k, "0") or 0) + done))
@@ -562,6 +579,13 @@ class VaultCopy:
 
     def _skip_until(self, chat: int, acct: str = "scan") -> float:
         return self._meta_time(self._skip_key(chat, acct))
+
+    async def _scan_cannot_post(self, t: dict, run: list[dict], thread: int, captions: list[str], src_chat: int):
+        """2.51.1: the scan account can't post in this storage place (yet): the personal account forwards instead, when it
+        may; otherwise the files go the usual way."""
+        if self.personal_ok() and self.can_forward_from(src_chat, "me"):
+            return await self._forward_personal(t, run, thread, captions, src_chat)
+        return None
 
     def skip_chat(self, chat: int, hours: float = 6, acct: str = "scan") -> None:
         self.db.meta_set(self._skip_key(chat, acct), str(time.time() + hours * 3600))
@@ -590,10 +614,24 @@ class VaultCopy:
         if acct == "me":
             return await self._forward_personal(t, run, thread, captions, src_chat)
         su = self.hub.g2.scan_user
+        noto = f"bulk:noto:{t['chat_id']}"
+        if float(self.db.meta_get(noto, "0") or 0) > time.time():      # 2.51.1: it is not in that storage place yet
+            return await self._scan_cannot_post(t, run, thread, captions, src_chat)
         try:
             c = await su.client()
-            from_peer = await su.peer(src_chat)
             to_peer = await su.peer(t["chat_id"])
+        except Exception as e:  # noqa: BLE001 - 2.51.1: the storage place, not the source group: the source is not skipped
+            log.info("bulk forward: scan account not in %s: %s", t.get("key"), e)
+            self.db.meta_set(noto, str(time.time() + 1800))
+            ss = getattr(self.hub, "scansetup", None)
+            if ss is not None and hasattr(ss, "in_places"):
+                try:
+                    asyncio.get_running_loop().create_task(ss.in_places(force=True) if t.get("key") != "v" else ss.in_vault(force=True))
+                except RuntimeError:
+                    pass
+            return await self._scan_cannot_post(t, run, thread, captions, src_chat)
+        try:
+            from_peer = await su.peer(src_chat)
         except Exception as e:  # noqa: BLE001 - the scanning account isn't in one of the groups
             log.info("bulk forward: no access (%s): %s", src_chat, e)
             self.skip_chat(src_chat)
