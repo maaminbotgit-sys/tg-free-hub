@@ -250,6 +250,9 @@ class Vault:
             rows.append([{"text": "🔍 סריקה מלאה", "callback_data": "ss:pm"}])
         if features.on("added_digest"):                                                 # 2.43.0
             rows.append([{"text": "🍿 מה נוסף", "callback_data": "ag:menu"}])
+        vc = getattr(self.hub, "vault_copy", None)
+        if vc is not None:                                                              # 2.49.0: ⏸ / ▶️, 🤖
+            rows.append([vc.pause_button(), {"text": "🤖 צוות המחסן", "callback_data": "crew:show"}])
         return rows
 
     async def control_message(self, pin: bool = False, extra: str = "") -> int | None:

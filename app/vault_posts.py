@@ -277,6 +277,9 @@ class TitlePosts(StreamMixin, LayoutMixin):
 
     async def _kick_run(self) -> None:
         await asyncio.sleep(2)
+        vc = getattr(self.hub, "vault_copy", None)
+        if vc is not None and vc.paused():                               # 2.49.0: ⏸
+            return
         try:
             await self.run_queue(limit=20, prio_only=True, bridge=True)
         except Exception as e:  # noqa: BLE001
@@ -973,7 +976,24 @@ class TitlePosts(StreamMixin, LayoutMixin):
         dd = getattr(self.hub, "dedupe", None)
         return dd.quality_of(s) if dd is not None else (s.get("quality") or "")
 
+    def orig_caption(self, s: dict) -> str:
+        """2.49.0 orig_captions: the file's own caption in its group, without links and @usernames (a hidden link is
+        plain words: the bot writes plain text, without entities). "" when there is none (or the switch is off)."""
+        if not features.on("orig_captions") or not s or s.get("src") != "grp" or not s.get("chat_id") or not s.get("msg_id"):
+            return ""
+        r = self.db.one("SELECT COALESCE(NULLIF((SELECT text FROM tg_messages WHERE chat_id=? AND msg_id=?), ''), "
+                        "(SELECT cap FROM src_keep WHERE chat_id=? AND msg_id=?), '') AS c",
+                        (s["chat_id"], s["msg_id"], s["chat_id"], s["msg_id"]))
+        raw = (r["c"] if r else "") or ""
+        if not raw.strip():
+            return ""
+        from .caption_clean import BRIDGE_TAG, strip_links
+        return strip_links(BRIDGE_TAG.sub("", raw))[:1024]
+
     def file_caption(self, s: dict, m: dict, clean: bool = True) -> str:
+        orig = self.orig_caption(dict(s)) if s else ""
+        if orig:                                                  # 2.49.0: the group's own words
+            return orig
         bits = []
         if s["episode"]:
             bits.append(f"S{s['season']:02d}E{s['episode']:02d}")

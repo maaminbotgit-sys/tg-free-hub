@@ -163,7 +163,7 @@ class Relayout:
         await self.fix_orphans(t)
         await posts.empty_trash(t["chat_id"])
         last_news = 0.0
-        while self.on():
+        while self.on() and not self._paused():
             ids = self._next_old(tkey, PER_ROUND)
             if not ids:
                 break
@@ -202,9 +202,13 @@ class Relayout:
             await self._news()
         return r
 
+    def _paused(self) -> bool:
+        vc = getattr(self.hub, "vault_copy", None)
+        return vc is not None and vc.paused()
+
     def start(self) -> int:
         posts = self.posts()
-        if posts is None or not self.on():
+        if posts is None or not self.on() or self._paused():               # 2.49.0: ⏸ stops the rebuild too
             return 0
         n = 0
         for t in posts.targets():

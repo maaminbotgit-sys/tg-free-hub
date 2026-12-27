@@ -409,7 +409,10 @@ class LayoutMixin:
                     run.append(items[i + len(run)])
                 ids = [old_files[s["id"]]["msg_id"] for s in run]
                 got = None
-                if len(run) > 1:
+                caps = None
+                if features.on("orig_captions"):                          # 2.49.0: each file its own caption
+                    caps = [self.file_caption(s, next((m for m in mem if m["id"] == s["movie_id"]), mem[0])) for s in run]
+                if len(run) > 1 and caps is None:
                     try:
                         got = await self._copy_many(chat, chat, ids, thread)
                     except TGError as e:
@@ -417,10 +420,12 @@ class LayoutMixin:
                         got = None
                 if got is None:
                     got = []
-                    for mid_old in ids:
+                    for j, mid_old in enumerate(ids):
                         p = {"disable_notification": True}
                         if thread:
                             p["message_thread_id"] = thread
+                        if caps is not None and caps[j]:
+                            p["caption"] = caps[j]
                         try:
                             r = await self.send(chat, "copyMessage", from_chat_id=chat, message_id=mid_old, **p)
                             got.append(int((r or {}).get("message_id") or 0))

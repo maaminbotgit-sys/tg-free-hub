@@ -316,6 +316,13 @@ class Bot:
             return await self.adult_ui.callback(cb)
         if data.startswith("gc:") and self.hub.is_admin(uid):          # 2.39.0 (ד): a genre channel
             return await self.hub.genre_channel.callback(uid, chat, data, cb["id"], (cb.get("message") or {}).get("message_id"))
+        if data.startswith("crew:") and self.hub.is_admin(uid):        # 2.49.0: 🤖 the storage crew
+            if data == "crew:show":
+                await self.tg.call("answerCallbackQuery", callback_query_id=cb["id"])
+                return await self.hub.crew.show(chat)
+            return await self.hub.crew.callback(uid, chat, data, cb["id"], (cb.get("message") or {}).get("message_id"))
+        if data.startswith("vc:") and self.hub.is_admin(uid):          # 2.49.0: ⏸ / ▶️ sending to the storage
+            return await self.hub.vault_copy.callback(uid, chat, data, cb["id"], (cb.get("message") or {}).get("message_id"))
         if data.startswith("ag:"):                                     # 2.43.0: 🍿 what was added
             return await self.hub.added.callback(uid, chat, data, cb["id"], (cb.get("message") or {}).get("message_id"))
         if data.startswith("sx:"):                                     # 2.43.0: a series with a missing episode
@@ -971,7 +978,8 @@ class Bot:
         if cmd == "/copystatus" and admin and features.on("vault_bg_copy"):   # 2.34.0: the background copy
             vc = self.hub.vault_copy
             return await self._send(chat, vc.status_text() + "\n(‎/speed למהירות. התקרה היומית של החשבון האישי: "
-                                          "⚙️ ניהול ← 🧩 תכונות ← vault_bg_copy)")
+                                          "⚙️ ניהול ← 🧩 תכונות ← vault_bg_copy)",
+                                    reply_markup={"inline_keyboard": [[vc.pause_button()]]})   # 2.49.0
         if cmd == "/added" and admin:                                    # 2.43.0: 🍿 what was added
             if rest.strip() == "now":                           # the ones waiting until they are whole
                 n = await self.hub.added.send(force=True, waiting=True)
@@ -1337,6 +1345,8 @@ class Bot:
             await self.admin.a_groups(uid, chat, "")
         elif cmd == "/grouplinks":                                    # 2.47.0: a link to every scanned group / channel
             await self.hub.grouplinks.send(chat)
+        elif cmd == "/crew":                                          # 2.49.0: helper bots and the whole rebuild
+            await self.hub.crew.show(chat)
         elif cmd == "/sources":                                       # content_sources
             await self.admin.a_srcq(uid, chat, rest)
         elif cmd == "/new":                                           # 2.30.0: the recent ideas, one tap each

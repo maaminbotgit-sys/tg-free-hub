@@ -359,12 +359,49 @@ class VaultCopy:
         fast = sp is not None and features.on("vault_speed") and sp.preset() in ("fast", "max")
         return 5.0 if got and fast else self.pace()["every_min"] * 60
 
+    # ------------------------------------------------------------------ 2.49.0: ⏸ stop sending to the storage
+    def paused(self) -> bool:
+        return self.db.meta_get("vcopy:paused", "") == "1"
+
+    def set_paused(self, on: bool) -> None:
+        self.db.meta_set("vcopy:paused", "1" if on else "")
+        if not on:
+            self.wake()
+
+    def pause_button(self) -> dict:
+        return ({"text": "▶️ להמשיך לשלוח למחסן", "callback_data": "vc:resume"} if self.paused()
+                else {"text": "⏸ לעצור שליחה למחסן", "callback_data": "vc:pause"})
+
+    async def callback(self, uid: int, chat: int, data: str, cb_id: str, mid: int | None) -> None:
+        tg = self.hub.tg
+        on = data == "vc:pause"
+        self.set_paused(on)
+        try:
+            await tg.call("answerCallbackQuery", callback_query_id=cb_id,
+                          text="⏸ השליחה למחסן נעצרה" if on else "▶️ השליחה למחסן ממשיכה")
+        except Exception:  # noqa: BLE001
+            pass
+        vault = getattr(self.hub, "vault", None)
+        if vault is not None:
+            try:
+                await vault.control_message()                     # the pinned banner shows the other button now
+            except Exception as e:  # noqa: BLE001
+                log.info("pause banner: %s", e)
+        if mid and chat != (vault.chat_id() if vault is not None else 0):
+            try:
+                await tg.call("editMessageText", chat_id=chat, message_id=mid, text=self.status_text(),
+                              reply_markup={"inline_keyboard": [[self.pause_button()]]})
+            except Exception:  # noqa: BLE001
+                pass
+
     async def round(self) -> int:
         """One background round: changed titles in every group, then the next files for the storage group."""
         try:                                                             # 2.36.0: the pinned banner is always there
             await self.hub.vault.ensure_control()
         except Exception as e:  # noqa: BLE001
             log.info("vault banner: %s", e)
+        if self.paused():                                                # 2.49.0: ⏸ - nothing goes to the storage
+            return 0
         posts = getattr(self.hub, "vault_posts", None)
         if posts is None or not features.on("vault_posts"):
             return 0
@@ -391,7 +428,8 @@ class VaultCopy:
         sp = getattr(self.hub, "speed", None)
         speed = f" · מהירות {sp.label()}" if sp is not None and features.on("vault_speed") else ""
         rate = getattr(self, "_rate", 0.0)
-        lines = [f"📥 העתקה למחסנים{speed}" + (f" · קצב אמיתי {rate:,.0f} קבצים בדקה" if rate else ""),
+        lines = (["⏸ השליחה למחסן עצורה. ‎\"▶️ להמשיך לשלוח למחסן\" כדי להמשיך."] if self.paused() else []) + [
+                 f"📥 העתקה למחסנים{speed}" + (f" · קצב אמיתי {rate:,.0f} קבצים בדקה" if rate else ""),
                  f"דרך החשבון האישי היום: {self.used_today():,} מתוך {self.per_day():,} (שליחה לבוט)"]
         if self.scan_ok() or self.fwd_used_today():
             lines.append(f"🚀 חשבון הסריקה ישר למחסן היום: {self.fwd_used_today():,}")
@@ -401,6 +439,10 @@ class VaultCopy:
         eta = self.eta_line(w.get("files", 0))
         if eta:
             lines.append(eta)                                    # 2.45.0: how long the rest takes, at the real pace
+        oc = getattr(self.hub, "origrecap", None)
+        oc_line = oc.line() if oc is not None else ""
+        if oc_line:
+            lines.append(oc_line)                                # 2.49.0
         hb = getattr(self.hub, "helpers", None)
         if hb is not None and hb.stats_line():
             lines.append(hb.stats_line())                        # 2.40.4: how much each bot sent today
@@ -506,10 +548,11 @@ class VaultCopy:
                                       "כדי להעביר בבת אחת, צריך להוסיף את חשבון הסריקה לקבוצת המחסן כחבר שיכול לשלוח הודעות.")
             return None
         await self._wait_turn("scan")
+        keep = self._keep_captions(run)
         ids = [int(s["msg_id"]) for s in run]
         rnd = [random.getrandbits(62) for _ in ids]
         kw = {"from_peer": from_peer, "id": ids, "to_peer": to_peer, "random_id": rnd, "silent": True,
-              "drop_author": True, "drop_media_captions": True}
+              "drop_author": True, "drop_media_captions": not keep}
         if thread:
             kw["top_msg_id"] = int(thread)
         try:
@@ -536,7 +579,7 @@ class VaultCopy:
             return None
         self._last_fwd["scan"] = time.monotonic()
         sp.ramp_ok()
-        out = self._arrived(t, run, rnd, captions, res, "scan")
+        out = self._arrived(t, run, rnd, captions, res, "scan", keep)
         self._use_fwd(len(out))
         return out
 
@@ -548,19 +591,41 @@ class VaultCopy:
             await asyncio.sleep(wait)
         last[acct] = time.monotonic()
 
-    def _arrived(self, t: dict, run: list[dict], rnd: list[int], captions: list[str], res, acct: str) -> list[tuple]:
+    def _keep_captions(self, run: list[dict]) -> bool:
+        """2.49.0 orig_captions: the files keep their own captions on the way (then only one with a link is edited)."""
+        posts = getattr(self.hub, "vault_posts", None)
+        if posts is None or not features.on("orig_captions") or not hasattr(posts, "orig_caption"):
+            return False
+        return any(posts.orig_caption(dict(s)) for s in run)
+
+    def _arrived(self, t: dict, run: list[dict], rnd: list[int], captions: list[str], res, acct: str,
+                 kept: bool = False) -> list[tuple]:
         mapping: dict[int, int] = {}
+        msgs: dict[int, object] = {}
         for u in getattr(res, "updates", None) or []:
             if type(u).__name__ == "UpdateMessageID":
                 mapping[int(getattr(u, "random_id", 0))] = int(getattr(u, "id", 0))
+            m = getattr(u, "message", None)
+            if m is not None and getattr(m, "id", None) is not None and not isinstance(m, str):
+                msgs[int(m.id)] = m                       # the forwarded message itself: its caption as it arrived
         out = []
         dd = getattr(self.hub, "dedupe", None)
+        from .caption_clean import has_links, strip_links
         for s, r, cap in zip(run, rnd, captions):
             mid = mapping.get(r, 0)
             if not mid:
                 continue                                  # gone from the source group: the usual way next round
             out.append((s, mid))
-            if dd is not None and cap:
+            if dd is None:
+                continue
+            if kept:                                      # 2.49.0: its own caption came along - edited only if it must be
+                m = msgs.get(mid)
+                if m is not None:
+                    text = getattr(m, "message", "") or ""
+                    if text.strip() and not has_links(text, getattr(m, "entities", None) or []):
+                        continue                          # clean already: nothing to edit
+                    cap = strip_links(text) if text.strip() else cap
+            if cap:
                 dd.queue_caption(t["chat_id"], mid, cap, by=acct)   # only the account that sent it can edit it
         if dd is not None and out:
             dd.start()
@@ -581,10 +646,11 @@ class VaultCopy:
                                   "אם הוא לא נמצא במחסן, צריך להוסיף אותו לשם.")
             return None
         await self._wait_turn("me")
+        keep = self._keep_captions(run)
         ids = [int(s["msg_id"]) for s in run]
         rnd = [random.getrandbits(62) for _ in ids]
         kw = {"from_peer": from_peer, "id": ids, "to_peer": to_peer, "random_id": rnd, "silent": True,
-              "drop_author": True, "drop_media_captions": True}
+              "drop_author": True, "drop_media_captions": not keep}
         if thread:
             kw["top_msg_id"] = int(thread)
         try:
@@ -612,7 +678,7 @@ class VaultCopy:
             log.info("personal forward %s: %s", src_chat, e)
             return None
         self._last_fwd["me"] = time.monotonic()
-        out = self._arrived(t, run, rnd, captions, res, "me")
+        out = self._arrived(t, run, rnd, captions, res, "me", keep)
         k = f"pfwd:{self._day()}"
         self.db.meta_set(k, str(self.p_used_today() + len(out)))
         return out
