@@ -34,6 +34,27 @@ TAG_KINDS = 4                    # different names after it
 LEARN_EVERY = 86400
 
 
+def hide_empty(db, ids: list[int] | None = None) -> int:
+    """2.51.5: a title with no file left (its only file was put under it by mistake and moved) still showed in the
+    catalog and on the home banner, with nothing to send or play. It is hidden like a title whose group was switched off
+    (hidden=2), and comes back by itself when a file of it arrives. -> how many."""
+    q = ("UPDATE movies SET n_sources=0, hidden=2 WHERE hidden=0 AND NOT EXISTS "
+         "(SELECT 1 FROM movie_sources s WHERE s.movie_id=movies.id)")
+    if ids is not None:
+        ids = [int(i) for i in ids if i]
+        if not ids:
+            return 0
+        q += f" AND id IN ({','.join('?' * len(ids))})"
+    with db._lock:
+        cur = db.conn.execute(q, tuple(ids or ()))
+        if not getattr(db, "_batch", 0):
+            db.conn.commit()
+        n = int(cur.rowcount or 0)
+    if n:
+        db.dirty = True
+    return n
+
+
 class TitleFix:
     def __init__(self, hub):
         self.hub = hub
@@ -155,6 +176,7 @@ class TitleFix:
         self.db.x("DELETE FROM movie_sources WHERE id=?", (r["sid"],))
         old = int(r["movie_id"])
         self.db.x("UPDATE movies SET n_sources=(SELECT COUNT(*) FROM movie_sources WHERE movie_id=?) WHERE id=?", (old, old))
+        hide_empty(self.db, [old])                           # 2.51.5: a title left with no file is not shown
         posts = getattr(self.hub, "vault_posts", None)
         if posts is not None and hasattr(posts, "touch"):
             posts.touch(old)                                 # its post is brought up to date (the wrong file gone)
@@ -187,6 +209,9 @@ class TitleFix:
         await self.sleep(300)
         while True:
             try:
+                n = await asyncio.to_thread(hide_empty, self.db)      # 2.51.5: titles whose files all went elsewhere
+                if n:
+                    log.info("empty titles hidden: %d", n)
                 if features.on(KEY):
                     if self.db.meta_get(DONE, "") != "1":
                         await self._fix_and_tell()

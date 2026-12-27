@@ -493,7 +493,7 @@ class HuntTests(Base):
         self.tmdb_title(1, "תשוקה אסורה", "Forbidden Lust", 2001)
         self.names(1, ["תשוקה אסורה", "Forbidden Lust"], 2001)
         self.db.x("INSERT INTO tg_messages(chat_id,msg_id,ts,date,text,kind,file_name,size) VALUES(-1007,5,1,'d','',?,?,?)",
-                  ("video", "Forbidden.Lust.2001.720p.mkv", 900))
+                  ("video", "Forbidden.Lust.2001.720p.mkv", 900 * 2**20))
         self.db.x("INSERT INTO tg_messages(chat_id,msg_id,ts,date,text,kind,file_name) VALUES(-1007,6,1,'d','',?,?)",
                   ("video", "Something.Else.mkv"))
         hits = self.h.scan_local(full=True)
@@ -522,7 +522,7 @@ class HuntTests(Base):
 
         def msg(chat, mid, name, text=""):
             return SimpleNamespace(chat_id=chat, id=mid, message=text, date=None, video=object(), document=SimpleNamespace(id=9),
-                                   file=SimpleNamespace(name=name, mime_type="video/mp4", size=10, duration=4000))
+                                   file=SimpleNamespace(name=name, mime_type="video/mp4", size=900 * 2**20, duration=4000))
         found = {"תשוקה אסורה": [msg(-1008, 1, "תשוקה.אסורה.2001.mkv"), msg(5, 2, "תשוקה.אסורה.mkv")],
                  "Forbidden Lust": [msg(-1008, 3, "Forbidden.Lust.mkv"), msg(-1008, 4, "Other.mkv")]}
         used = []

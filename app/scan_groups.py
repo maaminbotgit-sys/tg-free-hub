@@ -118,8 +118,10 @@ class ScanGroups:
         if jobs is None or not admin:
             return 0
         n = 0
-        for d in await self.new_groups():
-            if n >= PER_ROUND:
+        tr = getattr(self.hub, "trusted", None)
+        safe = (lambda d: bool(tr is not None and tr.on() and tr.is_name(d.get("title") or "")))
+        for d in sorted(await self.new_groups(), key=lambda d: not safe(d)):     # 2.51.6: safe groups first
+            if n >= PER_ROUND and not safe(d):
                 break
             chat = int(d["id"])
             if self.db.meta_get(f"scangroups:started:{chat}", ""):

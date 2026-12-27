@@ -229,7 +229,9 @@ def create_app(settings: Settings | None = None, client: httpx.AsyncClient | Non
             bg.append(asyncio.create_task(later(hub.crew.loop())))             # 2.51.0: a make-all-bots run goes on after a restart
             bg.append(asyncio.create_task(later(hub.adulthunt.loop())))        # 2.51.0: adult titles from TMDB, looked for
             bg.append(asyncio.create_task(later(hub.titlefix.loop())))         # 2.51.1: wrongly matched files, once
+            bg.append(asyncio.create_task(later(hub.trusted.loop())))          # 2.51.6: safe groups decide, twins follow
             bg.append(asyncio.create_task(later(hub.scangroups.loop())))       # 2.51.2: the scan account's own groups
+            bg.append(asyncio.create_task(later(hub.placefix.loop())))         # 2.51.4: out of General / the adult group
             bg.append(asyncio.create_task(hub.perf.loop()))          # wave 8 B: guards, file checks, cache prune
             bg.append(asyncio.create_task(hub.more.loop()))          # wave 7 C: scheduled broadcasts
             bg.append(asyncio.create_task(hub.aix.loop()))           # wave 8 A: weekly digests, night mood tags

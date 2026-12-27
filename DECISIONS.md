@@ -93,9 +93,34 @@
 1. **סף לכותר ענק:** 2,000 קבצים לסרט, 50,000 לסדרה (`vault_posts.HUGE`). לא נמחק ולא מוסתר לבד, רק לא נשלח למחסנים.
 2. **תקיעה בהעלאה:** נמדדת בפעימות ולא בשעון, כדי שבוט עמוס לא ייחשב להעלאה תקועה.
 
+## 2.51.6: החלטות
+1. **trusted_groups:** לפי tg_groups.title (בלי ניקוד, אותיות קטנות) מול features.cfg("trusted_groups","words"). המטמון של ids מתחדש כל 5 דקות, ומיד אחרי round.
+2. **catalog._accurate:** כשהקבוצה בטוחה: אין doc_dedupe (הקובץ נקרא בעצמו), ואם יש p אין acc.decide (accept). ‏done (החלטת מנהל) קודם לזה. אחרי upsert: queue_twins(doc) → trusted_fix.
+3. **twins:** אותו doc_id ב-tg_messages או ב-src_keep, תחת movie_id אחר, ולא בקבוצה בטוחה אחרת (שתי קבוצות בטוחות לא מתחלפות). ‏run_queue: deleteMessage לכל vp_files, ‏UPDATE movie_id, ‏n_sources, ‏hide_empty(old), ‏touch לשניהם.
+4. **fix_existing (trusted:fix:v1):** קבצי הקבוצות הבטוחות שהכותר שלהם בסתירה ברורה (titles_conflict בעברית, או same_words באנגלית כשגם העברית לא מסכימה) עם מה שהכיתוב שלהם אומר: מחיקת עותקים, מחיקת המקור ו-_from_group_row מחדש. אחר כך התאומים של כל הקבצים שלהן.
+5. **read_all:** קבוצה ברשימת הדיאלוגים (אישי / סריקה) שלא ב-tg_groups → start_sync פעם אחת (trusted:sync:chat). קבוצה ב-tg_groups → start_fullscan פעם אחת (trusted:full:chat), אלא אם fullscan כבר complete. קבוצה ב-movies_off נשארת כבויה.
+6. **adult verify:** ‏needs_check: יש tmdb_id ואין kw_ids. ‏GET /movie|tv/{id}?append_to_response=keywords. נשמר kw_ids, ‏adult=true → by_flag=1, ושורה ב-adult_checked (ok=0 כשנכשל: שוב אחרי 24 שעות). נקרא ב-place_title("a"), לפני purge ב-AdultMove.round, וב-check_round (40 בסבב, ‏send_back אחרי). לא נוגע ב-details_at, כך שההעשרה המלאה ממשיכה כרגיל.
+7. **admin_cache:** ‏apiRaw שומר כל GET מוצלח של ‎/api/admin ב-localStorage (עד 400KB לתשובה; כשנגמר המקום מוחקים את כל acache:). ‏loadAdmin: אחרי unlock מצייר את המסך כש-ACache.on (תשובות רק מהטלפון), ואז מצייר מהשרת. כשהשרת נכשל ויש עותק, העותק נשאר עם הודעה. 401 מוחק את המטמון.
+
+## 2.51.5: החלטות
+1. **group_roles:** לא שכבה חדשה של תפקידים. המסך קורא את מה שכבר קיים (vault, owner_vault, genre_mirrors, adult.vault, store_channel, bot_links) ומפנה לפעולות הקיימות: ‏_role_callback ‏(vr:o / vr:m / vr:x), שאלת המחסן adl:vy ושאלת המחסן הראשי vt:yes. ככה הבדיקות של כל תפקיד (קבוצה פרטית רק עם הבעלים והבוט, נושאים למבוגרים) נשארות במקום אחד.
+2. **קבוצה עם 📦 / 🔞 / 🔒** לא מקבלת תפקיד שני מהמסך. החלפת המחסן הראשי עוברת דרך vt:yes עם אישור.
+3. **STRONG:** ‏_strong_enough: שתי מילות מפתח מ-STRONG, או אחת עם דירוג, או by_flag. כשמילות המפתח של הכותר עוד לא נקראו: קטגוריה מ-STRONG_TIERS (כמו ב-2.51.3). ‏adultstrict:v1 → v2 כדי שההחזרה תרוץ שוב.
+4. **/api/admin/review:** הנתיב של admin_web טיפל בו לפני ה-route של התור. ‏?kind= ‏(movie_accuracy) נבדק לפני need("review_lists").
+5. **by_name:** השם של האפשרות (title / orig, אחרי norm) שווה לשם שיוצא מהקובץ (בלי תג @ערוץ_ בהתחלה), והשנה רחוקה לכל היותר בשנה אחת כשיש שנה בשניהם. שתי התאמות או יותר → לא בוחר.
+6. **is_the_file:** ‏match מוצא שם בטקסט, ו-hit דורש גם is_the_file: ‏parse(שם קובץ, כיתוב) נותן כותר שהמילים שלו (norm) הן השם, או ששם הקובץ (בלי @ערוץ_ וסיומת) מתחיל בשם. נפסל: series / episode, ‏duration < 20 דק', ‏size < 50MB, ‏NOT_MOVIE / RECORDING מ-accuracy. החיפוש עקף את movie_accuracy (הוא כותב ל-movie_sources ישירות), ולכן הבדיקות האלה כאן.
+7. **unhunt:** פעם אחת (ahuntfix:v1) בתחילת round: כל adult_hits שלא עובר hit עם השמות של ה-tmdb_id שלו. מוחקים vp_files (deleteMessage), את המקור ואת adult_hits. כותר בלי מקורות מקבל hidden=2 ו-_clear_target בכל יעד שיש לו vp_posts.
+8. **_movie_for:** מפתח בלי שנה מצטרף רק לכותר בלי שנה או עם שנה קרובה, ורק אם tmdb_id שלו 0 או אותו אחד.
+9. **is_request:** ‏norm(השאילתה בלי שנה) שווה ל-norm של title / title_en / orig_title, ושנה (אם נכתבה) ±1. גם ב-request (exists) וגם ב-after_build.
+10. **hide_empty:** ‏hidden=2 (כמו ב-sources.py) לכותר בלי שום movie_sources. ‏catalog מחזיר hidden=2 ל-0 כשמגיע מקור. רץ ב-fix_one ובכל סבב של TitleFix.loop (כל 6 שעות), גם כשהמתג של title_fix כבוי.
+11. **watchBig:** ‏watchRoute(best), כלומר אותם מתגים (stream_api / watch_choice) ואותה בחירה של המשתמש. רק לסרט (לסדרה אין best).
+
 ## 2.51.4: החלטות
 1. **/api/admin/dashboard:** ‏insights.dashboard היה סינכרוני בתוך endpoint אסינכרוני, וחיכה ל-db._lock כשהקטלוג החזיק אותו, כך שכל הלולאה נעצרה. עכשיו הוא רץ ב-asyncio.to_thread.
 2. **index.html:** ‏state.adminSeq: רק התשובה האחרונה מוצגת, ו-adminShell לא מצייר כשהלשונית כבר לא "admin". ‏unlockAdmin מוגבל ל-20 שניות (Promise.race).
+3. **no_topic:** מקום שיש לו topics (פורום) ו-thread_for מחזיר 0, כלומר אין נושא, לא מקבל את הכותר. מקום בלי topics (קבוצה רגילה) ממשיך כמו קודם. נבדק ב-_place וב-_reorder_flat.
+5. **שם שכותבים:** bot.pending[uid] = "hs_name:{sid}", ו-on_message מעביר את הטקסט ל-split.on_name לפני כל השאר, אחרי ההתחברות. ‏search_name לא מסנן לפי ציון, כי האדם שבוחר הוא הבודק. move(how="admin") הוא אותו מעבר כמו בבחירה מהרשימה.
+4. **מבוגרים מול ז'אנרים:** ב-targets() מדלגים על genre mirror שה-chat_id שלו הוא של קבוצת המבוגרים. PlaceFix.mixed_round מוציא את הפוסטים של m{chat} דרך AdultMove._clear_target, שמוחק רק לפי הרישום של הבוט.
 
 ## 2.51.3: החלטות
 1. **adult_strict:** ב-tiers_of, שורה ב-adult_titles בלי tiers ובלי by_flag מחזירה None, כלומר הכותר לא למבוגרים (מילות מפתח של הכותר עצמו, kw_ids, עדיין נחשבות). deep_round לא קורא את שיטה 3 (דירוג בלבד), ו-missing() של החיפוש מדלג עליה.

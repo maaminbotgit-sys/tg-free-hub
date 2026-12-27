@@ -185,7 +185,12 @@ class TitlePosts(StreamMixin, LayoutMixin):
         if og.get("chat_id") and features.on("restricted_vault"):
             out.append({"key": "o", "chat_id": int(og["chat_id"]), "topics": og.get("topics") or {}})
         if features.on("genre_mirror"):
+            ad0 = getattr(self.hub, "adult", None)
+            av0 = ad0.vault() if ad0 is not None and features.on("adult_module") else None
+            adult_chat = int(av0["chat_id"]) if av0 else 0
             for m in self.mirrors():
+                if adult_chat and int(m["chat_id"]) == adult_chat and features.on("no_general_topic"):
+                    continue                                   # 2.51.4: the adult group is for adult titles only
                 if m.get("ctype") == "channel" and m.get("mode") == "index":
                     continue                                  # (ד) an index channel is kept by editing, see genre_channel
                 if m["genres"]:
@@ -503,6 +508,16 @@ class TitlePosts(StreamMixin, LayoutMixin):
             return int(topics.get(f"g{g}") or 0)
         return int(topics.get(kind) or 0)
 
+    def no_topic(self, t: dict, thread: int, mid: int) -> bool:
+        """2.51.4: a forum place (it has topics) and no topic for this title: nothing goes to its General. Kept to tell
+        the admin once (the topic could not be made: the bot needs "manage topics" there)."""
+        if thread or t.get("layout") == "stream" or not (t.get("topics") or {}) or not features.on("no_general_topic"):
+            return False
+        k = f"vp:notopic:{t['key']}"
+        self.db.meta_set(k, f"{int(mid)}:{int(time.time())}")
+        log.info("no topic for %s in %s: not sent to General", mid, t.get("key"))
+        return True
+
     def main_genre(self, t: dict, mid: int) -> int:
         from .catalog_send import primary_genre
         gs = [r["genre"] for r in self.db.q("SELECT genre FROM movie_genres WHERE movie_id=?", (mid,))]
@@ -621,6 +636,9 @@ class TitlePosts(StreamMixin, LayoutMixin):
         t = self.target(tkey)
         if t is None:
             raise PostsError("היעד לא מוגדר")
+        ad = getattr(self.hub, "adult", None)
+        if tkey == "a" and ad is not None and hasattr(ad, "needs_check") and ad.needs_check(mid):
+            await ad.verify(mid)                                # 2.51.6: TMDB is asked before the adult group
         if not self.wants(t, mid) or self.huge(mid):
             return 0
         await self.warm_collections()
@@ -679,6 +697,8 @@ class TitlePosts(StreamMixin, LayoutMixin):
             return 0
         kind = "series" if mem[0]["type"] == "series" else "movie"
         thread = self.thread_for(t, kind, mem[0]["id"])
+        if self.no_topic(t, thread, pid):
+            return 0                                          # 2.51.4: never into the forum's General
         post = self.db.one("SELECT * FROM vp_posts WHERE tkey=? AND movie_id=?", (tkey, pid))
         todo, in_v, moved = await self._heavy(pid, self._plan, t, pid, mem)
         flat = self.flat_post(t, post)

@@ -316,6 +316,8 @@ class Bot:
             return await self.adult_ui.callback(cb)
         if data.startswith("gc:") and self.hub.is_admin(uid):          # 2.39.0 (ד): a genre channel
             return await self.hub.genre_channel.callback(uid, chat, data, cb["id"], (cb.get("message") or {}).get("message_id"))
+        if data.startswith("gr:") and self.hub.is_admin(uid):          # 2.51.4: what every group is
+            return await self.hub.roles.callback(uid, chat, data, cb["id"], (cb.get("message") or {}).get("message_id"))
         if data.startswith("crew:") and self.hub.is_admin(uid):        # 2.49.0: 🤖 the storage crew
             if data == "crew:show":
                 await self.tg.call("answerCallbackQuery", callback_query_id=cb["id"])
@@ -624,6 +626,9 @@ class Bot:
         if self.hub.is_admin(uid) and text and self.pending.get(uid, "").startswith("login_") \
                 and not text.startswith("/"):                   # api id/hash, phone, code or 2FA password: never left in the chat
             return await self.remote.handle_text(uid, chat, self.pending[uid], text, m["message_id"])
+        if self.hub.is_admin(uid) and text and self.pending.get(uid, "").startswith("hs_name:") and not text.startswith("/"):
+            sid = int(self.pending.pop(uid).split(":")[1] or 0)  # 2.51.4: the name typed for "❓ איזה סרט זה?"
+            return await self.hub.split.on_name(uid, chat, sid, text)
 
         # a group file your own account re-sent for the movie catalog: handled silently
         if self.hub.is_admin(uid) and filelib.extract_media(m) and "⟦gm:" in caption:
@@ -1348,6 +1353,8 @@ class Bot:
             await self.admin.a_groups(uid, chat, "")
         elif cmd == "/grouplinks":                                    # 2.47.0: a link to every scanned group / channel
             await self.hub.grouplinks.send(chat)
+        elif cmd == "/groups_roles" or cmd == "/roles":                # 2.51.4: what every group is, and changing it
+            await self.hub.roles.show(uid, chat)
         elif cmd == "/botlinks":                                      # 2.51.0: the groups the bot is admin / member of
             await self.hub.botlinks.send(chat, fresh=rest.strip().lower() == "fresh")
         elif cmd == "/crew":                                          # 2.49.0: helper bots and the whole rebuild

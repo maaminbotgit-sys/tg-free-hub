@@ -366,7 +366,9 @@ class Movies:
         keys = r.keys()
         doc = int(r["doc_id"]) if "doc_id" in keys and r["doc_id"] else 0
         st = acc.stats
-        if doc and _feat_on("doc_dedupe"):                  # the same file forwarded to many groups: checked once
+        tr = getattr(self.hub, "trusted", None)
+        safe = bool(tr is not None and tr.trusted(r["chat_id"]))     # 2.51.6: a safe group decides for itself
+        if doc and _feat_on("doc_dedupe") and not safe:     # the same file forwarded to many groups: checked once
             hit = cur.execute("SELECT s.movie_id FROM tg_messages t JOIN movie_sources s ON s.chat_id=t.chat_id AND "
                               "s.msg_id=t.msg_id AND s.src='grp' WHERE t.doc_id=? LIMIT 1", (doc,)).fetchone()
             if not hit:                                     # 2.41.0: a placed copy keeps its file id in src_keep
@@ -406,6 +408,9 @@ class Movies:
             if not p:
                 return None
             decision = "accept"
+        elif safe and p:
+            decision = "accept"                              # 2.51.6: a safe group's file needs no review
+            st["trusted"] = st.get("trusted", 0) + 1
         else:
             decision, sc, codes = acc.decide(r, p, ctx)
             if decision == "review":
@@ -430,6 +435,8 @@ class Movies:
                 except Exception:  # noqa: BLE001
                     pass
             st["accepted"] = st.get("accepted", 0) + 1
+            if safe and doc:
+                tr.queue_twins(cur, doc, mid, src["ref"])     # 2.51.6: its twins elsewhere move to this title
         return mid
 
     @staticmethod

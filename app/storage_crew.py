@@ -579,6 +579,9 @@ class StorageCrew:
             hunt = getattr(self.hub, "adulthunt", None)
             if hunt is not None and hunt.line():
                 lines.append(hunt.line())
+        tr = getattr(self.hub, "trusted", None)
+        if tr is not None and tr.line():
+            lines += ["", tr.line()]                                 # 2.51.6: the safe groups
         load = self.load_line()                                      # 2.51.3: how much the server is working
         if load:
             lines += ["", load]
@@ -606,12 +609,14 @@ class StorageCrew:
             kb += [[{"text": "🔞 למה לא נשלח למבוגרים?", "callback_data": "crew:why"}]]
             hunt = getattr(self.hub, "adulthunt", None)
             if hunt is not None and hunt.ready():
-                kb += [[{"text": "🔎 לחפש מבוגרים מ-TMDB עכשיו", "callback_data": "crew:hunt"}]]
+                kb += [[{"text": "🔎 לחפש מבוגרים מ-TMDB עכשיו", "callback_data": "crew:hunt"},
+                        {"text": "📄 רשימת השמות", "callback_data": "crew:huntlist"}]]
         kb += [[{"text": "👤 לבטל אנונימיות" if anon else "🕶 להפוך את כולם לאנונימיים במחסן",
                  "callback_data": "crew:unanon" if anon else "crew:anon"}]]
         bl = getattr(self.hub, "botlinks", None)
         if bl is not None:
-            kb += [[{"text": "🔗 קישורים לקבוצות של הבוט", "callback_data": "crew:links"}]]
+            kb += [[{"text": "🔗 קישורים לקבוצות של הבוט", "callback_data": "crew:links"},
+                    {"text": "🗂 התפקיד של כל קבוצה", "callback_data": "gr:all"}]]
         return "\n".join(lines), {"inline_keyboard": kb}
 
     async def show(self, chat: int) -> None:
@@ -843,6 +848,21 @@ class StorageCrew:
                 return await tg.call("answerCallbackQuery", callback_query_id=cb_id, text="רק הבעלים.")
             await tg.call("answerCallbackQuery", callback_query_id=cb_id, text="🔞 בודק")
             await tg.send_message(chat, await asyncio.to_thread(self.adult_why))
+            return
+        if act == "huntlist":                                     # 2.51.4: what it looks for, by which names
+            if not self.adult_ok(uid):
+                return await tg.call("answerCallbackQuery", callback_query_id=cb_id, text="רק הבעלים.")
+            hunt = getattr(self.hub, "adulthunt", None)
+            await tg.call("answerCallbackQuery", callback_query_id=cb_id, text="📄 מכין")
+            if hunt is None:
+                return
+            head, body = await asyncio.to_thread(hunt.report)
+            await tg.send_message(chat, head)
+            try:
+                await tg.send_document_bytes(chat, "adult-hunt.txt", body.encode("utf-8"), caption="🔎 כל הכותרים והשמות שהבוט מחפש")
+            except Exception as e:  # noqa: BLE001
+                log.info("hunt list file: %s", e)
+                await tg.send_message(chat, body[:3800])
             return
         if act == "hunt":                                         # 2.51.0: adult titles from TMDB, looked for now
             if not self.adult_ok(uid):

@@ -205,7 +205,14 @@ def register(app, hub_of, admin_user) -> None:
         return {"ok": True}
 
     @app.get("/api/admin/review")
-    async def review(request: Request, user: dict = Depends(admin_user)):
+    async def review(request: Request, kind: str = "", offset: int = 0, user: dict = Depends(admin_user)):
+        if kind:
+            # 2.51.4: the review queue (תור הבדיקה) asks with ?kind=. Its own route (v232_web) has the same path and is
+            # registered later, so it was never reached: the queue said "התכונה כבויה כרגע" because of review_lists.
+            if not features.on("movie_accuracy"):
+                raise HTTPException(404, "התכונה כבויה כרגע (movie_accuracy)")
+            acc = hub_of(request).acc
+            return {"items": acc.pending("song" if kind == "song" else "movie", 30, max(0, offset)), "counts": acc.counts()}
         need("review_lists")
         return X(request).review()
 

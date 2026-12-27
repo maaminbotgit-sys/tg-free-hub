@@ -28,6 +28,7 @@ WAIT = 300                         # seconds after the last file reached the adu
 CLEAR_FROM = ("o", "v")            # the owner's private group, the main storage group
 EVERY = 300
 PER_ROUND = 40
+CHECK_PER_ROUND = 40             # 2.51.6: titles asked from TMDB per round
 FILES = "('video','file','other')"
 
 
@@ -225,6 +226,19 @@ class AdultMove:
             n += 1
         return n
 
+    async def check_round(self, limit: int = CHECK_PER_ROUND) -> dict:
+        """2.51.6: titles that are adult (or were moved to the adult group) without their own TMDB keywords: TMDB is
+        asked, and the ones that are not adult content go back to the main storage. -> {"asked", "back"}."""
+        ad = self.hub.adult
+        out = {"asked": 0, "back": 0}
+        for mid in await asyncio.to_thread(ad.to_check, limit):
+            if await ad.verify(mid) is not None:
+                out["asked"] += 1
+            await asyncio.sleep(0.25)                            # TMDB: a few calls a second at most
+        if out["asked"]:
+            out["back"] = await asyncio.to_thread(self.send_back)
+        return out
+
     async def back_round(self) -> int:
         """Titles sent back: once whole in the main storage, their copies in the adult group go. -> how many done."""
         posts, t = self._vault()
@@ -250,14 +264,18 @@ class AdultMove:
 
     async def round(self) -> dict:
         out = {"queued": 0, "titles": 0, "msgs": 0, "records": 0}
-        if features.on("adult_strict") and self.db.meta_get("adultstrict:v1", "") != "1":
+        if features.on("adult_strict") and self.db.meta_get("adultstrict:v2", "") != "1":
             n = await asyncio.to_thread(self.send_back)          # 2.51.3: once, after the update
-            self.db.meta_set("adultstrict:v1", "1")
+            self.db.meta_set("adultstrict:v2", "1")
             if n:
                 say = getattr(getattr(self.hub, "perf", None), "_say", None)
                 if say:
                     await say(f"🔞→🎬 {n:,} כותרים היו בקבוצת המבוגרים רק בגלל דירוג גיל (אימה, פשע, מלחמה...), בלי תוכן למבוגרים. "
                               "הם חוזרים למחסן הראשי, והעותקים שלהם בקבוצת המבוגרים יימחקו כשהם יהיו שלמים במחסן.")
+        try:
+            out["checked"] = await self.check_round()            # 2.51.6: TMDB decides before anything moves
+        except Exception as e:  # noqa: BLE001
+            log.info("adult check round: %s", e)
         try:
             out["back"] = await self.back_round()
         except Exception as e:  # noqa: BLE001
@@ -272,6 +290,8 @@ class AdultMove:
             for mid in await asyncio.to_thread(self.candidates):
                 if not self.on():
                     break
+                if await self.hub.adult.verify(mid) is False:    # 2.51.6: TMDB says it is not adult content
+                    continue
                 try:
                     r = await self.purge(mid)
                 except Exception as e:  # noqa: BLE001 - the next title goes on

@@ -382,6 +382,8 @@ class LayoutMixin:
             return {"moved": 0, "gone": True}
         kind = "series" if mem[0]["type"] == "series" else "movie"
         thread = self.thread_for(t, kind, mem[0]["id"])
+        if hasattr(self, "no_topic") and self.no_topic(t, thread, pid):
+            return {"moved": 0}                               # 2.51.4: not again into the forum's General
         coll = self.collection_of(mem[0]["id"]) if pid < 0 else None
         srcs = [s for s in self.sources([m["id"] for m in mem]) if s["id"] in old_files]
         self._forget_block(tkey, pid)

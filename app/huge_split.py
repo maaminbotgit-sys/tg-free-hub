@@ -175,7 +175,7 @@ class HugeSplit:
                 sc = _score(res, title, year, "movie")
                 if sc >= 0.95 and all(o["tmdb_id"] != int(res["id"]) for o in out):
                     out.append({"tmdb_id": int(res["id"]), "title": res.get("title") or res.get("original_title") or "",
-                                "year": _year_of(res), "score": round(sc, 2), "runtime": 0})
+                                "orig": res.get("original_title") or "", "year": _year_of(res), "score": round(sc, 2), "runtime": 0})
             if out:
                 break
         out.sort(key=lambda o: -o["score"])
@@ -199,6 +199,39 @@ class HugeSplit:
         return rt
 
     # ------------------------------------------------------------------ 3. the decision
+    @staticmethod
+    def by_name(file_name: str, opts: list[dict]) -> dict | None:
+        """2.51.4: the option the file's own name is ("@Kande76_Lethal.Seduction.2015.720p" is "Lethal Seduction (2015)"):
+        the same words, and the same year when both have one (a year off is fine)."""
+        from .movies import parse as P
+        name = re.sub(r"^@\w+?_", "", file_name or "")              # a channel's @tag stuck to the name
+        p = P.parse(name) or {}
+        mine = {P.norm(t) for t in (p.get("title_en"), p.get("title_he"), p.get("title")) if t}
+        mine.discard("")
+        if not mine:
+            return None
+        year = int(p.get("year") or 0)
+        hits = [o for o in opts if ({P.norm(o.get("title") or ""), P.norm(o.get("orig") or "")} & mine)
+                and (not year or not o.get("year") or abs(int(o["year"]) - year) <= 1)]
+        return hits[0] if len(hits) == 1 else None
+
+    def resolve_asked(self, limit: int = 300) -> int:
+        """Files waiting for a choice whose own name already says which one. -> how many (moved by the caller)."""
+        return len(self._asked_by_name(limit))
+
+    def _asked_by_name(self, limit: int) -> list[tuple[dict, dict, int]]:
+        out = []
+        for r in self.db.q("SELECT h.source_id, h.huge_id, h.cands, s.* FROM hs_files h JOIN movie_sources s ON s.id=h.source_id "
+                           "WHERE h.state='ask' ORDER BY h.at LIMIT ?", (int(limit),)):
+            try:
+                opts = json.loads(r["cands"] or "[]")
+            except ValueError:
+                continue
+            hit = self.by_name(r["name"] or "", opts)
+            if hit:
+                out.append((dict(r), hit, int(r["huge_id"])))
+        return out
+
     @staticmethod
     def decide(file_min: float, opts: list[dict]) -> tuple[str, list[dict]]:
         """-> ("done", [winner]) | ("ask", [two]) | ("none", [])."""
@@ -282,6 +315,12 @@ class HugeSplit:
         if not self.on() or self.lock.locked() or self.hub.movies.tmdb() is None:
             return out
         async with self.lock:
+            for s, hit, hid0 in await asyncio.to_thread(self._asked_by_name, 300):   # 2.51.4: the name already said it
+                try:
+                    res = await self.move(s, int(hit["tmdb_id"]), hid0, how="name")
+                    out["twins" if res == "twin" else "done"] += 1
+                except Exception as e:  # noqa: BLE001
+                    log.info("split by name %s: %s", s.get("id"), e)
             huge = await asyncio.to_thread(self.find_huge)
             budget = PER_ROUND
             for hid in huge:
@@ -311,6 +350,9 @@ class HugeSplit:
                         except Exception as e:  # noqa: BLE001 - TMDB busy: this file next time
                             log.info("split tmdb %s: %s", name, e)
                     kind, pick = self.decide(minutes(s["duration"]), opts)
+                    hit = self.by_name(s.get("name") or "", opts) if kind == "ask" else None
+                    if hit:                                     # 2.51.4: the file's own name says which one
+                        kind, pick = "done", [hit]
                     if kind == "done":
                         out["twins" if await self.move(s, pick[0]["tmdb_id"], hid) == "twin" else "done"] += 1
                     else:
@@ -366,8 +408,75 @@ class HugeSplit:
             rt = f" · {o['runtime']} דק׳" if o.get("runtime") else ""
             lines.append(f"{'אב'[i]}. {o['title']} ({o['year'] or '?'}){rt}")
             kb.append([{"text": f"{'אב'[i]}. {o['title'][:28]} ({o['year'] or '?'})", "callback_data": f"hs:p:{a['source_id']}:{i}"}])
+        kb.append([{"text": "▶️ לצפות בקובץ", "callback_data": f"hs:w:{a['source_id']}"},      # 2.51.4
+                   {"text": "✍️ לכתוב שם", "callback_data": f"hs:t:{a['source_id']}"}])
         kb.append([{"text": "⏭ אף אחד מהם", "callback_data": f"hs:n:{a['source_id']}"}])
         return "\n".join(lines), {"inline_keyboard": kb}
+
+    # ------------------------------------------------------------------ 2.51.4: watch the file, or type its name
+    async def search_name(self, text: str) -> list[dict]:
+        """A typed name (with a year, if one is in it) -> up to 4 TMDB movies: tmdb_id, title, year, runtime, poster, and the
+        catalog title it already is (mid, how many files)."""
+        from .movies.tmdb import _year_of
+        tm = self.hub.movies.tmdb()
+        if tm is None:
+            return []
+        m = re.search(r"\b(19\d\d|20\d\d)\b", text or "")
+        year = int(m.group(1)) if m else 0
+        title = re.sub(r"[\(\[]?\b(19\d\d|20\d\d)\b[\)\]]?", " ", text or "").strip(" -·") or text
+        out: list[dict] = []
+        for y in ([year, 0] if year else [0]):
+            data = await tm.get("/search/movie", query=title, language="he-IL", include_adult="true", **({"year": y} if y else {}))
+            for res in (data.get("results") or [])[:6]:
+                if all(o["tmdb_id"] != int(res["id"]) for o in out):
+                    out.append({"tmdb_id": int(res["id"]), "title": res.get("title") or res.get("original_title") or "",
+                                "orig": res.get("original_title") or "", "year": _year_of(res), "poster": res.get("poster_path") or ""})
+            if out:
+                break
+        out = out[:4]
+        for o in out:
+            o["runtime"] = await self.runtime(o["tmdb_id"])
+            r = self.db.one("SELECT id, n_sources FROM movies WHERE tmdb_id=? AND type='movie' AND hidden=0 ORDER BY n_sources DESC "
+                            "LIMIT 1", (o["tmdb_id"],))
+            o["mid"], o["files"] = (int(r["id"]), int(r["n_sources"] or 0)) if r else (0, 0)
+        return out
+
+    async def on_name(self, uid: int, chat: int, sid: int, text: str) -> None:
+        """The admin typed the file's name: the movies it can be, each with its poster and whether it is in the catalog."""
+        tg = self.hub.tg
+        h = self.db.one("SELECT * FROM hs_files WHERE source_id=?", (sid,))
+        if not h:
+            await tg.send_message(chat, "הקובץ הזה כבר טופל.")
+            return
+        try:
+            res = await self.search_name(text)
+        except Exception as e:  # noqa: BLE001
+            await tg.send_message(chat, f"❌ החיפוש ב-TMDB נכשל: {str(e)[:120]}")
+            return
+        s = self.db.one("SELECT duration FROM movie_sources WHERE id=?", (sid,))
+        fm = minutes(s["duration"]) if s else 0
+        if not res:
+            await tg.send_message(chat, f"🔎 לא מצאתי ב-TMDB סרט בשם \"{text[:60]}\". אפשר לנסות שם אחר, באנגלית או עם שנה.",
+                                  reply_markup={"inline_keyboard": [[{"text": "✍️ שם אחר", "callback_data": f"hs:t:{sid}"},
+                                                                     {"text": "⏭ ביטול", "callback_data": f"hs:x:{sid}"}]]})
+            return
+        from .movies.tmdb import img
+        for o in res:
+            cap = (f"🎬 {o['title']}" + (f" / {o['orig']}" if o["orig"] and o["orig"] != o["title"] else "") + f" ({o['year'] or '?'})"
+                   + (f"\n⏱ {o['runtime']} דק׳" + (f" · הקובץ {fm:g} דק׳" if fm else "") if o["runtime"] else "")
+                   + (f"\n✅ כבר בקטלוג ({o['files']} קבצים): הקובץ יצטרף אליו" if o["mid"] else "\n🆕 עוד לא בקטלוג: ייווצר מ-TMDB"))
+            kb = {"inline_keyboard": [[{"text": "✅ זה הסרט", "callback_data": f"hs:c:{sid}:{o['tmdb_id']}"}]]}
+            sent = False
+            if o["poster"]:
+                try:
+                    await tg.call("sendPhoto", chat_id=chat, photo=img(o["poster"]), caption=cap[:1000], reply_markup=kb)
+                    sent = True
+                except Exception as e:  # noqa: BLE001
+                    log.info("poster %s: %s", o["tmdb_id"], e)
+            if not sent:
+                await tg.send_message(chat, cap, reply_markup=kb)
+        await tg.send_message(chat, "בחר את הסרט הנכון, או:", reply_markup={"inline_keyboard": [[
+            {"text": "✍️ שם אחר", "callback_data": f"hs:t:{sid}"}, {"text": "⏭ ביטול", "callback_data": f"hs:x:{sid}"}]]})
 
     async def banner(self) -> None:
         v = getattr(self.hub, "vault", None)
@@ -386,6 +495,39 @@ class HugeSplit:
             return
         p = data.split(":")
         sid = int(p[2]) if len(p) > 2 and p[2].isdigit() else 0
+        bot = getattr(self.hub, "bot_ref", None)
+        if p[1] == "w":                                           # 2.51.4: the file itself, to watch and check
+            await tg.call("answerCallbackQuery", callback_query_id=cb_id, text="▶️ שולח לך את הקובץ")
+            try:
+                await self.hub.movies.send(sid, uid)
+            except Exception as e:  # noqa: BLE001
+                await tg.send_message(uid, f"❌ לא הצלחתי לשלוח את הקובץ: {str(e)[:150]}")
+            return
+        if p[1] == "t":                                           # 2.51.4: the admin types the name
+            if bot is not None:
+                bot.pending[uid] = f"hs_name:{sid}"
+            await tg.call("answerCallbackQuery", callback_query_id=cb_id)
+            await tg.send_message(uid, "✍️ כתוב את שם הסרט (בעברית או באנגלית, ואפשר עם שנה), ואחפש אותו ב-TMDB.")
+            return
+        if p[1] == "x":
+            if bot is not None and bot.pending.get(uid, "").startswith("hs_name:"):
+                bot.pending.pop(uid, None)
+            await tg.call("answerCallbackQuery", callback_query_id=cb_id, text="בוטל")
+            return
+        if p[1] == "c" and len(p) > 3 and p[3].isdigit():         # 2.51.4: one of the typed name's results
+            s = self.db.one("SELECT * FROM movie_sources WHERE id=?", (sid,))
+            h2 = self.db.one("SELECT * FROM hs_files WHERE source_id=?", (sid,))
+            if not s or not h2:
+                await tg.call("answerCallbackQuery", callback_query_id=cb_id, text="כבר טופל")
+                return
+            res = await self.move(dict(s), int(p[3]), int(h2["huge_id"]), how="admin")
+            await tg.call("answerCallbackQuery", callback_query_id=cb_id, text="✅ חובר")
+            mid = self.db.one("SELECT movie_id FROM movie_sources WHERE id=?", (sid,))
+            row = self.db.one("SELECT title, year FROM movies WHERE id=?", (int(mid["movie_id"]),)) if mid else None
+            await tg.send_message(uid, (f"✅ הקובץ חובר ל-{row['title']} ({row['year'] or '?'})." if row else "✅ חובר.")
+                                  + (" זה היה עותק כפול של קובץ שכבר יש, אז הוא יצא מהקטלוג." if res == "twin" else ""))
+            await self.banner()
+            return
         h = self.db.one("SELECT * FROM hs_files WHERE source_id=? AND state='ask'", (sid,))
         if not h:
             await tg.call("answerCallbackQuery", callback_query_id=cb_id, text="כבר טופל")

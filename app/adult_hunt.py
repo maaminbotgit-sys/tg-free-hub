@@ -52,6 +52,9 @@ AGAIN_DAYS = 14                  # a title with nothing found is searched again 
 LIMIT = 40                       # messages read per Telegram search
 YEAR = re.compile(r"\b(19[2-9]\d|20[0-4]\d)\b")
 ACCTS = ("scan", "me")
+MIN_FILM_SEC = 20 * 60           # 2.51.5: a found file shorter than this is not the film (a clip, a trailer, a promo)
+MIN_FILM_MB = 50                 # 2.51.5: nor one smaller than this
+FIX_DONE = "ahuntfix:v1"
 DEEP_PAGES = 3                   # 2.51.1: TMDB discover pages read per strategy per round
 DEEP_MAX = 200
 
@@ -231,9 +234,14 @@ class AdultHunt:
     @staticmethod
     def match(idx: dict, text: str) -> int:
         """-> the tmdb_id whose whole name is in the text (the year rule too), or 0."""
+        return AdultHunt.match_name(idx, text)[0]
+
+    @staticmethod
+    def match_name(idx: dict, text: str) -> tuple[int, tuple]:
+        """-> (tmdb_id, the name's words) of the first name found in the text, or (0, ())."""
         words = norm(text)
         if not words:
-            return 0
+            return 0, ()
         years = {int(y) for y in YEAR.findall(P.digits(text or ""))}
         for i, w in enumerate(words):
             for tid, name, year in idx.get(w, ()):
@@ -243,8 +251,39 @@ class AdultHunt:
                     continue
                 if len(name) == 1 and not (year and any(abs(y - year) <= 1 for y in years)):
                     continue
-                return tid
-        return 0
+                return tid, name
+        return 0, ()
+
+    @staticmethod
+    def is_the_file(name: tuple, row: dict) -> bool:
+        """2.51.5: the name is not enough. "שלוש פעמים" was found inside a promo's caption ("...שלוש פעמים ביום...") and a
+        74-second episode of another show became the film. The file must BE the title: its own title (from the file's
+        name, then the caption's title line) is the name, or the file's name starts with it; not an episode; not short."""
+        dur = int(row.get("duration") or 0)
+        if 0 < dur < MIN_FILM_SEC:
+            return False
+        size = int(row.get("size") or 0)
+        if 0 < size < MIN_FILM_MB * 2**20:
+            return False
+        fname, cap = row.get("file_name") or "", row.get("text") or ""
+        from .accuracy import NOT_MOVIE, RECORDING                # what the catalog's own check refuses (a recap, a trailer...)
+        base = re.sub(r"\.\w{2,4}$", "", fname.strip())
+        if NOT_MOVIE.search(fname) or NOT_MOVIE.search(cap) or (base and RECORDING.match(base)):
+            return False
+        p = P.parse(fname, cap) or {}
+        if p.get("type") == "series" or int(p.get("episode") or 0):
+            return False
+        titles = {tuple(norm(t)) for t in (p.get("title"), p.get("title_he"), p.get("title_en")) if t}
+        if name in titles:
+            return True
+        stem = re.sub(r"\.[A-Za-z0-9]{2,4}$", "", re.sub(r"^@\w+?_", "", fname))
+        fw = tuple(norm(stem))
+        return bool(fw) and fw[:len(name)] == name
+
+    def hit(self, idx: dict, row: dict) -> int:
+        """-> the tmdb_id this message's file is, or 0."""
+        tid, name = self.match_name(idx, f"{row.get('file_name') or ''}\n{(row.get('text') or '')[:300]}")
+        return tid if tid and self.is_the_file(name, row) else 0
 
     # ------------------------------------------------------------------ 3a. what was already scanned
     def scan_local(self, full: bool = False) -> list[tuple[int, dict]]:
@@ -269,7 +308,7 @@ class AdultHunt:
                 fname = r.get("file_name") or ""
                 if not P.is_video(r["kind"], r.get("mime") or "", fname):
                     continue
-                tid = self.match(idx, f"{fname}\n{(r['text'] or '')[:300]}")
+                tid = self.hit(idx, r)
                 if tid:
                     out.append((tid, r))
             if len(rows) < CHUNK:
@@ -357,7 +396,7 @@ class AdultHunt:
                 hits = []
                 for m in msgs:
                     row = self._row_of(m)
-                    if row and self.match(idx, f"{row['file_name']}\n{row['text'][:300]}") == tid:
+                    if row and self.hit(idx, row) == tid:
                         hits.append(row)
                 got += self.attach(tid, hits, f"tg:{acct}")
                 if say is not None:
@@ -388,8 +427,12 @@ class AdultHunt:
                 keys += ([f"movie:{n}:{year}"] if year else []) + [f"movie:{n}"]
         keys = list(dict.fromkeys(keys)) or [f"movie:tmdb{tid}"]
         for k in keys:
-            row = self.db.one("SELECT movie_id FROM movie_keys WHERE key=?", (k,))
+            row = self.db.one("SELECT k.movie_id, m.year, m.tmdb_id FROM movie_keys k JOIN movies m ON m.id=k.movie_id "
+                              "WHERE k.key=?", (k,))
             if row:
+                # 2.51.5: a title of the same name from another year, or another TMDB title, is another film
+                if (year and row["year"] and abs(int(row["year"]) - year) > 1) or (row["tmdb_id"] and int(row["tmdb_id"]) != tid):
+                    continue
                 mid = int(row["movie_id"])
                 self.db.x("UPDATE movies SET tmdb_id=? WHERE id=? AND (tmdb_id IS NULL OR tmdb_id=0)", (tid, mid))
                 return mid
@@ -445,6 +488,11 @@ class AdultHunt:
         if not self.ready() or self.lock.locked():
             return out
         async with self.lock:
+            if self.db.meta_get(FIX_DONE, "") != "1":
+                try:
+                    out["unhunted"] = await self.unhunt()              # 2.51.5: files that were never the film
+                except Exception as e:  # noqa: BLE001
+                    log.info("hunt fix: %s", e)
             try:
                 out["tmdb"] = await self.deep_round()                 # 2.51.1: more adult titles from TMDB first
             except Exception as e:  # noqa: BLE001
@@ -476,8 +524,124 @@ class AdultHunt:
                 log.warning("adult hunt: %s", e)
             await self.sleep(EVERY)
 
+    # ------------------------------------------------------------------ 2.51.5: undo what was not the film
+    def wrong_hits(self) -> list[dict]:
+        """Files this search put under a title that the stricter check (is_the_file) says they are not."""
+        if not self._has("adult_hits"):
+            return []
+        tgm = self._has("tg_messages")
+        keep = self._has("src_keep")
+        out = []
+        for h in self.db.q("SELECT chat_id, msg_id, tmdb_id FROM adult_hits"):
+            s = self.db.one("SELECT id, movie_id, name, duration, size FROM movie_sources WHERE ref=?", (f"g:{h['chat_id']}:{h['msg_id']}",))
+            if s is None:
+                continue
+            fname, cap = "", ""
+            t = self.db.one("SELECT file_name, text FROM tg_messages WHERE chat_id=? AND msg_id=?", (h["chat_id"], h["msg_id"])) \
+                if tgm else None
+            if t is not None:
+                fname, cap = t["file_name"] or "", t["text"] or ""
+            else:
+                k = self.db.one("SELECT cap FROM src_keep WHERE chat_id=? AND msg_id=?", (h["chat_id"], h["msg_id"])) if keep else None
+                cap = (k["cap"] if k else "") or ""
+                fname = "" if cap and (s["name"] or "") == cap[:80] else (s["name"] or "")
+            row = {"file_name": fname, "text": cap, "duration": int(s["duration"] or 0), "size": int(s["size"] or 0)}
+            names = [tuple(norm(n)) for n in self.names_of(int(h["tmdb_id"]))]
+            idx: dict[str, list] = {}
+            for w in names:
+                if w:
+                    idx.setdefault(w[0], []).append((int(h["tmdb_id"]), w, 0))
+            if not self.hit(idx, row):
+                out.append({"sid": int(s["id"]), "movie_id": int(s["movie_id"]), "chat_id": int(h["chat_id"]),
+                            "msg_id": int(h["msg_id"])})
+        return out
+
+    async def unhunt(self) -> int:
+        """The wrong files come off: the copies the bot put in the storage places are deleted, the file is no longer a source
+        of the title, and a title left with no file is hidden like any title whose files are gone. -> files taken off."""
+        from .telegram import TGError
+        rows = await asyncio.to_thread(self.wrong_hits)
+        tg = self.hub.tg
+        empty = set()
+        for r in rows:
+            for f in self.db.q("SELECT chat_id, msg_id FROM vp_files WHERE source_id=?", (r["sid"],)):
+                try:
+                    await tg.call("deleteMessage", chat_id=f["chat_id"], message_id=f["msg_id"])
+                except TGError as e:
+                    log.info("hunt fix delete %s/%s: %s", f["chat_id"], f["msg_id"], e)
+                await self.sleep(0.05)
+            self.db.x("DELETE FROM vp_files WHERE source_id=?", (r["sid"],), mark_dirty=False)
+            self.db.x("DELETE FROM movie_sources WHERE id=?", (r["sid"],))
+            self.db.x("DELETE FROM adult_hits WHERE chat_id=? AND msg_id=?", (r["chat_id"], r["msg_id"]), mark_dirty=False)
+            mid = r["movie_id"]
+            self.db.x("UPDATE movies SET n_sources=(SELECT COUNT(*) FROM movie_sources WHERE movie_id=?) WHERE id=?", (mid, mid))
+            if not self.db.one("SELECT 1 FROM movie_sources WHERE movie_id=?", (mid,)):
+                empty.add(mid)
+            else:
+                posts = getattr(self.hub, "vault_posts", None)
+                if posts is not None and hasattr(posts, "touch"):
+                    posts.touch(mid)
+        mv = getattr(self.hub, "adultmove", None)
+        posts = getattr(self.hub, "vault_posts", None)
+        for mid in empty:
+            self.db.x("UPDATE movies SET n_sources=0, hidden=2 WHERE hidden=0 AND id=?", (mid,))
+            if mv is not None and posts is not None:
+                for t in posts.targets():
+                    if self.db.one("SELECT 1 FROM vp_posts WHERE tkey=? AND movie_id=?", (t["key"], mid)):
+                        try:
+                            await mv._clear_target(t, mid)
+                        except Exception as e:  # noqa: BLE001
+                            log.info("hunt fix post %s: %s", mid, e)
+            self.db.x("DELETE FROM vp_queue WHERE movie_id=?", (mid,), mark_dirty=False)
+        self.db.meta_set(FIX_DONE, "1")
+        if rows:
+            self.db.meta_set("ahunt:files", str(max(0, int(self.db.meta_get("ahunt:files", "0") or 0) - len(rows))))
+            log.info("hunt fix: %d files off, %d titles left empty", len(rows), len(empty))
+        return len(rows)
+
+    # ------------------------------------------------------------------ 2.51.4: the list, for the owner
+    def report(self) -> tuple[str, str]:
+        """-> (a short summary, the whole list as text): every TMDB adult title without a file, its names (Hebrew,
+        English, the one in Israel, the original), and where the search stands; then what was found."""
+        miss = self.missing()
+        state = {int(r["tmdb_id"]): dict(r) for r in self.db.q("SELECT tmdb_id, names, year, searched, found FROM adult_hunt")}
+        found = self.db.q("SELECT h.tmdb_id, COUNT(*) n, MAX(m.title) title FROM adult_hits h LEFT JOIN movies m ON m.tmdb_id=h.tmdb_id "
+                          "GROUP BY h.tmdb_id ORDER BY n DESC")
+        waiting = named = searched = 0
+        lines = ["🔎 כותרים למבוגרים מ-TMDB שעוד אין להם קובץ אצלך, והשמות שהבוט מחפש לכל אחד", "",
+                 "מקרא: ⏳ עוד לא חיפש בטלגרם · ✅ חיפש (שוב אחרי 14 יום) · ❔ עוד אין שמות מ-TMDB", ""]
+        for r in miss:
+            tid = int(r["tmdb_id"])
+            st = state.get(tid) or {}
+            try:
+                names = __import__("json").loads(st.get("names") or "[]")
+            except ValueError:
+                names = []
+            if not names:
+                icon = "❔"
+                names = [n for n in (r.get("title"), r.get("orig_title")) if n]
+            else:
+                named += 1
+                icon = "✅" if float(st.get("searched") or 0) > 0 else "⏳"
+            if icon == "✅":
+                searched += 1
+            else:
+                waiting += 1
+            year = f" ({r['year']})" if r.get("year") else ""
+            lines.append(f"{icon} {' / '.join(names) or tid}{year} · TMDB {tid}")
+        if found:
+            lines += ["", f"🎯 נמצאו ונשלחו לקבוצת המבוגרים ({len(found)} כותרים):"]
+            lines += [f"• {r['title'] or r['tmdb_id']} · {r['n']} קבצים" for r in found]
+        c = self.counts()
+        head = (f"🔎 חיפוש מבוגרים מ-TMDB\n{c['tmdb']:,} כותרים למבוגרים ב-TMDB · ל-{len(miss):,} אין עדיין קובץ\n"
+                f"עם שמות: {named:,} · חיפש כבר בטלגרם: {searched:,} · ממתינים: {waiting:,}\n"
+                f"נמצאו: {c['files']:,} קבצים ב-{len(found):,} כותרים · חיפושים היום {c['queries']}/{PER_DAY * 2}\n\n"
+                "הרשימה המלאה, עם כל השמות שהוא מחפש, בקובץ.")
+        return head, "\n".join(lines)
+
     def counts(self) -> dict:
-        total = int(self.db.one("SELECT COUNT(*) c FROM adult_titles WHERE kind='movie'")["c"] or 0) if self._has("adult_titles") else 0
+        strict = " AND (tiers!='' OR by_flag=1)" if features.on("adult_strict") else ""
+        total = int(self.db.one(f"SELECT COUNT(*) c FROM adult_titles WHERE kind='movie'{strict}")["c"] or 0) if self._has("adult_titles") else 0
         miss = len(self.missing()) if self._has("adult_titles") else 0
         searched = int(self.db.one("SELECT COUNT(*) c FROM adult_hunt WHERE searched>0")["c"] or 0)
         return {"tmdb": total, "missing": miss, "searched": searched,

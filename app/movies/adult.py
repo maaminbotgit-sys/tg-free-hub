@@ -31,6 +31,15 @@ def _strict() -> bool:
     from .. import features
     return features.on("adult_strict")
 
+
+# 2.51.4: the keywords that really mean adult content. "affair", "love triangle", "stripper", "seduction"... are in many
+# ordinary films (a boxing biopic, a drama), so alone they never make a title adult.
+STRONG = {"erotic", "softcore", "sexploitation", "sex scene", "eroticism", "nudity", "female nudity", "male nudity",
+          "full frontal nudity", "topless", "topless female nudity", "nude", "nude scene", "sexual intercourse", "oral sex",
+          "masturbation", "orgasm", "threesome", "orgy", "group sex", "swinger", "swingers", "pornography", "porn industry",
+          "porn actor", "porn star", "peep show", "bdsm", "fetish", "bondage", "sadomasochism", "dominatrix"}
+STRONG_TIERS = {"core", "nude", "acts", "industry", "fetish"}
+
 TIERS = ["core", "nude", "acts", "industry", "fetish", "relations"]      # the order 91011-91016
 TIER_ID = dict(G.ADULT_TIERS)
 ID_TIER = {v: k for k, v in TIER_ID.items()}
@@ -41,6 +50,9 @@ VOTES = {1: 10, 2: 5, 3: 20, 4: 3}
 MIN_CERT_RESULTS = 50
 
 SCHEMA = """
+CREATE TABLE IF NOT EXISTS adult_checked(            -- 2.51.6: titles whose own keywords were asked from TMDB
+  movie_id INTEGER PRIMARY KEY, at REAL NOT NULL, flag INTEGER NOT NULL DEFAULT 0, ok INTEGER NOT NULL DEFAULT 1
+);
 CREATE TABLE IF NOT EXISTS adult_keywords(
   id INTEGER PRIMARY KEY,
   name_en TEXT,
@@ -445,8 +457,9 @@ class Adult:
         if not m or not m["tmdb_id"]:
             return None
         found: list[str] | None = None
+        r = None
         if m["type"] == "movie":
-            r = self.db.one("SELECT tiers, by_flag FROM adult_titles WHERE tmdb_id=? AND kind='movie'", (m["tmdb_id"],))
+            r = self.db.one("SELECT tiers, by_flag, by_cert FROM adult_titles WHERE tmdb_id=? AND kind='movie'", (m["tmdb_id"],))
             if r is not None:
                 found = _split(r["tiers"])
                 if not found and not r["by_flag"] and _strict():
@@ -463,7 +476,20 @@ class Adult:
             found = list(found or []) + [t for t in own if t not in (found or [])]
         if found is None:
             return None
+        if _strict() and not (r is not None and r["by_flag"]) and not self._strong_enough(kws, found, bool(r is not None and r["by_cert"])):
+            return None                          # 2.51.4: weak signs only (an affair, a love triangle...): not adult
         return [t for t in TIERS if t in found]
+
+    def _strong_enough(self, kws: list[int], tiers: list[str], rated: bool) -> bool:
+        """With the title's own TMDB keywords: two strong ones, or one with an 18 / R rating. Without them (not read yet):
+        a strong category, as before."""
+        if kws:
+            names = {r["id"]: (r["name_en"] or "").lower() for r in self.db.q(
+                f"SELECT id, name_en FROM adult_keywords WHERE id IN ({','.join('?' * len(kws))})", tuple(kws))}
+            if names:                            # its keywords are known: they decide
+                strong = sum(1 for k in kws if names.get(k) in STRONG)
+                return strong >= 2 or (strong >= 1 and rated)
+        return bool(set(tiers) & STRONG_TIERS)
 
     def classify(self, mid: int, kwmap: dict | None = None) -> bool:
         """The adult genres of one catalog title (91001 and its categories). -> True when it is adult."""
@@ -499,6 +525,56 @@ class Adult:
                 n += 1 if self.classify(mid, kwmap) else 0
         self.db.dirty = True
         return n
+
+    # ------------------------------------------------------------------ 2.51.6: TMDB is asked before the adult group
+    def needs_check(self, mid: int) -> bool:
+        """A title that would go to (or is in) the adult group while its own TMDB keywords were never read."""
+        m = self.db.one("SELECT tmdb_id, kw_ids FROM movies WHERE id=?", (mid,))
+        if not m or not m["tmdb_id"] or (m["kw_ids"] or "").strip() not in ("", "[]"):
+            return False
+        c = self.db.one("SELECT at, ok FROM adult_checked WHERE movie_id=?", (mid,))
+        return c is None or (not c["ok"] and time.time() - float(c["at"]) > 86400)     # a failed ask: again after a day
+
+    async def verify(self, mid: int) -> bool | None:
+        """Its own keywords and TMDB's adult flag are read from TMDB, and the title is decided again by them (two strong
+        keywords, or one with an 18 rating, or the adult flag). -> adult now (None: TMDB could not be asked)."""
+        if not self.needs_check(mid):
+            return self.is_adult(mid)
+        m = self.db.one("SELECT tmdb_id, type FROM movies WHERE id=?", (mid,))
+        cat = getattr(self.hub, "movies", None)
+        t = cat.tmdb() if cat is not None else None
+        if t is None:
+            return None
+        from .tmdb import keyword_ids
+        kind = "tv" if m["type"] == "series" else "movie"
+        try:
+            d = await t.get(f"/{kind}/{int(m['tmdb_id'])}", append_to_response="keywords")
+        except Exception as e:  # noqa: BLE001 - TMDB down or no such id: decided as before, asked again tomorrow
+            log.info("adult verify %s: %s", mid, e)
+            self.db.x("INSERT OR REPLACE INTO adult_checked(movie_id, at, flag, ok) VALUES(?,?,0,0)", (mid, time.time()), mark_dirty=False)
+            return None
+        kws = keyword_ids(d or {})
+        flag = 1 if (d or {}).get("adult") else 0
+        self.db.x("UPDATE movies SET kw_ids=? WHERE id=?", (json.dumps(kws), mid), mark_dirty=False)
+        if flag and kind == "movie":
+            self.db.x("INSERT INTO adult_titles(tmdb_id,kind,tiers,by_flag,by_cert,updated) VALUES(?,?,'',1,0,?) "
+                      "ON CONFLICT(tmdb_id,kind) DO UPDATE SET by_flag=1", (int(m["tmdb_id"]), "movie", time.strftime("%Y-%m-%d")))
+        self.db.x("INSERT OR REPLACE INTO adult_checked(movie_id, at, flag, ok) VALUES(?,?,?,1)", (mid, time.time(), flag), mark_dirty=False)
+        self.classify(mid)
+        return self.is_adult(mid)
+
+    def to_check(self, limit: int = 40) -> list[int]:
+        """Titles that are adult now, or were moved to the adult group, whose keywords TMDB was never asked for."""
+        ids = set(self.adult_ids())
+        if self.db.one("SELECT 1 FROM sqlite_master WHERE type='table' AND name='adult_moved'"):
+            ids |= {int(r["movie_id"]) for r in self.db.q("SELECT movie_id FROM adult_moved")}
+        out = []
+        for mid in sorted(ids):
+            if self.needs_check(mid):
+                out.append(mid)
+                if len(out) >= limit:
+                    break
+        return out
 
     def is_adult(self, mid: int) -> bool:
         if self.moved(mid):                                     # 2.41.0: moved to the adult vault - it stays adult

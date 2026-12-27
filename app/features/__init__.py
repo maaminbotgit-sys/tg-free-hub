@@ -195,7 +195,7 @@ LIVE = {"feature_flags_core", "title_clean_extra", "title_split_dual", "search_t
         # 2.43.0: whole series only, what was added
         "series_complete", "added_digest",
         # 2.44.0: straight into the storage, the catalog on the phone
-        "scan_direct_fast", "bot_join_groups", "catalog_live", "scan_follow", "personal_forward", "group_links", "orig_captions", "storage_crew", "fwd_all_places", "adult_hunt", "title_conflict_he", "adult_slow_forward", "scan_own_groups", "adult_strict", "fullscan_both", "parallel_jobs"}
+        "scan_direct_fast", "bot_join_groups", "catalog_live", "scan_follow", "personal_forward", "group_links", "orig_captions", "storage_crew", "fwd_all_places", "adult_hunt", "title_conflict_he", "adult_slow_forward", "scan_own_groups", "adult_strict", "fullscan_both", "parallel_jobs", "no_general_topic", "trusted_groups"}
 # bugs that were fixed in the code itself (no switch needed)
 FIXED = {"bug_unused_imports", "bug_fstring_noplace",
          # 2.23.0 - wave 8 (part D): fixed in the code itself, tests, CI and developer files
@@ -253,6 +253,7 @@ CFG_DEFAULTS = {
     "auto_leave": {"dead_days": 120},
     # 2.33.0
     "stream_api": {"ttl_min": 360, "per_user": 2},
+    "trusted_groups": {"words": ["קרטל"]},
     "subs_opensubtitles": {"api_key": "", "username": "", "password": ""},
     # 2.34.0
     "scan_follow": {"private_per_day": 10, "per_day": 25},

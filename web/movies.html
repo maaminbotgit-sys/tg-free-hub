@@ -451,6 +451,8 @@ body{font-family:"Assistant","Hall",system-ui,-apple-system,"Segoe UI",Arial,san
 .fact{border-radius:999px;background:var(--raised);border:1px solid var(--line)}
 .fact svg{fill:#FFC14D}
 .d-cta .btn.primary,.d-cta .send{min-height:52px}
+.d-cta .watch-big{min-height:52px}
+.d-cta .watch-big small{font-weight:500;opacity:.62;font-size:13px}
 .d-sec h3{display:flex;align-items:center;gap:8px;font-size:19px}
 .d-sec h3::before{content:"";width:4px;height:18px;border-radius:3px;background:var(--grad)}
 .file{border-radius:16px;background:var(--surface)}
@@ -1634,7 +1636,7 @@ function drawItem(it, id = it.id) {
     h("div", { class: "facts" }, facts),
     over, moreBtn ? h("div", { style: "padding:0 var(--s2)" }, moreBtn) : null,
     itemActions(it),
-    cta ? h("div", { class: "d-cta" }, cta) : null,
+    cta ? h("div", { class: "d-cta" }, cta, best ? watchBig(best) : null) : null,
     moreBox,
     window.AIX ? AIX.itemBox(it) : null,
     window.SECX && fon("content_report") ? h("div", { style: "padding:0 var(--s2) var(--s2)" }, SECX.reportButton("movie", it.id)) : null,
@@ -1664,6 +1666,15 @@ function watchBtn(s) {
   const label = route === "telegram" ? "צפייה בנגן של טלגרם" : "צפייה בנגן של האפליקציה";
   return h("button", { class: "send watch", "aria-label": `${label}: ${s.label}`, title: label,
     onclick: (e) => route === "telegram" ? watchInTelegram(s, e.currentTarget) : watch(s.id) }, icon("play"));
+}
+/* 2.51.5: the same watch, as a big button under "שליחה לצ'אט" (the small ▶️ stays beside every file) */
+function watchBig(s) {
+  const route = watchRoute(s);
+  if (!route) return null;
+  const where = route === "telegram" ? "בנגן של טלגרם" : "בנגן של האפליקציה";
+  return h("button", { class: "btn white block watch-big", "aria-label": `צפייה ${where}: ${s.label}`,
+    onclick: (e) => route === "telegram" ? watchInTelegram(s, e.currentTarget) : watch(s.id) },
+    icon("play"), h("span", {}, "צפייה"), h("small", {}, where));
 }
 async function watchInTelegram(s, btn) {
   tap();

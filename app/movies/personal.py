@@ -272,7 +272,7 @@ class Personal:
         q = " ".join(str(query).split())[:100]
         if len(q) < 2:
             raise ValueError("כתבו את שם הסרט")
-        found = self.mv.search(q, 1)
+        found = [c for c in self.mv.search(q, 8) if self.is_request(q, c)]      # 2.51.5: THAT title, not a similar one
         if found:
             return {"exists": True, "movie_id": found[0]["id"], "title": found[0]["title"]}
         n = self.db.one("SELECT COUNT(*) c FROM movie_requests WHERE user_id=? AND status='open'", (uid,))
@@ -293,12 +293,31 @@ class Personal:
     def _seen_episodes(self, mid: int) -> None:
         self.db.x("INSERT OR REPLACE INTO episode_seen(movie_id,max_key) VALUES(?,?)", (mid, self._ep_key(mid)), mark_dirty=False)
 
+    @staticmethod
+    def is_request(query: str, card: dict) -> bool:
+        """2.51.5: a request is fulfilled by THAT title, not by the first search result: "שלוש" is not done by any film with
+        the word in its name. The name (without "the" / niqqud / signs) is the title, in Hebrew or in English, and a year
+        in the request is the title's year (one year off is fine)."""
+        import re as _re
+        from . import parse as P
+        q = P.digits(query or "")
+        ym = _re.search(r"\b(19|20)\d{2}\b", q)
+        year = int(ym.group(0)) if ym else 0
+        qn = P.norm(_re.sub(r"\(?\b(?:19|20)\d{2}\b\)?", " ", q))
+        if not qn:
+            return False
+        names = {P.norm(card.get(k) or "") for k in ("title", "title_en", "orig_title")} - {""}
+        if qn not in names:
+            return False
+        cy = int(card.get("year") or 0)
+        return not (year and cy and abs(cy - year) > 1)
+
     def after_build(self) -> list[tuple[int, str]]:
         """-> [(user_id, message)] for fulfilled requests and new episodes of followed series."""
         out = []
         if on("movie_requests"):
             for r in self.requests():
-                found = self.mv.search(r["query"], 1)
+                found = [c for c in self.mv.search(r["query"], 8) if self.is_request(r["query"], c)]   # 2.51.5: the same title
                 if found:
                     self.db.x("UPDATE movie_requests SET status='done', movie_id=? WHERE id=?", (found[0]["id"], r["id"]))
                     out.append((r["user_id"], f"🎉 מה שביקשת נכנס לקטלוג: {found[0]['title']}\n/start mv_{found[0]['id']}"))

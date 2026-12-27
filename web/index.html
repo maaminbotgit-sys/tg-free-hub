@@ -93,6 +93,7 @@ select.field{appearance:none}
 .btn:disabled{opacity:.5}
 .empty{color:var(--muted);text-align:center;padding:var(--s6) var(--s4)}
 .hint{font-size:var(--t14);color:var(--muted)}
+.acache-note{display:flex;align-items:center;justify-content:space-between;gap:var(--s2);margin:0 0 var(--s3);padding:6px 12px;border-radius:10px;background:color-mix(in oklab,var(--muted) 12%,transparent);color:var(--muted);font-size:13px}
 a{color:var(--primary)}
 h3{font-size:var(--t18);font-weight:800;font-stretch:85%}
 
@@ -253,7 +254,28 @@ async function api(path, opts = {}) {
   const p = apiRaw(path, opts);
   return window.UX && btn ? UX.busy(btn, p) : p;
 }
+/* 2.51.6 admin_cache: every admin screen opens at once from its last answer, kept on this phone, and the fresh answer
+   replaces it. With no connection (a stuck server, a weak signal) the last answer stays on screen. Only after the panel
+   is unlocked; a logout clears it. Nothing more is asked from the server than before. */
+const ACache = {
+  on: false,                                          // while true, admin GETs are answered from the phone only
+  key: (p) => "acache:" + p,
+  get(p) { try { const s = localStorage.getItem(this.key(p)); return s ? JSON.parse(s) : null; } catch { return null; } },
+  put(p, v) {
+    let s; try { s = JSON.stringify({ at: Date.now(), v }); } catch { return; }
+    if (s.length > 400000) return;                    // a very big screen is not kept
+    try { localStorage.setItem(this.key(p), s); }
+    catch { this.clear(); try { localStorage.setItem(this.key(p), s); } catch {} }
+  },
+  clear() { try { Object.keys(localStorage).filter((k) => k.startsWith("acache:")).forEach((k) => localStorage.removeItem(k)); } catch {} },
+  admin: (path, opts) => path.startsWith("/api/admin") && (!opts.method || opts.method === "GET"),
+};
 async function apiRaw(path, opts = {}) {
+  if (ACache.admin(path, opts) && ACache.on) {        // the quick paint: the last answer, or nothing
+    const c = ACache.get(path);
+    if (c) { ACache.oldest = Math.min(ACache.oldest || Infinity, c.at); return c.v; }
+    throw Object.assign(new Error("אין עותק שמור"), { nocache: true });
+  }
   const headers = { "Content-Type": "application/json", "X-Requested-With": "hub" };   // csrf_admin (on since 2.31.0)
   if (tg && tg.initData) headers["X-Init-Data"] = tg.initData;
   else if (state.token) headers["Authorization"] = "Bearer " + state.token;
@@ -262,8 +284,9 @@ async function apiRaw(path, opts = {}) {
   catch { throw new Error("אין חיבור לשרת. אם הוא ישן, נסה שוב בעוד חצי דקה."); }
   let data = {};
   try { data = await res.json(); } catch {}
-  if (res.status === 401 && !(tg && tg.initData)) { state.token = ""; localStorage.removeItem("hub_token"); showLogin(); }
+  if (res.status === 401 && !(tg && tg.initData)) { state.token = ""; localStorage.removeItem("hub_token"); ACache.clear(); showLogin(); }
   if (!res.ok) { const err = Object.assign(new Error(data.detail || "שגיאה " + res.status), { status: res.status }); if (window.UX) err.message = UX.friendly(err); throw err; }
+  if (ACache.admin(path, opts)) ACache.put(path, data);
   return data;
 }
 
@@ -541,17 +564,30 @@ async function loadAdmin() {
     return adminShell(h("div", { class: "empty" }, h("p", {}, "🔒 הפאנל נעול"), h("button", { class: "btn", onclick: loadAdmin }, "פתיחה בטביעת אצבע")));
   }
   const show = (c) => (seq === state.adminSeq ? adminShell(c) : undefined);   // only the newest answer
+  const tab = state.adminTab;
+  const view = async () => {
+    if (tab === "overview") return h("div", {}, window.adminHomeCards ? window.adminHomeCards() : null, await viewOverview(),
+      window.QuickNew ? QuickNew.card({ api, toast, compact: true }) : null);   // wave 7 C: admin_home_cards
+    if (tab === "models") return viewModels();
+    if (tab === "convs") return viewConvs();
+    if (tab === "movies") return viewMoviesAdmin();
+    if (tab === "features") return h("div", {}, window.QuickNew ? QuickNew.card({ api, toast }) : null, await viewFeatures());   // 2.30.0: ✨ החדשים
+    if (tab === "community") return viewCommunity();
+    if (tab === "tools") return window.viewTools();
+    return viewGroups();
+  };
+  const when = (at) => new Date(at).toLocaleTimeString("he-IL", { hour: "2-digit", minute: "2-digit" });
+  const note = (text, retry) => h("div", { class: "acache-note", role: "status" }, h("span", {}, text),
+    retry ? h("button", { class: "btn small ghost", onclick: () => loadAdmin() }, "נסה שוב") : null);
+  // 2.51.6 admin_cache: the last answer first (no network), then the fresh one
+  let cached = null, cachedAt = 0;
+  ACache.on = true; ACache.oldest = 0;
+  try { cached = await view(); cachedAt = ACache.oldest || 0; } catch { cached = null; } finally { ACache.on = false; }
+  if (cached && cachedAt && state.tab === "admin") show(h("div", {}, note(`מוצג מ-${when(cachedAt)} · מתעדכן…`), cached));
   try {
-    if (state.adminTab === "overview") return show(h("div", {}, window.adminHomeCards ? window.adminHomeCards() : null, await viewOverview(),
-      window.QuickNew ? QuickNew.card({ api, toast, compact: true }) : null));   // wave 7 C: admin_home_cards
-    if (state.adminTab === "models") return show(await viewModels());
-    if (state.adminTab === "convs") return show(await viewConvs());
-    if (state.adminTab === "movies") return show(await viewMoviesAdmin());
-    if (state.adminTab === "features") return show(h("div", {}, window.QuickNew ? QuickNew.card({ api, toast }) : null, await viewFeatures()));   // 2.30.0: ✨ החדשים
-    if (state.adminTab === "community") return show(await viewCommunity());
-    if (state.adminTab === "tools") return show(await window.viewTools());
-    return show(await viewGroups());
+    show(await view());
   } catch (e) {
+    if (cached && cachedAt) return show(h("div", {}, note(`אין חיבור לשרת · מוצג המידע מ-${when(cachedAt)}`, true), cached));
     show(h("div", { class: "empty", role: "alert" }, h("p", {}, e.message || "משהו השתבש"),
       h("button", { class: "btn", onclick: () => loadAdmin() }, "נסה שוב")));
   }

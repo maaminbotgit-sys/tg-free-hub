@@ -136,6 +136,12 @@ class Hub:
         self.adulthunt = AdultHunt(self)                 # 2.51.0: adult titles from TMDB looked for by name
         from .title_fix import TitleFix
         self.titlefix = TitleFix(self)                   # 2.51.1: files that sat under another title's caption
+        from .trusted_groups import TrustedGroups
+        self.trusted = TrustedGroups(self)               # 2.51.6: safe groups ("קרטל"): their name for a file wins
+        from .group_roles import GroupRoles
+        self.roles = GroupRoles(self)                    # 2.51.4: what every group is, and changing it
+        from .place_fix import PlaceFix
+        self.placefix = PlaceFix(self)                   # 2.51.4: nothing in a forum's General, the adult group adult only
         from .scan_groups import ScanGroups
         self.scangroups = ScanGroups(self)               # 2.51.2: the scan account's own groups are read too
         from .orig_recap import OrigRecap

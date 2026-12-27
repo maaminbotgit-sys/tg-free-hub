@@ -165,6 +165,11 @@ class AdultMoveTests(Base):
 
     def adult(self, name="Hot", n=1):
         mid, sids = self.title(name, n=n, sizes=tuple(1000 + i for i in range(n)), caption="xxx")
+        # 2.51.6: a real adult title (TMDB's adult flag, already checked), so no round decides it is not adult after all
+        self.db.x("UPDATE movies SET tmdb_id=? WHERE id=?", (800000 + mid, mid))
+        self.db.x("INSERT OR REPLACE INTO adult_titles(tmdb_id,kind,tiers,by_flag,by_cert,updated) VALUES(?,'movie','',1,0,'x')",
+                  (800000 + mid,))
+        self.db.x("INSERT OR REPLACE INTO adult_checked(movie_id, at, flag, ok) VALUES(?,?,1,1)", (mid, time.time()))
         for g in {G.ADULT_PARENT, max(G.ADULT_IDS)}:
             self.db.x("INSERT OR IGNORE INTO movie_genres(movie_id,genre) VALUES(?,?)", (mid, g))
         self.hub.restrict.refresh([mid])
