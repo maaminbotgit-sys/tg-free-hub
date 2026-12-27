@@ -588,7 +588,7 @@ class ChatTests(unittest.TestCase):
         kb_admin = bot.main_keyboard(True, hub.apk.can_use(1))
         flat = lambda kb: [b["text"] for row in kb["keyboard"] for b in row]  # noqa: E731
         self.assertNotIn("📱 בניית APK", flat(kb_user))
-        self.assertIn("📱 בניית APK", flat(kb_admin))
+        self.assertEqual(flat(kb_admin), ["⚙️ ניהול", "📋 המשימות שלי", "⋯ עוד"])   # 2.50.0: APK is in ⋯ עוד
         hub.s.apk_access = "users"
         self.drive(bot, msg(2, "/apk"))
         self.assertIn("לחבר את GitHub", tg.sent[-1][1])

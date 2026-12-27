@@ -518,6 +518,47 @@ class ScanSetup:
         self.db.meta_set("scanfollow:vault", mark)
         return "joined"
 
+    async def in_places(self, force: bool = False) -> dict:
+        """2.50.0 fwd_all_places: the scan account also goes into the adult group and the private group (it forwards
+        straight there). -> {tkey: ok | joined | nolink | error}."""
+        posts = getattr(self.hub, "vault_posts", None)
+        vc = getattr(self.hub, "vault_copy", None)
+        out: dict[str, str] = {}
+        if posts is None or vc is None or not self.ready() or not features.on("fwd_all_places"):
+            return out
+        for t in posts.targets():
+            if t["key"] not in getattr(vc, "OWN_PLACES", ()) or t.get("layout") == "stream":
+                continue
+            chat = int(t["chat_id"])
+            mark = f"{chat}:{features.today()}"
+            key = f"scanfollow:place:{chat}"
+            if not force and self.db.meta_get(key, "") == mark:
+                out[t["key"]] = "ok"
+                continue
+            if await self._in(chat):
+                await self._may_post(chat)
+                self.db.meta_set(key, mark)
+                out[t["key"]] = "ok"
+                continue
+            try:
+                r = await self.hub.tg.call("createChatInviteLink", chat_id=chat, member_limit=1, name="scan account")
+                link = (r or {}).get("invite_link") if isinstance(r, dict) else None
+            except TGError:
+                link = None
+            if not link:
+                out[t["key"]] = "nolink"
+                continue
+            try:
+                await self.su().join(link)
+            except Exception as e:  # noqa: BLE001
+                log.info("scan account into %s: %s", t["key"], e)
+                out[t["key"]] = "error"
+                continue
+            await self._may_post(chat)
+            self.db.meta_set(key, mark)
+            out[t["key"]] = "joined"
+        return out
+
     async def _may_post(self, chat: int) -> None:
         """In a channel only admins post; in a group, members when the group lets them send files. Only then the bot
         makes the scan account an admin, with the one right that lets it post and nothing else."""
@@ -556,6 +597,10 @@ class ScanSetup:
         except Exception as e:  # noqa: BLE001
             log.info("after login: %s", e)
             r = "error"
+        try:
+            await self.in_places(force=True)                       # 2.50.0: the adult and private groups too
+        except Exception as e:  # noqa: BLE001
+            log.info("after login places: %s", e)
         waiting = len(await asyncio.to_thread(self.candidates, 500))
         text = {"ok": "📦 חשבון הסריקה כבר נמצא במחסן.", "joined": "📦 חשבון הסריקה נכנס למחסן.",
                 "none": "📦 עוד אין מחסן מחובר, אז חשבון הסריקה ייכנס אליו כשיהיה.",
@@ -575,6 +620,10 @@ class ScanSetup:
             try:
                 if self.on() and self.ready():
                     await self.in_vault()
+                    try:
+                        await self.in_places()                    # 2.50.0
+                    except Exception as e:  # noqa: BLE001
+                        log.info("scan places: %s", e)
                     await self.round()
             except asyncio.CancelledError:
                 raise

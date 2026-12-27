@@ -403,6 +403,7 @@ class TitlePosts(StreamMixin, LayoutMixin):
             r = await tg.call(method, chat_id=chat_id, **p) or {}
             self._gap_ok(key)
             self._sent_by(who, n)
+            self._note_sent(chat_id, method, r, who)
             return r
         except TGError as e:
             if e.code == 429 and e.retry_after and e.retry_after <= 300:   # exactly as long as asked (no fixed sleep)
@@ -410,6 +411,7 @@ class TitlePosts(StreamMixin, LayoutMixin):
                 await asyncio.sleep(e.retry_after + 0.5)
                 r = await tg.call(method, chat_id=chat_id, **p) or {}
                 self._sent_by(who, n)
+                self._note_sent(chat_id, method, r, who)
                 return r
             if who and e.code in (400, 403):                    # a helper that can't send here: the main bot does it
                 self.hub.helpers.forget(who, chat_id)
@@ -417,8 +419,21 @@ class TitlePosts(StreamMixin, LayoutMixin):
                 await self._pace(chat_id, 0)
                 r = await self.hub.tg.call(method, chat_id=chat_id, **p) or {}
                 self._sent_by(0, n)
+                self._note_sent(chat_id, method, r, 0)
                 return r
             raise
+
+    def _note_sent(self, chat_id: int, method: str, r, who: int) -> None:
+        """2.50.0 storage_anon: an anonymous message shows the group as its sender - who sent it is noted (only that
+        bot can edit it later)."""
+        an = getattr(self.hub, "anon", None)
+        if an is None or not an.on() or not method.startswith(("send", "copy")):
+            return
+        tag = f"helper:{who}" if who else "bot"
+        rows = r if isinstance(r, list) else [r] if isinstance(r, dict) else []
+        for x in rows:
+            if isinstance(x, dict) and x.get("message_id"):
+                an.record(chat_id, int(x["message_id"]), tag)
 
     def _sent_by(self, who: int, n: int) -> None:
         hb = getattr(self.hub, "helpers", None)
@@ -633,8 +648,16 @@ class TitlePosts(StreamMixin, LayoutMixin):
         existed = post is not None
         bj = getattr(self.hub, "botjoin", None)
         direct = (lambda s: s["src"] == "grp" and bj.member(int(s["chat_id"] or 0))) if bj is not None and bj.on() else (lambda s: False)
+        vc0 = getattr(self.hub, "vault_copy", None)
+        fwd = bool(bulk and vc0 is not None and vc0.bulk_ok(t))  # 2.50.0: an account can forward it (the post comes first)
+
+        def by_account(s) -> bool:
+            if not (fwd and s["src"] == "grp" and s.get("chat_id")):
+                return False
+            pick = getattr(vc0, "pick_account", None)
+            return bool(pick(int(s["chat_id"]))) if pick is not None else False
         can = [s for s in todo if s["file_row"] or s["id"] in in_v or s["id"] in moved or (bridge and s["src"] == "grp")
-               or direct(s)]                                  # 2.44.0: from a group the bot is in, it copies by itself
+               or direct(s) or by_account(s)]                 # 2.44.0: from a group the bot is in, it copies by itself
         if not post and not can:                       # no post until a file can go under it
             return 0
         if not post:

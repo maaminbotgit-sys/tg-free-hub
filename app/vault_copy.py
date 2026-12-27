@@ -414,6 +414,10 @@ class VaultCopy:
             return r["files"]
         t0 = time.monotonic()
         got = await self.run_batch(self.pace()["per_round"])
+        try:                                                             # 2.50.0: the adult and private groups too
+            got += await self.run_places(max(10, self.pace()["per_round"] // 2))
+        except Exception as e:  # noqa: BLE001
+            log.info("places copy: %s", e)
         v = self.hub.vault
         if got:
             mins = max(time.monotonic() - t0, 1.0) / 60
@@ -443,6 +447,9 @@ class VaultCopy:
         oc_line = oc.line() if oc is not None else ""
         if oc_line:
             lines.append(oc_line)                                # 2.49.0
+        pl = self.places_line()
+        if pl:
+            lines.append(pl)                                     # 2.50.0
         hb = getattr(self.hub, "helpers", None)
         if hb is not None and hb.stats_line():
             lines.append(hb.stats_line())                        # 2.40.4: how much each bot sent today
@@ -495,8 +502,59 @@ class VaultCopy:
     def bulk_ok(self, t: dict | None) -> bool:
         """The scanning account forwards straight into the storage (2.44.0: at ⚡ too, not only at 🚀)."""
         sp = getattr(self.hub, "speed", None)
-        return (t is not None and t.get("key") == "v" and t.get("layout") != "stream" and features.on("vault_bulk_forward")
+        key = t.get("key") if t is not None else None
+        place = key == "v" or (key in self.OWN_PLACES and features.on("fwd_all_places"))     # 2.50.0
+        return (t is not None and place and t.get("layout") != "stream" and features.on("vault_bulk_forward")
                 and sp is not None and (self.scan_ok() or self.personal_ok()))
+
+    # 2.50.0 fwd_all_places: the places whose titles never come through the main storage (adult titles go only to
+    # the adult group, restricted ones only to the private group), so the accounts forward them there directly. The
+    # genre groups take normal titles, which reach the main storage anyway; the bots copy them from there.
+    OWN_PLACES = ("a", "o")
+
+    def waiting_in(self, t: dict, n: int = 40) -> list[int]:
+        """Up to n titles that this place wants and still lacks files from a source group."""
+        posts = self.hub.vault_posts
+        rows = self.db.q_side("SELECT DISTINCT s.movie_id FROM movie_sources s JOIN movies m ON m.id=s.movie_id "
+                              "WHERE m.hidden=0 AND s.src='grp' AND NOT EXISTS (SELECT 1 FROM vp_files f WHERE f.tkey=? "
+                              "AND f.source_id=s.id) ORDER BY m.send_count DESC, m.added DESC LIMIT 3000", (t["key"],))
+        out = []
+        for r in rows:
+            if posts.wants(t, int(r["movie_id"])):
+                out.append(int(r["movie_id"]))
+                if len(out) >= n:
+                    break
+        return out
+
+    async def run_places(self, limit: int = 40) -> int:
+        """2.50.0: the accounts forward the next files straight into the adult group and the private group, each
+        title only where it belongs. -> how many files arrived."""
+        posts = getattr(self.hub, "vault_posts", None)
+        if posts is None or not features.on("fwd_all_places") or self.paused():
+            return 0
+        done = 0
+        for t in posts.targets():
+            if t["key"] not in self.OWN_PLACES or not self.bulk_ok(t) or done >= limit:
+                continue
+            for mid in await asyncio.to_thread(self.waiting_in, t, limit):
+                if done >= limit or self.paused():
+                    break
+                if posts.huge(mid):
+                    continue
+                try:
+                    n = await posts.place_title(t["key"], mid, bridge=False, bulk=True)
+                except Exception as e:  # noqa: BLE001 - the next title
+                    log.info("places copy %s %s: %s", t["key"], mid, e)
+                    continue
+                done += n
+        if done:
+            k = f"fwdplaces:{self._day()}"
+            self.db.meta_set(k, str(int(self.db.meta_get(k, "0") or 0) + done))
+        return done
+
+    def places_line(self) -> str:
+        n = int(self.db.meta_get(f"fwdplaces:{self._day()}", "0") or 0)
+        return f"🔞🔒 למבוגרים ולקבוצה הפרטית הועברו היום {n:,} קבצים ישר מהקבוצות." if n else ""
 
     @staticmethod
     def _skip_key(chat: int, acct: str = "scan") -> str:
@@ -616,6 +674,9 @@ class VaultCopy:
             if not mid:
                 continue                                  # gone from the source group: the usual way next round
             out.append((s, mid))
+            an = getattr(self.hub, "anon", None)
+            if an is not None:
+                an.record(t["chat_id"], mid, acct)            # 2.50.0: who forwarded it (anonymous messages hide it)
             if dd is None:
                 continue
             if kept:                                      # 2.49.0: its own caption came along - edited only if it must be

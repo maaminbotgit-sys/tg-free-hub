@@ -18,12 +18,12 @@ def _w(text: str, url: str) -> dict:
     return {"text": text, "web_app": {"url": url}}
 
 
-# the keyboard under the text box: five things, everything else is in "⋯ עוד"
-K_MOVIES, K_MUSIC, K_DL, K_AI, K_MORE, K_ADMIN, K_STOP = (
-    "🎬 סרטים", "🎵 מוזיקה", "⬇️ הורדות", "🤖 שאל את ה-AI", "⋯ עוד", "⚙️ ניהול", "🛑 עצירת חירום")
+# the keyboard under the text box (2.50.0): ⚙️ ניהול, 📋 המשימות שלי and ⋯ עוד - everything else is in "⋯ עוד"
+K_MOVIES, K_MUSIC, K_DL, K_AI, K_MORE, K_ADMIN, K_STOP, K_JOBS = (
+    "🎬 סרטים", "🎵 מוזיקה", "⬇️ הורדות", "🤖 שאל את ה-AI", "⋯ עוד", "⚙️ ניהול", "🛑 עצירת חירום", "📋 המשימות שלי")
 NEW_LABELS = {K_MOVIES: "movies", K_MUSIC: "music", K_DL: "download", K_AI: "ai", K_MORE: "more", K_ADMIN: "admin",
-              K_STOP: "stop"}
-KEYBOARD_VERSION = "2"
+              K_STOP: "stop", K_JOBS: "jobs"}
+KEYBOARD_VERSION = "3"
 
 HELP_TOPICS = [
     ("movies", "🎬 סרטים"), ("music", "🎵 מוזיקה"), ("dl", "⬇️ הורדות"), ("ai", "🤖 AI ומודלים"),
@@ -101,8 +101,9 @@ class HomeUI:
 
     # ------------------------------------------------------------------ keyboard
     def keyboard(self, admin: bool) -> dict:
-        rows = [[{"text": K_MOVIES}, {"text": K_MUSIC}], [{"text": K_DL}, {"text": K_AI}],
-                [{"text": K_MORE}, {"text": K_ADMIN}] if admin else [{"text": K_MORE}]]
+        """2.50.0: only ⚙️ ניהול (admins), 📋 המשימות שלי and ⋯ עוד; movies, music, downloads and the AI are in ⋯ עוד."""
+        rows = ([[{"text": K_ADMIN}, {"text": K_JOBS}], [{"text": K_MORE}]] if admin
+                else [[{"text": K_JOBS}, {"text": K_MORE}]])
         if admin and self.hub.s.phone_enabled:
             rows.append([{"text": K_STOP}])
         return {"keyboard": rows, "resize_keyboard": True, "is_persistent": True,
@@ -118,7 +119,8 @@ class HomeUI:
     async def maybe_new_keyboard(self, uid: int, chat: int) -> None:
         """Users who still have the old, long keyboard get the new one once."""
         if self.hub.db.meta_get(f"kb:{uid}", "") != KEYBOARD_VERSION:
-            await self.give_keyboard(uid, chat, "⌨️ המקלדת התחדשה: חמישה כפתורים, וכל השאר ב-⋯ עוד.")
+            await self.give_keyboard(uid, chat, "⌨️ המקלדת התחדשה: " + ("⚙️ ניהול, " if self.hub.is_admin(uid) else "")
+                                     + "📋 המשימות שלי ו-⋯ עוד. סרטים, מוזיקה, הורדות ו-AI נמצאים ב-⋯ עוד.")
 
     # ------------------------------------------------------------------ home card
     def _numbers(self) -> list[str]:
@@ -167,7 +169,12 @@ class HomeUI:
 
     async def more(self, uid: int, chat: int) -> None:
         s = self.hub.s
-        rows = [[_b("🔎 חיפוש קבצים", "hm:search"), _b("📋 המשימות שלי", "hm:jobs")],
+        if s.public_url:                                                    # 2.50.0: what left the keyboard is here
+            rows = [[_w("🎬 סרטים", s.public_url + "/movies.html"), _w("🎵 מוזיקה", s.public_url + "/music.html")]]
+        else:
+            rows = [[_b("🎬 סרטים", "hm:movies"), _b("🎵 מוזיקה", "hm:music")]]
+        rows += [[_b("⬇️ הורדה מקישור", "hm:download"), _b("🤖 שאלה ל-AI", "hm:ai")],
+                 [_b("🔎 חיפוש קבצים", "hm:search"), _b("📋 המשימות שלי", "hm:jobs")],
                 [_b("🎬 סרטון עם AI", "hm:video"), _b("💬 ההיסטוריה שלי", "hm:history")],
                 [_b("🧠 בחירת מודל", "hm:model"), _b("⚙️ איכות הורדות", "dp:open")]]
         extra = []
@@ -187,7 +194,7 @@ class HomeUI:
         if small:
             rows.append(small)
         rows.append([_b("🏠 מסך הבית", "hm:home")])
-        await self.cards.screen(chat, f"⋯ עוד\nכל מה שלא נכנס למקלדת. (גרסה {APP_VERSION})", rows)
+        await self.cards.screen(chat, f"⋯ עוד\nסרטים, מוזיקה, הורדות, AI וכל השאר. (גרסה {APP_VERSION})", rows)
 
     async def ai_hint(self, chat: int) -> None:
         await self.cards.screen(chat, "🤖 שאלה ל-AI\nפשוט כתבו את השאלה בצ'אט, ואענה. אפשר גם לשלוח קישור לסרטון, "

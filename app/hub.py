@@ -132,6 +132,8 @@ class Hub:
         self.grouplinks = GroupLinks(self)               # 2.47.0: /grouplinks
         from .orig_recap import OrigRecap
         self.origrecap = OrigRecap(self)                 # 2.49.0: the files already in the storage get their own captions
+        from .storage_anon import StorageAnon
+        self.anon = StorageAnon(self)                    # 2.50.0: 🕶 the accounts and bots anonymous in the storage
         from .storage_crew import StorageCrew
         self.crew = StorageCrew(self)                    # 2.49.0: helper bots made via BotFather, the storage rebuilt
         from .identify import Identify

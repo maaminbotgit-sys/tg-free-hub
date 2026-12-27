@@ -678,8 +678,7 @@ class Bot:
         if text in LABELS:
             self.pending.pop(uid, None)
             self.apk_ui.cancel(uid)
-            if text in OLD_LABELS:                       # still the old long keyboard: the new one comes first
-                await self.home.maybe_new_keyboard(uid, chat)
+            await self.home.maybe_new_keyboard(uid, chat)   # an older keyboard (2.50.0: any): the new one, once
             await self.label_action(uid, chat, LABELS[text], m.get("from") or {})
             await self._tidy(chat, m)
             return
@@ -743,6 +742,10 @@ class Bot:
 
     # ------------------------------------------------------------------
     def main_keyboard(self, admin: bool, apk: bool | None = None) -> dict:
+        """2.50.0: the same short keyboard everywhere (the login messages gave back the old long one)."""
+        return self.home.keyboard(admin)
+
+    def old_main_keyboard(self, admin: bool, apk: bool | None = None) -> dict:
         rows = [[{"text": BTN_MOVIES}, {"text": BTN_MUSIC}], [{"text": BTN_SEARCH}, {"text": BTN_AI}],
                 [{"text": BTN_VIDEO}, {"text": BTN_DL}], [{"text": BTN_JOBS}, {"text": BTN_HIST}]]
         rows.append([{"text": BTN_MODEL}, {"text": BTN_APK}] if (admin if apk is None else apk) else [{"text": BTN_MODEL}])

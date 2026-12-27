@@ -33,6 +33,9 @@ class CrewError(Exception):
     pass
 
 
+MAX_HELPERS = 20          # BotFather lets one account own 20 bots
+
+
 class StorageCrew:
     def __init__(self, hub):
         self.hub = hub
@@ -97,29 +100,71 @@ class StorageCrew:
             raise CrewError("לחשבון יש כבר 20 בוטים, וזה המקסימום של BotFather.")
 
     @staticmethod
-    def _admin_request(channel, user):
+    def _admin_request(channel, user, anonymous: bool = False):
         from telethon.tl.functions.channels import EditAdminRequest
         from telethon.tl.types import ChatAdminRights
         rights = ChatAdminRights(post_messages=True, edit_messages=True, delete_messages=True, pin_messages=True,
-                                 manage_topics=True, other=True)
+                                 manage_topics=True, other=True, anonymous=anonymous or None)
         return EditAdminRequest(channel=channel, user_id=user, admin_rights=rights, rank="עוזר")
 
-    async def add_to_storage(self, c, username: str) -> tuple[int, list[str]]:
-        """The new bot becomes an admin of every storage target. -> (how many, the titles where it could not)."""
+    async def add_to_storage(self, c, username: str, targets: list[dict] | None = None) -> tuple[int, list[str]]:
+        """The new bot becomes an admin of every storage target (2.50.0: or of these). -> (how many, the titles
+        where it could not)."""
         posts = getattr(self.hub, "vault_posts", None)
-        targets = posts.targets() if posts is not None else []
+        if targets is None:
+            targets = posts.targets() if posts is not None else []
         tgu = self.hub.tguser
         user = await c.get_input_entity(username)
         ok, failed = 0, []
+        an = getattr(self.hub, "anon", None)
+        anon = an is not None and an.on()                          # 2.50.0: anonymous like everyone else there
         for t in targets:
             try:
-                await c(self._admin_request(await tgu.peer(int(t["chat_id"])), user))
+                await c(self._admin_request(await tgu.peer(int(t["chat_id"])), user, anon))
                 ok += 1
             except Exception as e:  # noqa: BLE001
                 log.info("crew admin %s in %s: %s", username, t.get("key"), e)
                 failed.append(str(t.get("title") or t.get("key")))
             await self.sleep(1.5)
         return ok, failed
+
+    async def join_all(self, places: set[str] | None = None, say=None) -> dict:
+        """2.50.0: every helper bot becomes an admin of every storage place (or of these: v, o, a, m), also places
+        added after the helpers were made, such as the adult group and the genre groups. The personal account
+        does it. -> {"ok", "failed", "helpers", "places"}."""
+        tgu = self.hub.tguser
+        hb = getattr(self.hub, "helpers", None)
+        posts = getattr(self.hub, "vault_posts", None)
+        if not tgu.configured():
+            raise CrewError("צריך חשבון אישי מחובר (‎/login) כדי להכניס את העוזרים.")
+        rows = [r for r in (hb.rows() if hb is not None else []) if r.get("username")]
+        if not rows:
+            raise CrewError("אין עדיין בוטים עוזרים. קודם \"🤖 ליצור 7 בוטים עוזרים\".")
+        targets = [t for t in (posts.targets() if posts is not None else [])
+                   if places is None or self.group_of(t["key"]) in places]
+        c = await tgu.client()
+        ok, failed = 0, []
+        for i, r in enumerate(rows):
+            if say:
+                await say(f"📥 מכניס את @{r['username']} לכל המקומות… {i * 100 // len(rows)}%")
+            k, bad = await self.add_to_storage(c, r["username"], targets)
+            ok += k
+            failed += [f"@{r['username']}: {b}" for b in bad]
+            for t in targets:                                        # the helper may send there now: ask again
+                getattr(hb, "_member", {}).pop((int(r["bot_id"]), int(t["chat_id"])), None)
+        for t in targets:
+            self.db.meta_set(f"crew:joined:{t['chat_id']}", str(len(rows)))
+        return {"ok": ok, "failed": failed, "helpers": len(rows), "places": len(targets)}
+
+    def missing(self, places: set[str] | None = None) -> bool:
+        """Is there a storage place (of these) that the helpers were never put in?"""
+        hb = getattr(self.hub, "helpers", None)
+        posts = getattr(self.hub, "vault_posts", None)
+        n = len([r for r in (hb.rows() if hb is not None else []) if r.get("username")])
+        if not n or posts is None:
+            return False
+        return any(self.db.meta_get(f"crew:joined:{t['chat_id']}", "") != str(n) for t in posts.targets()
+                   if places is None or self.group_of(t["key"]) in places)
 
     async def make(self, n: int = 7, say=None) -> dict:
         """n helper bots, made by the personal account. say(text) gets the progress (in percent)."""
@@ -158,6 +203,10 @@ class StorageCrew:
                     problems.append(f"@{username}: {e}")
                     continue
                 ok, failed = await self.add_to_storage(c, username)
+                posts = getattr(self.hub, "vault_posts", None)
+                if not failed and posts is not None and hb is not None:   # 2.50.0: this helper is everywhere
+                    for t in posts.targets():
+                        self.db.meta_set(f"crew:joined:{t['chat_id']}", str(len([r for r in hb.rows() if r.get("username")])))
                 made.append(f"@{username}" + (f" (לא נוסף ל: {', '.join(failed)})" if failed else ""))
                 if failed:
                     problems.append(f"@{username} לא נוסף כמנהל ב: {', '.join(failed)}. אפשר להוסיף אותו שם ידנית.")
@@ -170,14 +219,40 @@ class StorageCrew:
         return {"made": made, "problems": problems}
 
     # ------------------------------------------------------------------ rebuild everything
-    def rebuild_all(self) -> int:
-        """Every post of every flat storage target is marked for the rebuild runners. -> how many."""
+    @staticmethod
+    def group_of(tkey: str) -> str:
+        """2.50.0: the places of the storage, as the buttons name them: v (main), o (private), a (adult), m (genres)."""
+        return "m" if tkey.startswith("m") else tkey[:1]
+
+    PLACES = {"v": "📦 המחסן הראשי", "o": "🔒 הקבוצה הפרטית", "a": "🔞 מבוגרים", "m": "🎭 ז'אנרים", "c": "📢 ערוץ המחסן"}
+
+    def places(self) -> list[dict]:
+        """Every storage place: {"g", "label", "groups", "channels", "left", "total"} (channels are not rebuilt)."""
+        posts = getattr(self.hub, "vault_posts", None)
+        out: dict[str, dict] = {}
+        for t in (posts.targets() if posts is not None else []):
+            g = self.group_of(t["key"])
+            p = out.setdefault(g, {"g": g, "label": self.PLACES.get(g, g), "groups": 0, "channels": 0, "left": 0, "total": 0})
+            if t.get("layout") == "stream":
+                p["channels"] += 1
+                continue
+            p["groups"] += 1
+            left, total = self.left(t["key"])
+            p["left"] += left
+            p["total"] += total
+        return list(out.values())
+
+    def rebuild_all(self, places: set[str] | None = None) -> int:
+        """Every post of every flat storage target (2.50.0: or only of these places: v, o, a, m) is marked for the
+        rebuild runners. -> how many."""
         posts = getattr(self.hub, "vault_posts", None)
         if posts is None:
             return 0
         n = 0
         for t in posts.targets():
             if t.get("layout") == "stream":
+                continue
+            if places is not None and self.group_of(t["key"]) not in places:
                 continue
             with self.db._lock:
                 cur = self.db.conn.execute("UPDATE vp_posts SET layout=1 WHERE tkey=? AND layout>=2", (t["key"],))
@@ -192,8 +267,9 @@ class StorageCrew:
                 pass
         return n
 
-    def left(self) -> tuple[int, int]:
-        r = self.db.one("SELECT SUM(CASE WHEN layout<2 THEN 1 ELSE 0 END) l, COUNT(*) t FROM vp_posts")
+    def left(self, tkey: str = "") -> tuple[int, int]:
+        where, args = ("WHERE tkey=?", (tkey,)) if tkey else ("", ())
+        r = self.db.one(f"SELECT SUM(CASE WHEN layout<2 THEN 1 ELSE 0 END) l, COUNT(*) t FROM vp_posts {where}", args)
         return int(r["l"] or 0), int(r["t"] or 0)
 
     # ------------------------------------------------------------------ the screen
@@ -203,27 +279,97 @@ class StorageCrew:
         left, total = self.left()
         lines = ["🤖 צוות המחסן", "",
                  f"בוטים עוזרים: {len(rows)}" + (" · " + ", ".join("@" + (r["username"] or str(r["bot_id"])) for r in rows[:8]) if rows else ""),
-                 "כל בוט מכניס בערך 20 קבצים בדקה לכל קבוצה, אז כל עוזר מוסיף עוד 20.",
+                 "כל בוט מכניס בערך 20 קבצים בדקה לכל קבוצה, אז כל עוזר מוסיף עוד 20. העוזרים נהיים מנהלים בכל המקומות: "
+                 "המחסן הראשי, הקבוצה הפרטית, המבוגרים והז'אנרים.",
                  "",
                  (f"🧱 סידור מחדש: נשארו {left:,} פוסטים מתוך {total:,}" if left else "🧱 כל הפוסטים מסודרים."),
                  "הסידור מעתיק כל כותר מחדש לפי הסדר, עם הכיתוב המקורי בלי קישורים, ומוחק את הישן."]
-        kb = [[{"text": "🤖 ליצור 7 בוטים עוזרים", "callback_data": "crew:make:7"}],
+        places = self.places()                                       # 2.50.0: each place on its own
+        for p in places:
+            if p["groups"]:
+                lines.append(f"• {p['label']}: " + (f"נשארו {p['left']:,} מתוך {p['total']:,}" if p["left"] else f"{p['total']:,} פוסטים מסודרים")
+                             + (f" ({p['groups']} קבוצות)" if p["groups"] > 1 else ""))
+            if p["channels"]:
+                lines.append(f"• {p['label']}: {p['channels']} ערוצים. בערוץ אין סידור מחדש, רק תיקון כיתובים.")
+        an = getattr(self.hub, "anon", None)
+        anon = an is not None and an.on()
+        lines += ["", "🕶 במחסן הקבצים נשלחים בשם הקבוצה (אנונימי)." if anon
+                  else "👤 במחסן רואים איזה חשבון או בוט שלח כל קובץ."]
+        each = [{"text": f"🧱 {p['label']}", "callback_data": f"crew:t:{p['g']}"} for p in places if p["groups"]]
+        more = min(7, max(0, MAX_HELPERS - len(rows)))                 # 2.50.0: more bots, up to BotFather's 20
+        kb = [[{"text": ("🤖 ליצור עוד " if rows else "🤖 ליצור ") + f"{more} בוטים עוזרים", "callback_data": f"crew:make:{more}"}]] if more else []
+        if rows:
+            kb += [[{"text": "📥 להכניס את העוזרים לכל המקומות", "callback_data": "crew:join"}]]
+        kb += [
               [{"text": "🧱 לסדר את כל המחסן מחדש", "callback_data": "crew:all"}]]
+        kb += [each[i:i + 2] for i in range(0, len(each), 2)] if len(each) > 1 else []
+        kb += [[{"text": "👤 לבטל אנונימיות" if anon else "🕶 להפוך את כולם לאנונימיים במחסן",
+                 "callback_data": "crew:unanon" if anon else "crew:anon"}]]
         return "\n".join(lines), {"inline_keyboard": kb}
 
     async def show(self, chat: int) -> None:
         text, kb = self.screen()
         await self.hub.tg.send_message(chat, text, reply_markup=kb)
 
+    async def _join_and_report(self, chat: int, places: set[str] | None) -> None:
+        tg = self.hub.tg
+        msg = await tg.send_message(chat, "📥 מכניס את הבוטים העוזרים לכל המקומות במחסן… 0%")
+        msg_id = int((msg or {}).get("message_id") or 0) if isinstance(msg, dict) else 0
+
+        async def say(text: str):
+            if msg_id:
+                try:
+                    await tg.call("editMessageText", chat_id=chat, message_id=msg_id, text=text)
+                except Exception:  # noqa: BLE001
+                    pass
+        try:
+            res = await self.join_all(places, say)
+        except CrewError as e:
+            return await say(f"❌ {e}")
+        text = (f"✅ {res['helpers']} בוטים עוזרים נכנסו כמנהלים ל-{res['places']} מקומות במחסן "
+                "(המחסן הראשי, הקבוצה הפרטית, המבוגרים והז'אנרים, מה שקיים). מעכשיו הם מסדרים גם שם.")
+        if res["failed"]:
+            text += "\n\n⚠️ לא הצליח ב:\n" + "\n".join(res["failed"][:8])
+            text += "\n\nבדרך כלל זה כי החשבון האישי לא מנהל עם הרשאה להוסיף מנהלים באותה קבוצה."
+        await say(text)
+
     async def callback(self, uid: int, chat: int, data: str, cb_id: str, mid: int | None) -> None:
         tg = self.hub.tg
         parts = data.split(":")
         act = parts[1] if len(parts) > 1 else ""
-        if act == "all":
-            n = self.rebuild_all()
+        if act in ("anon", "unanon"):                            # 2.50.0
+            an = getattr(self.hub, "anon", None)
+            if an is None:
+                return
+            await tg.call("answerCallbackQuery", callback_query_id=cb_id, text="🕶 מתחיל")
+            msg = await tg.send_message(chat, "🕶 מעדכן הרשאות במחסן… 0%")
+            msg_id = int((msg or {}).get("message_id") or 0) if isinstance(msg, dict) else 0
+
+            async def say_anon(text: str):
+                if msg_id:
+                    try:
+                        await tg.call("editMessageText", chat_id=chat, message_id=msg_id, text=text)
+                    except Exception:  # noqa: BLE001
+                        pass
+            want = act == "anon"
+            try:
+                res = await an.apply(want, say_anon)
+            except Exception as e:  # noqa: BLE001
+                return await say_anon(f"❌ {e}")
+            return await say_anon(an.report(res, want))
+        if act == "join":                                         # 2.50.0
+            await tg.call("answerCallbackQuery", callback_query_id=cb_id, text="📥 מתחיל")
+            await self._join_and_report(chat, None)
+            return
+        if act in ("all", "t"):
+            only = {parts[2]} if act == "t" and len(parts) > 2 else None   # 2.50.0: one place (v / o / a / m)
+            n = self.rebuild_all(only)
+            where = self.PLACES.get(parts[2], parts[2]) if only else "כל המחסן"
             await tg.call("answerCallbackQuery", callback_query_id=cb_id, text=f"🧱 {n:,} פוסטים בתור לסידור")
-            await tg.send_message(chat, f"🧱 {n:,} פוסטים יסודרו מחדש, לפי הסדר ועם הכיתוב המקורי. ההתקדמות ב-📣. "
-                                        "⏸ בהודעה הנעוצה עוצר את זה.")
+            await tg.send_message(chat, f"🧱 {where}: {n:,} פוסטים יסודרו מחדש, לפי הסדר ועם הכיתוב המקורי. "
+                                        "ההתקדמות ב-📣. ⏸ בהודעה הנעוצה עוצר את זה.")
+            if self.missing(only) and self.hub.tguser.configured():   # 2.50.0: the helpers go there first
+                await self._join_and_report(chat, only)
             return
         if act == "make":
             n = max(1, min(10, int(parts[2]) if len(parts) > 2 and parts[2].isdigit() else 7))

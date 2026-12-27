@@ -531,6 +531,8 @@ class Dedupe:
 
     async def _edit_caption(self, chat: int, m, new: str, bot_id: int, c, ent) -> bool:
         sender = int(getattr(m, "sender_id", 0) or 0)
+        if sender and sender == int(chat):                 # 2.50.0: an anonymous admin - the group shows as its sender
+            return await self._edit_anonymous(chat, m, new, c, ent)
         scan_id = await self._scan_id()
         if scan_id and sender == scan_id:                  # forwarded by the scanning account (🚀): it edits it, later
             self.queue_caption(chat, int(m.id), new, by="scan")
@@ -556,6 +558,41 @@ class Dedupe:
             log.info("caption edit %s/%s: %s", chat, getattr(m, "id", 0), e)
         except Exception as e:  # noqa: BLE001
             log.info("caption edit by the account %s/%s: %s", chat, getattr(m, "id", 0), e)
+        return False
+
+    async def _edit_anonymous(self, chat: int, m, new: str, c, ent) -> bool:
+        """Who sent an anonymous message is in vp_sender (noted when it was sent): that one edits it. Not noted: the
+        personal account when it is its own, else the main bot and then each helper bot try."""
+        an = getattr(self.hub, "anon", None)
+        who = an.who(chat, int(m.id)) if an is not None else ""
+        if who == "scan":
+            self.queue_caption(chat, int(m.id), new, by="scan")
+            return True
+        if who == "me" or (not who and getattr(m, "out", False)):
+            try:
+                await c.edit_message(ent, m.id, new[:1024], formatting_entities=[])
+                return True
+            except Exception as e:  # noqa: BLE001
+                log.info("anonymous caption by the account %s/%s: %s", chat, m.id, e)
+                return False
+        hb = getattr(self.hub, "helpers", None)
+        bots: list = []
+        if who.startswith("helper:") and hb is not None:
+            bots.append(hb.client(int(who.split(":", 1)[1])))
+        if who in ("", "bot"):
+            bots.append(self.hub.tg)
+        if not who and hb is not None:
+            bots += [hb.client(i) for i in sorted(hb.ids())]
+        for tg in [b for b in bots if b is not None]:
+            await self._pace_edit(chat)
+            try:
+                await tg.call("editMessageCaption", chat_id=chat, message_id=int(m.id), caption=new[:1024])
+                return True
+            except TGError as e:
+                if "not modified" in (e.description or ""):
+                    return False
+                if e.code == 429 and e.retry_after:
+                    await self.sleep(min(300, e.retry_after) + 0.5)
         return False
 
     async def _fix_from_db(self, t: dict, rows: list) -> int:

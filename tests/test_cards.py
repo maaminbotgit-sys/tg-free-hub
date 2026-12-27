@@ -16,7 +16,7 @@ from app.bot import Bot  # noqa: E402
 from app.cards import Frame, bar, about, clock  # noqa: E402
 from app.config import Settings  # noqa: E402
 from app.db import DB  # noqa: E402
-from app.home_ui import K_DL, K_MORE, K_MOVIES, fix_rows  # noqa: E402
+from app.home_ui import KEYBOARD_VERSION, K_DL, K_MORE, fix_rows  # noqa: E402
 from app.hub import Hub  # noqa: E402
 from app.jobs import Jobs, fraction  # noqa: E402
 from app.music.service import song_from_file  # noqa: E402
@@ -374,7 +374,7 @@ class FrontDoor(unittest.TestCase):
     def test_start_gives_the_short_keyboard_and_one_home_card(self):
         run(self.bot.handle(msg(2, "/start")))
         kb = [b["text"] for row in self.tg.sent[0][2]["reply_markup"]["keyboard"] for b in row]
-        self.assertEqual(kb, [K_MOVIES, "🎵 מוזיקה", K_DL, "🤖 שאל את ה-AI", K_MORE])
+        self.assertEqual(kb, ["📋 המשימות שלי", K_MORE])                       # 2.50.0: the rest is in ⋯ עוד
         self.assertIn("דנה", self.tg.sent[0][1])
         home = self.tg.sent[-1]
         self.assertIn("מסך הבית", home[1])
@@ -412,6 +412,7 @@ class FrontDoor(unittest.TestCase):
         self.assertIn("ad:login", buttons(last[2]))
 
     def test_admin_screen_is_five_topics_and_back_returns_to_the_topic(self):
+        self.hub.db.meta_set("kb:1", KEYBOARD_VERSION)                         # already has the new keyboard
         run(self.bot.handle(msg(1, "⚙️ ניהול")))
         home = self.tg.sent[-1]
         self.assertEqual([d for d in buttons(home[2]) if d.startswith("ad:t:")],
