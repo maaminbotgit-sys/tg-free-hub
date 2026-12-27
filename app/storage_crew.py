@@ -515,6 +515,32 @@ class StorageCrew:
                                "WHERE d.tkey=?", (tkey,))["c"] or 0)
 
     # ------------------------------------------------------------------ the screen
+    def load_line(self) -> str:
+        """2.51.3: the server's load now: CPU (of all cores), the bot's memory, the database, and the tasks running."""
+        import os
+        parts = []
+        try:
+            cores = os.cpu_count() or 1
+            la = os.getloadavg()[0]
+            parts.append(f"מעבד {min(100, int(la * 100 / cores))}% ({cores} ליבות)")
+        except (OSError, AttributeError):
+            pass
+        try:
+            import resource
+            parts.append(f"זיכרון הבוט {resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / 1024:,.0f}MB")
+        except Exception:  # noqa: BLE001
+            pass
+        try:
+            path = getattr(self.db, "path", "")
+            if path and path != ":memory:":
+                parts.append(f"מסד {os.path.getsize(path) / 2**20:,.0f}MB")
+        except OSError:
+            pass
+        jobs = getattr(self.hub, "jobs", None)
+        if jobs is not None and hasattr(jobs, "items"):
+            parts.append(f"משימות פעילות {sum(1 for j in jobs.items.values() if j.active)}")
+        return ("🖥 עומס עכשיו: " + " · ".join(parts)) if parts else ""
+
     def adult_ok(self, uid: int) -> bool:
         """2.51.0: the adult lines and buttons, only for the one user who sees the adult module (or the owner)."""
         rs = getattr(self.hub, "restrict", None)
@@ -553,6 +579,9 @@ class StorageCrew:
             hunt = getattr(self.hub, "adulthunt", None)
             if hunt is not None and hunt.line():
                 lines.append(hunt.line())
+        load = self.load_line()                                      # 2.51.3: how much the server is working
+        if load:
+            lines += ["", load]
         an = getattr(self.hub, "anon", None)
         anon = an is not None and an.on()
         lines += ["", "🕶 במחסן הקבצים נשלחים בשם הקבוצה (אנונימי)." if anon

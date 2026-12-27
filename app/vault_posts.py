@@ -1366,7 +1366,9 @@ class TitlePosts(StreamMixin, LayoutMixin):
             if not post:
                 return {"moved": 0}
             if self.flat(t):                                   # 2.40.3: a post per season, no replies
-                return await self._reorder_flat(t, pid)
+                res = await self._reorder_flat(t, pid)
+                self.mark_done(tkey, pid)                      # 2.51.3: sent again in order: built the current way
+                return res
             if t.get("layout") == "stream":                    # a channel: the whole block again at the end, in order
                 old = self._block_msgs(tkey, pid)
                 self._forget_block(tkey, pid)

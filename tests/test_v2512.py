@@ -77,18 +77,30 @@ class ScanGroupsTests(Base):
         self.db.x("INSERT INTO tg_groups(chat_id, title) VALUES(-1001, 'ידועה')")
         dialogs = [{"id": -1001, "title": "ידועה"}, {"id": -1002, "title": "חדשה"}, {"id": -1009, "title": "המחסן"},
                    {"id": 55, "title": "פרטי"}, {"id": -1003, "title": "עוד אחת"}]
+        dialogs.append({"id": -1004, "title": "גם בחשבון האישי"})
         sg, su, jobs = self.setup(dialogs)
         with mock.patch.object(sg, "su", return_value=su), mock.patch.object(self.hub, "jobs", jobs, create=True), \
                 mock.patch("app.features.on", side_effect=lambda k: True), \
+                mock.patch.object(sg, "personal_ids", mock.AsyncMock(return_value={-1004, -1001})), \
                 mock.patch.object(self.hub.s, "admin_ids", {777}):
             n = run(sg.round())
             again = run(sg.round())
         self.assertEqual(n, 2)
         self.assertEqual(again, 0)                                             # started before: not again
-        self.assertEqual([c.args for c in jobs.start_sync.call_args_list], [(777, "-1002"), (777, "-1003")])
+        self.assertEqual([c.args for c in jobs.start_sync.call_args_list], [(777, "-1002"), (777, "-1003")])   # not -1004
         self.assertTrue(all(c.kwargs == {"via": "scan"} for c in jobs.start_sync.call_args_list))
         with mock.patch.object(sg, "su", return_value=su), mock.patch("app.features.on", side_effect=lambda k: True):
-            self.assertIn("חבר ב-5 קבוצות", sg.line())
+            self.assertIn("חבר ב-6 קבוצות", sg.line())
+            self.assertIn("2 מהן גם בחשבון האישי", sg.line())
+
+    def test_personal_account_unreachable_nothing_new(self):
+        sg, su, jobs = self.setup([{"id": -1002, "title": "x"}])
+        with mock.patch.object(sg, "su", return_value=su), mock.patch.object(self.hub, "jobs", jobs, create=True), \
+                mock.patch("app.features.on", side_effect=lambda k: True), \
+                mock.patch.object(sg, "personal_ids", mock.AsyncMock(return_value=None)), \
+                mock.patch.object(self.hub.s, "admin_ids", {777}):
+            self.assertEqual(run(sg.round()), 0)
+        jobs.start_sync.assert_not_called()
 
     def test_off_or_no_scan_account(self):
         sg, su, jobs = self.setup([{"id": -1002, "title": "x"}])
@@ -145,6 +157,7 @@ class CaptionTests(Base):
         self.assertEqual(strip_links("Final.Analysis.1992.mkv"), "Final.Analysis.1992.mkv")
         self.assertEqual(strip_links("5.5 דירוג"), "5.5 דירוג")
         self.assertEqual(strip_links("bit.ly/abc"), "")
+        self.assertEqual(P.parse("", "רקסי המלך 《2019》 - מדובב - ISrTeLeG -")["title"], "רקסי המלך")      # other brackets
         p = P.parse("", "עובדה - עונה 2026 פרק 6")
         self.assertEqual((p["title"], p["season"], p["episode"]), ("עובדה", 2026, 6))
 

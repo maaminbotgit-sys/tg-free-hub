@@ -51,9 +51,14 @@ _EMOJI = re.compile("[\U0001F000-\U0001FAFF☀-➿⬀-⯿️‍←-⇿⌀-⏿■
 _DIGITS = {**{0x0660 + i: str(i) for i in range(10)}, **{0x06F0 + i: str(i) for i in range(10)}}
 
 
+_BRACKETS = str.maketrans({"《": "(", "》": ")", "〈": "(", "〉": ")", "「": "(", "」": ")", "『": "(", "』": ")", "【": "[",
+                           "】": "]", "〔": "(", "〕": ")", "﴾": "(", "﴿": ")"})
+
+
 def digits(s: str) -> str:
-    """bug_he_digits: Arabic-Indic and Persian digits (٢٠١٩ / ۲۰۱۹) count as ordinary digits."""
-    return (s or "").translate(_DIGITS)
+    """bug_he_digits: Arabic-Indic and Persian digits (٢٠١٩ / ۲۰۱۹) count as ordinary digits. 2.51.2: and the other
+    brackets ("רקסי המלך 《2019》") as ordinary ones."""
+    return (s or "").translate(_DIGITS).translate(_BRACKETS)
 
 
 def _strip_marks(s: str) -> str:

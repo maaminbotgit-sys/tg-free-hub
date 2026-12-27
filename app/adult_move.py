@@ -31,10 +31,16 @@ PER_ROUND = 40
 FILES = "('video','file','other')"
 
 
+SCHEMA_BACK = """
+CREATE TABLE IF NOT EXISTS adult_back(movie_id INTEGER PRIMARY KEY, at REAL NOT NULL DEFAULT 0);
+"""
+
+
 class AdultMove:
     def __init__(self, hub):
         self.hub = hub
         self.db = hub.db
+        self.db.conn.executescript(SCHEMA_BACK)
         self.lock = asyncio.Lock()
         self.state = ""
 
@@ -65,23 +71,24 @@ class AdultMove:
         return n
 
     # ------------------------------------------------------------------ 2. which titles are ready
-    def complete(self, mid: int, queue: bool = True) -> bool:
-        """Every file of the title is in the adult vault (or is a twin / sample of one that is), none waits in its queue."""
-        if queue and self.db.one("SELECT 1 FROM vp_queue WHERE tkey='a' AND movie_id=?", (mid,)):
+    def complete(self, mid: int, queue: bool = True, tkey: str = "a") -> bool:
+        """Every file of the title is in the adult vault (2.51.3: or in another place) - or is a twin / sample of one that
+        is - and none waits in its queue."""
+        if queue and self.db.one("SELECT 1 FROM vp_queue WHERE tkey=? AND movie_id=?", (tkey, mid)):
             return False
         srcs = [int(r["id"]) for r in self.db.q("SELECT id FROM movie_sources WHERE movie_id=?", (mid,))]
         if not srcs:
             return False
         q = ",".join("?" * len(srcs))
         placed = {int(r["source_id"]) for r in self.db.q(
-            f"SELECT source_id FROM vp_files WHERE tkey='a' AND source_id IN ({q})", tuple(srcs))}
+            f"SELECT source_id FROM vp_files WHERE tkey=? AND source_id IN ({q})", (tkey, *srcs))}
         if not placed:
             return False
         skip = set()
-        for tbl, extra in (("vp_twins", " AND tkey='a'"), ("sample_sources", "")):
+        for tbl, extra in (("vp_twins", " AND tkey=?"), ("sample_sources", "")):
             if self.db.one("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (tbl,)):
                 skip |= {int(r["source_id"]) for r in self.db.q(
-                    f"SELECT source_id FROM {tbl} WHERE source_id IN ({q}){extra}", tuple(srcs))}
+                    f"SELECT source_id FROM {tbl} WHERE source_id IN ({q}){extra}", (*srcs, *((tkey,) if extra else ())))}
         return all(s in placed or s in skip for s in srcs)
 
     def candidates(self, now: float | None = None, limit: int = PER_ROUND) -> list[int]:
@@ -191,8 +198,70 @@ class AdultMove:
         return {"msgs": msgs, "records": recs, "ok": ok}
 
     # ------------------------------------------------------------------ the loop
+    # ------------------------------------------------------------------ 2.51.3 adult_strict: back to the main storage
+    def wrongly_moved(self) -> list[int]:
+        """Titles in the adult group only because of an age rating (horror, crime...): no adult flag, no adult keyword."""
+        ad = self.hub.adult
+        ids = {int(r["movie_id"]) for r in self.db.q("SELECT movie_id FROM adult_moved")}
+        ids |= set(ad.adult_ids())
+        return sorted(mid for mid in ids if ad.tiers_of(mid) is None)
+
+    def send_back(self) -> int:
+        """They stop being adult and go back to the main storage (first in its queue); their copies in the adult group
+        are deleted only once they are whole in the main storage (back_round). -> how many."""
+        if not features.on("adult_strict"):
+            return 0
+        ad = self.hub.adult
+        n = 0
+        for mid in self.wrongly_moved():
+            self.db.x("DELETE FROM adult_moved WHERE movie_id=?", (mid,), mark_dirty=False)
+            ad.classify(mid)
+            if ad.is_adult(mid):
+                continue                                         # adult for another reason after all
+            self.db.x("INSERT OR IGNORE INTO adult_back(movie_id, at) VALUES(?,?)", (mid, time.time()), mark_dirty=False)
+            self.db.x("DELETE FROM vp_queue WHERE tkey='a' AND movie_id=?", (mid,), mark_dirty=False)
+            self.db.x("INSERT INTO vp_queue(tkey,movie_id,prio,added) VALUES('v',?,1,?) ON CONFLICT(tkey,movie_id) DO UPDATE "
+                      "SET prio=CASE WHEN prio>=0 THEN MAX(prio, 1) ELSE prio END", (mid, time.time()), mark_dirty=False)
+            n += 1
+        return n
+
+    async def back_round(self) -> int:
+        """Titles sent back: once whole in the main storage, their copies in the adult group go. -> how many done."""
+        posts, t = self._vault()
+        if t is None:
+            return 0
+        done = 0
+        for r in self.db.q("SELECT movie_id FROM adult_back ORDER BY at LIMIT ?", (PER_ROUND,)):
+            mid = int(r["movie_id"])
+            if self.hub.adult.is_adult(mid):
+                self.db.x("DELETE FROM adult_back WHERE movie_id=?", (mid,), mark_dirty=False)
+                continue
+            if not self.complete(mid, queue=True, tkey="v"):
+                continue
+            try:
+                _n, ok = await self._clear_target(t, mid)
+            except Exception as e:  # noqa: BLE001
+                log.info("adult back %s: %s", mid, e)
+                continue
+            if ok:
+                self.db.x("DELETE FROM adult_back WHERE movie_id=?", (mid,), mark_dirty=False)
+                done += 1
+        return done
+
     async def round(self) -> dict:
         out = {"queued": 0, "titles": 0, "msgs": 0, "records": 0}
+        if features.on("adult_strict") and self.db.meta_get("adultstrict:v1", "") != "1":
+            n = await asyncio.to_thread(self.send_back)          # 2.51.3: once, after the update
+            self.db.meta_set("adultstrict:v1", "1")
+            if n:
+                say = getattr(getattr(self.hub, "perf", None), "_say", None)
+                if say:
+                    await say(f"🔞→🎬 {n:,} כותרים היו בקבוצת המבוגרים רק בגלל דירוג גיל (אימה, פשע, מלחמה...), בלי תוכן למבוגרים. "
+                              "הם חוזרים למחסן הראשי, והעותקים שלהם בקבוצת המבוגרים יימחקו כשהם יהיו שלמים במחסן.")
+        try:
+            out["back"] = await self.back_round()
+        except Exception as e:  # noqa: BLE001
+            log.info("adult back round: %s", e)
         if not self.on() or self.lock.locked():
             return out
         async with self.lock:

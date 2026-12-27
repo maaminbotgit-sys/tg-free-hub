@@ -5,8 +5,11 @@ account is often in other groups as well. Every 6 hours the bot reads the scan a
 every one that was never read is read by the scan account (its whole history, like any group sync, in 📋 המשימות שלי),
 its videos go into the catalog, and from then on it is kept up to date like the others.
 
-Left out: the storage places themselves (main, private, adult, genres, the storage channel), groups on the blacklist,
-groups switched off as movie sources, and private chats. At most 10 new groups start a round, one is read at a time
+Left out: groups the personal account is in (2.51.3: they are its own to scan), the storage places themselves (main,
+private, adult, genres, the storage channel), groups on the blacklist, groups switched off as movie sources, and
+private chats. Nothing is sent twice: the catalog knows a file it already has (the same file in another group), and the
+storage never gets a twin of what is already under the title; a title that gets a file it did not have yet is sent
+again in order, with all its earlier files (quality_order). At most 10 new groups start a round, one is read at a time
 (the sync queue), so the account is never asked for much at once.
 """
 from __future__ import annotations
@@ -73,12 +76,31 @@ class ScanGroups:
     def known(self) -> set[int]:
         return {int(r["chat_id"]) for r in self.db.q("SELECT chat_id FROM tg_groups")} if self._has("tg_groups") else set()
 
+    async def personal_ids(self) -> set[int] | None:
+        """2.51.3: the groups and channels the personal account is in. None: it could not be asked (then nothing new
+        is read this round, so a group of the personal account is never taken by mistake)."""
+        tgu = getattr(self.hub, "tguser", None)
+        if tgu is None or not tgu.configured():
+            return set()
+        try:
+            src = getattr(self.hub, "sources", None)
+            dl = await src.dialogs() if src is not None and hasattr(src, "dialogs") else await tgu.list_groups(limit=SCAN_DIALOGS,
+                                                                                                                 scan=SCAN_DIALOGS)
+        except Exception as e:  # noqa: BLE001
+            log.info("personal dialogs: %s", e)
+            return None
+        return {int(d["id"]) for d in dl}
+
     async def new_groups(self) -> list[dict]:
-        """The scan account's groups and channels that were never read."""
+        """The scan account's groups and channels that were never read and that the personal account is not in."""
         su = self.su()
         dl = await su.list_groups(limit=SCAN_DIALOGS, scan=SCAN_DIALOGS)
-        skip, known = self.skip(), self.known()
+        mine = await self.personal_ids()
+        if mine is None:
+            return []
+        skip, known = self.skip() | mine, self.known()
         out = [d for d in dl if int(d["id"]) < 0 and int(d["id"]) not in skip and int(d["id"]) not in known]
+        self.db.meta_set("scangroups:mine", str(sum(1 for d in dl if int(d["id"]) in mine)))
         self.last = {"groups": len(dl), "new": len(out), "at": time.time()}
         self.db.meta_set("scangroups:last", f"{len(dl)}:{len(out)}:{int(time.time())}")
         return out
@@ -131,5 +153,6 @@ class ScanGroups:
         total = int(self.db.meta_get("scangroups:total", "0") or 0)
         if len(v) < 2:
             return "👥 קבוצות של חשבון הסריקה: נבדק בקרוב"
-        return (f"👥 חשבון הסריקה חבר ב-{int(v[0]):,} קבוצות וערוצים · {int(v[1]):,} עוד לא נקראו · "
-                f"נכנסו לסריקה עד עכשיו: {total:,} (עד {PER_ROUND} בכל 6 שעות)")
+        mine = int(self.db.meta_get("scangroups:mine", "0") or 0)
+        return (f"👥 חשבון הסריקה חבר ב-{int(v[0]):,} קבוצות וערוצים · {mine:,} מהן גם בחשבון האישי (הוא סורק אותן) · "
+                f"{int(v[1]):,} רק שלו ועוד לא נקראו · נכנסו לסריקה עד עכשיו: {total:,} (עד {PER_ROUND} בכל 6 שעות)")

@@ -127,7 +127,31 @@ class Groups2:
         job.title = (g.get("title") or str(chat_id)) + " · סריקה מלאה"
         return job
 
+    async def _readers(self, chat_id: int) -> list[tuple[str, object, object, object]]:
+        """2.51.3: the accounts that can read this group now: (name, account, client, peer) - the scan account and the
+        personal one."""
+        out = []
+        cands = []
+        if features.on("scan_account") and self.scan_user.configured():
+            cands.append(("scan", self.scan_user))
+        if self.hub.tguser.configured():
+            cands.append(("me", self.hub.tguser))
+        for name, tgu in cands:
+            try:
+                c = await tgu.client()
+                ent = await tgu.peer(chat_id)
+                await c.get_messages(ent, limit=1)                # it is in the group and may read it
+            except Exception as e:  # noqa: BLE001
+                log.info("full scan reader %s in %s: %s", name, chat_id, e)
+                continue
+            out.append((name, tgu, c, ent))
+        return out
+
     async def _do_fullscan(self, job, chat_id: int) -> None:
+        if features.on("fullscan_both"):
+            readers = await self._readers(chat_id)
+            if len(readers) > 1:
+                return await self._do_fullscan_split(job, chat_id, readers)
         from .tguser.history import flood_seconds, is_transient, normalize_message
         tgu = self.scanner()
         c = await tgu.client()
@@ -176,6 +200,108 @@ class Groups2:
         job.detail = "מעדכן את הקטלוג…"
         built = await self.hub.movies.build_async(full=bool(added)) or {}
         job.result = f"✅ סריקה מלאה הסתיימה: {done:,} קבצים · {built.get('new_titles', 0):,} כותרים חדשים"
+        v = getattr(self.hub, "vault", None)
+        if v is not None and v.ready():
+            await v.news(f"📋 {job.title}\n{job.result}")
+
+    SPLIT_CHUNKS = 24
+
+    async def _do_fullscan_split(self, job, chat_id: int, readers: list) -> None:
+        """2.51.3 fullscan_both: the group's whole history in parts (message id ranges); both accounts take the next part
+        that is left, at the same time, so they share the work whatever each one's pace is. Every part keeps where it
+        got to (meta), so a stop or a restart goes on from there, by whichever account is there."""
+        import json as _json
+        from .tguser.history import flood_seconds, is_transient, normalize_message
+        if not tgstore.group(self.db, chat_id):
+            tgstore.upsert_group(self.db, chat_id, "", "")
+        counts = await self.refresh_counts(chat_id)
+        total = int(counts.get("video", 0)) + int(counts.get("doc", 0))
+        key = f"fullscan:{chat_id}:split"
+        try:
+            plan = _json.loads(self.db.meta_get(key, "") or "{}")
+        except ValueError:
+            plan = {}
+        if not plan.get("cuts"):
+            top_msgs = await readers[0][2].get_messages(readers[0][3], limit=1)
+            top = int(top_msgs[0].id) if top_msgs else 0
+            step = max(1, top // self.SPLIT_CHUNKS + 1)
+            plan = {"top": top, "cuts": [[lo, min(lo + step, top + 1)] for lo in range(0, top + 1, step)]}
+            self.db.meta_set(key, _json.dumps(plan))
+        try:
+            from telethon.tl.types import InputMessagesFilterDocument, InputMessagesFilterVideo
+            filters = [("video", InputMessagesFilterVideo), ("doc", InputMessagesFilterDocument)]
+        except ImportError:
+            filters = [("all", None)]
+        parts = [(i, lo, hi, tag, flt) for i, (lo, hi) in enumerate(plan["cuts"]) for tag, flt in filters]
+        todo = [p for p in parts if self.db.meta_get(f"fullscan:{chat_id}:p:{p[0]}:{p[3]}", "") != "done"]
+        queue: asyncio.Queue = asyncio.Queue()
+        for p in todo:
+            queue.put_nowait(p)
+        stat = {"done": int(self.db.meta_get(f"fullscan:{chat_id}:n", "0") or 0), "added": 0}
+        per = {name: 0 for name, *_ in readers}
+        names = {"me": "👤 החשבון האישי", "scan": "🧑‍💻 חשבון הסריקה"}
+        left_parts = [len(todo)]
+
+        def show():
+            job.detail = ((f"נסרקו {stat['done']:,}/{total:,} קבצים" if total else f"נסרקו {stat['done']:,} קבצים")
+                          + f" · נשארו {left_parts[0]} חלקים · " + " · ".join(f"{names.get(n, n)} {k:,}" for n, k in per.items()))
+
+        async def worker(name, c, ent):
+            while True:
+                try:
+                    i, lo, hi, tag, flt = queue.get_nowait()
+                except asyncio.QueueEmpty:
+                    return
+                mark = f"fullscan:{chat_id}:p:{i}:{tag}"
+                # a part is the ids lo .. hi-1: Telegram gives ids above offset_id and below max_id
+                start = max(int(self.db.meta_get(mark, "0") or 0) if self.db.meta_get(mark, "") not in ("", "done") else 0, lo - 1, 0)
+                batch: list = []
+                tries = 0
+                while True:
+                    try:
+                        kw = {"filter": flt()} if flt is not None else {}
+                        async for m in c.iter_messages(ent, reverse=True, offset_id=start, max_id=hi, wait_time=0, **kw):
+                            batch.append(normalize_message(m, chat_id))
+                            if len(batch) >= 200:
+                                stat["added"] += tgstore.upsert_media(self.db, chat_id, batch)
+                                start = max(x.id for x in batch)
+                                stat["done"] += len(batch)
+                                per[name] += len(batch)
+                                batch.clear()
+                                self.db.meta_set(mark, str(start))
+                                self.db.meta_set(f"fullscan:{chat_id}:n", str(stat["done"]))
+                                show()
+                        break
+                    except asyncio.CancelledError:
+                        raise
+                    except Exception as e:  # noqa: BLE001
+                        wait = flood_seconds(e)
+                        tries += 1
+                        if (wait is None and not is_transient(e)) or tries > 5:
+                            log.info("full scan part %s by %s: %s", i, name, e)
+                            queue.put_nowait((i, lo, hi, tag, flt))    # the other account takes this part
+                            if batch:
+                                stat["added"] += tgstore.upsert_media(self.db, chat_id, batch)
+                            return
+                        await asyncio.sleep(min(wait or 10, 300) + 1)
+                if batch:
+                    stat["added"] += tgstore.upsert_media(self.db, chat_id, batch)
+                    stat["done"] += len(batch)
+                    per[name] += len(batch)
+                self.db.meta_set(mark, "done")
+                self.db.meta_set(f"fullscan:{chat_id}:n", str(stat["done"]))
+                left_parts[0] = sum(1 for p in parts if self.db.meta_get(f"fullscan:{chat_id}:p:{p[0]}:{p[3]}", "") != "done")
+                show()
+        show()
+        await asyncio.gather(*(worker(name, c, ent) for name, _tgu, c, ent in readers))
+        left = [p for p in parts if self.db.meta_get(f"fullscan:{chat_id}:p:{p[0]}:{p[3]}", "") != "done"]
+        if left:
+            raise RuntimeError(f"נשארו {len(left)} חלקים שאף חשבון לא הצליח לקרוא. אפשר להפעיל שוב, והסריקה תמשיך מאיפה שעצרה.")
+        self.db.meta_set(f"fullscan:{chat_id}:complete", "1")
+        job.detail = "מעדכן את הקטלוג…"
+        built = await self.hub.movies.build_async(full=bool(stat["added"])) or {}
+        job.result = (f"✅ סריקה מלאה הסתיימה: {stat['done']:,} קבצים · {built.get('new_titles', 0):,} כותרים חדשים\n"
+                      + " · ".join(f"{names.get(n, n)} סרק {k:,}" for n, k in per.items()))
         v = getattr(self.hub, "vault", None)
         if v is not None and v.ready():
             await v.news(f"📋 {job.title}\n{job.result}")

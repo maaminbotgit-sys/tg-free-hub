@@ -416,7 +416,9 @@ class AdultDataTests(unittest.TestCase):
         self.assertEqual((rows[100]["by_flag"], rows[100]["by_cert"]), (1, 1))
         self.assertEqual(rows[200]["tiers"], "")
         mid, _ = add_title(hub.db, "B", tmdb_id=200)
-        self.assertTrue(ad.classify(mid))
+        self.assertFalse(ad.classify(mid))                                 # 2.51.3 adult_strict: an age rating alone is not adult
+        with mock.patch("app.features.on", side_effect=lambda k: k != "adult_strict"):
+            self.assertTrue(ad.classify(mid))                              # without it: as before
         gs = {r["genre"] for r in hub.db.q("SELECT genre FROM movie_genres WHERE movie_id=?", (mid,))}
         self.assertEqual(gs & set(G.ADULT_IDS), {G.ADULT_PARENT})          # the parent, no category
 

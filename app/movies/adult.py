@@ -26,6 +26,11 @@ from .adult_seed import NEVER, SEED
 
 log = logging.getLogger("movies.adult")
 
+
+def _strict() -> bool:
+    from .. import features
+    return features.on("adult_strict")
+
 TIERS = ["core", "nude", "acts", "industry", "fetish", "relations"]      # the order 91011-91016
 TIER_ID = dict(G.ADULT_TIERS)
 ID_TIER = {v: k for k, v in TIER_ID.items()}
@@ -441,9 +446,13 @@ class Adult:
             return None
         found: list[str] | None = None
         if m["type"] == "movie":
-            r = self.db.one("SELECT tiers FROM adult_titles WHERE tmdb_id=? AND kind='movie'", (m["tmdb_id"],))
+            r = self.db.one("SELECT tiers, by_flag FROM adult_titles WHERE tmdb_id=? AND kind='movie'", (m["tmdb_id"],))
             if r is not None:
                 found = _split(r["tiers"])
+                if not found and not r["by_flag"] and _strict():
+                    # 2.51.3 adult_strict: an age rating alone (18 / R) is not adult content: horror, crime and war
+                    # films have it too. Adult = TMDB's adult flag or an adult keyword (a category).
+                    found = None
         kwmap = self._kw_tiers() if kwmap is None else kwmap
         try:
             kws = [int(k) for k in json.loads(m["kw_ids"] or "[]")]

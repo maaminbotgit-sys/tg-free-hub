@@ -93,7 +93,8 @@ class AdultHunt:
     # ------------------------------------------------------------------ 1. which titles
     def missing(self, limit: int = 0) -> list[dict]:
         """TMDB adult titles without a file in the catalog, the most popular first."""
-        rows = self.db.q("SELECT a.tmdb_id, a.title, a.orig_title, a.year FROM adult_titles a WHERE a.kind='movie' AND NOT EXISTS "
+        strict = " AND (a.tiers!='' OR a.by_flag=1)" if features.on("adult_strict") else ""     # 2.51.3: not the age rating alone
+        rows = self.db.q("SELECT a.tmdb_id, a.title, a.orig_title, a.year FROM adult_titles a WHERE a.kind='movie'" + strict + " AND NOT EXISTS "
                          "(SELECT 1 FROM movies m JOIN movie_sources s ON s.movie_id=m.id WHERE m.tmdb_id=a.tmdb_id AND m.type='movie') "
                          "ORDER BY a.popularity DESC" + (f" LIMIT {int(limit)}" if limit else ""))
         return [dict(r) for r in rows]
@@ -114,9 +115,7 @@ class AdultHunt:
         cert = ad.cert()
         for tier in TIERS:
             kw = ad.keyword_ids(tier)
-            for s in (1, 2, 4, 3):
-                if s == 3 and tier != TIERS[0]:
-                    continue                                       # the certification alone is the same for every category
+            for s in (1, 2, 4):                                    # 2.51.3: not the age rating alone (3): that is not adult
                 key = f"ahunt:page:{tier}:{s}"
                 at = self.db.meta_get(key, "0")
                 if at == "end":

@@ -142,7 +142,8 @@ class Jobs:
         self.hub = hub
         self.s = hub.s
         self.tg = hub.tg
-        self.sem = asyncio.Semaphore(1)
+        # 2.51.3 parallel_jobs: a strong server runs heavy jobs (downloads, clips) side by side; 1 as before when off
+        self.sem = asyncio.Semaphore(max(1, int(features.cfg("parallel_jobs", "heavy", 3) or 3)) if features.on("parallel_jobs") else 1)
         self.lanes: dict[str, asyncio.Semaphore] = {}   # background lanes (group scans, movie catalog): one at a time each
         self._lane_size: dict[str, int] = {}
         self.items: dict[int, Job] = {}
@@ -267,7 +268,10 @@ class Jobs:
         same = self.active("sync", str(ref))
         if same:
             return same
-        return self._start("sync", uid, str(ref), lambda j, d: self._do_sync(j, ref, via), heavy=False, lane="sync")
+        # 2.51.3 parallel_jobs: each account has its own queue, so the personal account and the scan account each read a
+        # group at the same time (one account reading two groups at once only gets slowed down by Telegram)
+        lane = "sync:scan" if via == "scan" and features.on("parallel_jobs") else "sync"
+        return self._start("sync", uid, str(ref), lambda j, d: self._do_sync(j, ref, via), heavy=False, lane=lane)
 
     def start_catalog(self, uid: int, full: bool = False, scan: bool = True) -> Job:
         """Movie catalog: read file details from the scanned groups, build the catalog, add posters and genres."""
@@ -320,6 +324,8 @@ class Jobs:
         """scan_parallel (2.31.0): how many file scans run together (under the account's governor)."""
         if lane == "scan" and features.on("scan_parallel"):
             return max(1, min(8, int(features.cfg("scan_parallel", "n", 3) or 3)))
+        if lane.startswith("task:") and features.on("parallel_jobs"):
+            return 1                                   # each kind of task one at a time, every kind side by side
         return 1
 
     def _lane(self, lane: str) -> asyncio.Semaphore:
