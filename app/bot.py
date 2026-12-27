@@ -1348,6 +1348,8 @@ class Bot:
             await self.admin.a_groups(uid, chat, "")
         elif cmd == "/grouplinks":                                    # 2.47.0: a link to every scanned group / channel
             await self.hub.grouplinks.send(chat)
+        elif cmd == "/botlinks":                                      # 2.51.0: the groups the bot is admin / member of
+            await self.hub.botlinks.send(chat, fresh=rest.strip().lower() == "fresh")
         elif cmd == "/crew":                                          # 2.49.0: helper bots and the whole rebuild
             await self.hub.crew.show(chat)
         elif cmd == "/sources":                                       # content_sources

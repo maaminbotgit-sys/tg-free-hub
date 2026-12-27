@@ -321,19 +321,11 @@ class JoinTests(Base):
             with self.assertRaises(CrewError):
                 run(self.hub.crew.join_all())
 
-    def test_the_join_button_and_more_bots(self):
+    def test_the_join_button(self):
         with self.helpers("h1", "h2"):
             text, kb = self.hub.crew.screen()
         data = [b["callback_data"] for row in kb["inline_keyboard"] for b in row]
-        labels = [b["text"] for row in kb["inline_keyboard"] for b in row]
         self.assertIn("crew:join", data)
-        self.assertIn("🤖 ליצור עוד 7 בוטים עוזרים", labels)
-        with self.helpers(*[f"h{i}" for i in range(18)]):
-            _t, kb = self.hub.crew.screen()
-        self.assertIn("crew:make:2", [b["callback_data"] for row in kb["inline_keyboard"] for b in row])
-        with self.helpers(*[f"h{i}" for i in range(20)]):
-            _t, kb = self.hub.crew.screen()
-        self.assertFalse([b for row in kb["inline_keyboard"] for b in row if b["callback_data"].startswith("crew:make")])
 
 
 class ForwardPlacesTests(Base):

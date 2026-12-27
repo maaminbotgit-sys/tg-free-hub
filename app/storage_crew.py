@@ -33,7 +33,18 @@ class CrewError(Exception):
     pass
 
 
-MAX_HELPERS = 20          # BotFather lets one account own 20 bots
+PER_ACCOUNT = 20          # BotFather lets one account own 20 bots
+LONG_WAIT = 6 * 3600      # 2.51.0: the longest single wait for BotFather; then it asks again
+NAP = 30                  # the wait is slept in steps of this, so ⏹ stops it soon
+ACCOUNTS = {"me": "👤 החשבון האישי", "scan": "🧑‍💻 חשבון הסריקה"}
+
+
+class BotWait(Exception):
+    """BotFather: wait this many seconds before the next bot."""
+
+    def __init__(self, text: str, seconds: int):
+        super().__init__(text)
+        self.seconds = int(seconds)
 
 
 class StorageCrew:
@@ -42,6 +53,9 @@ class StorageCrew:
         self.db = hub.db
         self.sleep = asyncio.sleep
         self.busy = False
+        self.last_skipped = {"done": 0, "adult": 0}
+        self._stop = False
+        self._task = None
 
     @staticmethod
     def on() -> bool:
@@ -95,9 +109,14 @@ class StorageCrew:
         low = text.lower()
         if "too many attempts" in low or "try again in" in low:
             m = WAIT.search(text)
-            raise CrewError("BotFather ביקש לחכות" + (f" {int(m.group(1)) // 60 + 1} דקות" if m else "") + " לפני הבוט הבא.")
+            secs = int(m.group(1)) if m else 600
+            e = CrewError(f"BotFather ביקש לחכות {secs // 60 + 1} דקות לפני הבוט הבא.")
+            e.wait = BotWait(str(e), secs)                       # 2.51.0: how long, for the make-all run
+            raise e
         if "can't add more than" in low or "20 bots" in low:
-            raise CrewError("לחשבון יש כבר 20 בוטים, וזה המקסימום של BotFather.")
+            e = CrewError("לחשבון יש כבר 20 בוטים, וזה המקסימום של BotFather.")
+            e.limit = True
+            raise e
 
     @staticmethod
     def _admin_request(channel, user, anonymous: bool = False):
@@ -166,57 +185,193 @@ class StorageCrew:
         return any(self.db.meta_get(f"crew:joined:{t['chat_id']}", "") != str(n) for t in posts.targets()
                    if places is None or self.group_of(t["key"]) in places)
 
-    async def make(self, n: int = 7, say=None) -> dict:
-        """n helper bots, made by the personal account. say(text) gets the progress (in percent)."""
+    # ------------------------------------------------------------------ 2.51.0: both accounts
+    def accounts(self) -> list[tuple[str, object]]:
+        """The accounts that can talk to BotFather: the personal one and the scan one (each owns up to 20 bots)."""
+        out = []
+        tgu = getattr(self.hub, "tguser", None)
+        if tgu is not None and tgu.configured():
+            out.append(("me", tgu))
+        g2 = getattr(self.hub, "g2", None)
+        su = getattr(g2, "scan_user", None) if g2 is not None else None
+        if su is not None and features.on("scan_account") and su.configured():
+            out.append(("scan", su))
+        return out
+
+    def full(self, acct: str) -> bool:
+        return self.db.meta_get(f"crew:full:{acct}", "") == "1"
+
+    def made_by(self, acct: str) -> int:
+        return int(self.db.meta_get(f"crew:made:{acct}", "0") or 0)
+
+    async def _nap(self, secs: float) -> bool:
+        """Waits, in short steps. -> False when ⏹ stopped it."""
+        left = float(secs)
+        while left > 0:
+            if self._stop:
+                return False
+            step = min(NAP, left)
+            await self.sleep(step)
+            left -= step
+        return not self._stop
+
+    async def make(self, n: int = 7, say=None, keep_going: bool = False) -> dict:
+        """n helper bots (0: as many as BotFather allows), made by the personal account and then by the scan account,
+        20 at most each. keep_going: when BotFather asks to wait, it waits and goes on by itself. say(text) gets the
+        progress. Every new bot becomes an admin of every storage place (by the personal account when it is there)."""
         if self.busy:
             raise CrewError("כבר יוצר בוטים. חכה שיסתיים.")
-        tgu = self.hub.tguser
-        if not tgu.configured():
-            raise CrewError("צריך חשבון אישי מחובר (‎/login) כדי לדבר עם BotFather.")
+        accts = [a for a in self.accounts() if not self.full(a[0])]
+        if not self.accounts():
+            raise CrewError("צריך חשבון מחובר כדי לדבר עם BotFather: החשבון האישי (‎/login) או חשבון הסריקה (‎/scanlogin).")
+        if not accts:
+            raise CrewError("לשני החשבונות יש כבר 20 בוטים כל אחד, וזה המקסימום של BotFather.")
         hb = getattr(self.hub, "helpers", None)
         if hb is None:
             raise CrewError("אין בבוט את התכונה של בוטים עוזרים.")
-        self.busy = True
+        self.busy, self._stop = True, False
         made: list[str] = []
         problems: list[str] = []
         try:
-            c = await tgu.client()
-            bf = await c.get_input_entity("BotFather")
+            tgu = self.hub.tguser
+            admin_c = await tgu.client() if tgu.configured() else None
             main = await self._main()
-            have = len(hb.rows(enabled_only=False))
-            for i in range(n):
-                k = have + i + 1
-                if say is not None:
-                    await say(f"🤖 יוצר בוט עוזר {i + 1} מתוך {n}… {int(i * 100 / n)}%")
-                name, usernames = self.names(main, k)
-                try:
-                    token, username = await self._newbot(c, bf, name, usernames)
-                except CrewError as e:
-                    problems.append(str(e))
-                    break                                          # BotFather said stop: the rest another time
-                except asyncio.TimeoutError:
-                    problems.append("BotFather לא ענה בזמן.")
+            for acct, user in accts:
+                if (n and len(made) >= n) or self._stop:
                     break
+                who = ACCOUNTS[acct]
                 try:
-                    await hb.add(token)
+                    c = await user.client()
+                    bf = await c.get_input_entity("BotFather")
                 except Exception as e:  # noqa: BLE001
-                    problems.append(f"@{username}: {e}")
+                    problems.append(f"{who}: לא הצליח לפתוח את BotFather ({e}).")
                     continue
-                ok, failed = await self.add_to_storage(c, username)
-                posts = getattr(self.hub, "vault_posts", None)
-                if not failed and posts is not None and hb is not None:   # 2.50.0: this helper is everywhere
-                    for t in posts.targets():
-                        self.db.meta_set(f"crew:joined:{t['chat_id']}", str(len([r for r in hb.rows() if r.get("username")])))
-                made.append(f"@{username}" + (f" (לא נוסף ל: {', '.join(failed)})" if failed else ""))
-                if failed:
-                    problems.append(f"@{username} לא נוסף כמנהל ב: {', '.join(failed)}. אפשר להוסיף אותו שם ידנית.")
-                if i + 1 < n:
+                bad = 0
+                while (not n or len(made) < n) and not self._stop and bad < 3:
+                    k = len(hb.rows(enabled_only=False)) + 1
+                    if say is not None:
+                        await say(f"🤖 {who} יוצר בוט עוזר {len(made) + 1}" + (f" מתוך {n}" if n else "") + "…"
+                                  + (f" {int(len(made) * 100 / n)}%" if n else f" (נוצרו עד עכשיו {len(made)})"))
+                    name, usernames = self.names(main, k)
+                    try:
+                        token, username = await self._newbot(c, bf, name, usernames)
+                    except CrewError as e:
+                        if getattr(e, "limit", False):
+                            self.db.meta_set(f"crew:full:{acct}", "1")
+                            problems.append(f"{who}: יש לו כבר 20 בוטים, המקסימום של BotFather.")
+                            break                                  # the next account
+                        w = getattr(e, "wait", None)
+                        if w is not None and keep_going:
+                            secs = min(w.seconds + 5, LONG_WAIT)
+                            at = time.time() + secs
+                            self.db.meta_set("crew:resume_at", str(int(at)))
+                            if say is not None:
+                                await say(f"⏳ BotFather ביקש מ{who} לחכות {secs // 60 + 1} דקות. נוצרו עד עכשיו {len(made)}. "
+                                          f"ממשיך לבד ב-{time.strftime('%H:%M', time.localtime(at))}.")
+                            if not await self._nap(secs):
+                                break
+                            continue
+                        problems.append(f"{who}: {e}")
+                        break                                      # BotFather said stop: the next account
+                    except asyncio.TimeoutError:
+                        problems.append(f"{who}: BotFather לא ענה בזמן.")
+                        break
+                    try:
+                        await hb.add(token)
+                    except Exception as e:  # noqa: BLE001
+                        problems.append(f"@{username}: {e}")
+                        bad += 1
+                        continue
+                    bad = 0
+                    self.db.meta_set(f"crew:made:{acct}", str(self.made_by(acct) + 1))
+                    ok, failed = await self.add_to_storage(admin_c or c, username)
+                    posts = getattr(self.hub, "vault_posts", None)
+                    if not failed and posts is not None:           # 2.50.0: this helper is everywhere
+                        for t in posts.targets():
+                            self.db.meta_set(f"crew:joined:{t['chat_id']}", str(len([r for r in hb.rows() if r.get("username")])))
+                    made.append(f"@{username}" + (f" (לא נוסף ל: {', '.join(failed)})" if failed else ""))
+                    if failed:
+                        problems.append(f"@{username} לא נוסף כמנהל ב: {', '.join(failed)}. אפשר להוסיף אותו שם ידנית.")
                     await self.sleep(GAP)
         finally:
             self.busy = False
+            self.db.meta_set("crew:resume_at", "")
         if made and not features.on("helper_bots") and getattr(features, "_current", None) is not None:
             features._current.set_state("helper_bots", "on")
         return {"made": made, "problems": problems}
+
+    # ------------------------------------------------------------------ 2.51.0: as many as possible, in the background
+    def running(self) -> bool:
+        return bool(self.db.meta_get("crew:max", ""))
+
+    def start_max(self, chat: int) -> bool:
+        """The make-all run, in the background (it can take hours: BotFather makes you wait between bots)."""
+        if self.busy or (self._task is not None and not self._task.done()):
+            return False
+        for a in ACCOUNTS:                                         # pressed again: BotFather is asked again
+            self.db.meta_set(f"crew:full:{a}", "")
+        self.db.meta_set("crew:max", str(int(chat)))
+        self._task = asyncio.get_running_loop().create_task(self._run_max(int(chat)))
+        return True
+
+    def stop_max(self) -> None:
+        self._stop = True
+        self.db.meta_set("crew:max", "")
+
+    async def _run_max(self, chat: int, resumed: bool = False) -> None:
+        tg = self.hub.tg
+        msg = await tg.send_message(chat, ("🔁 ממשיך ליצור בוטים עוזרים אחרי הפעלה מחדש…" if resumed else
+                                           "🤖 יוצר כמה בוטים עוזרים שאפשר, דרך שני החשבונות…"))
+        msg_id = int((msg or {}).get("message_id") or 0) if isinstance(msg, dict) else 0
+
+        async def say(text: str):
+            if msg_id:
+                try:
+                    await tg.call("editMessageText", chat_id=chat, message_id=msg_id, text=text,
+                                  reply_markup={"inline_keyboard": [[{"text": "⏹ לעצור את יצירת הבוטים", "callback_data": "crew:stopmax"}]]})
+                except Exception:  # noqa: BLE001
+                    pass
+        try:
+            res = await self.make(0, say, keep_going=True)
+        except CrewError as e:
+            self.db.meta_set("crew:max", "")
+            await tg.send_message(chat, f"❌ {e}")
+            return
+        except Exception as e:  # noqa: BLE001
+            log.warning("crew max: %s", e)
+            await tg.send_message(chat, f"❌ יצירת הבוטים נעצרה: {e}")
+            return                                                 # crew:max stays: it goes on after the next start
+        stopped = self._stop
+        self.db.meta_set("crew:max", "")
+        rows = self.hub.helpers.rows() if getattr(self.hub, "helpers", None) is not None else []
+        text = (("⏹ עצרתי. " if stopped else "✅ סיימתי. ") + f"נוצרו עכשיו {len(res['made'])} בוטים עוזרים, ויש בסך הכול {len(rows)}.\n"
+                + " · ".join(f"{ACCOUNTS[a]} יצר {self.made_by(a)}" for a in ACCOUNTS))
+        if res["problems"]:
+            text += "\n\n⚠️ " + "\n⚠️ ".join(res["problems"][-6:])
+        if res["made"]:
+            text += "\n\nעכשיו: \"🧱 לסדר את כל המחסן מחדש\" ב-‎/crew."
+        if msg_id:
+            try:
+                await tg.call("editMessageText", chat_id=chat, message_id=msg_id, text=text)
+                return
+            except Exception:  # noqa: BLE001
+                pass
+        await tg.send_message(chat, text)
+
+    async def loop(self) -> None:
+        """After a restart, a make-all run that was going goes on."""
+        await self.sleep(90)
+        while True:
+            try:
+                chat = self.db.meta_get("crew:max", "")
+                if chat and not self.busy and (self._task is None or self._task.done()):
+                    self._stop = False
+                    self._task = asyncio.get_running_loop().create_task(self._run_max(int(chat), resumed=True))
+            except asyncio.CancelledError:
+                raise
+            except Exception as e:  # noqa: BLE001
+                log.info("crew loop: %s", e)
+            await self.sleep(600)
 
     # ------------------------------------------------------------------ rebuild everything
     @staticmethod
@@ -232,7 +387,7 @@ class StorageCrew:
         out: dict[str, dict] = {}
         for t in (posts.targets() if posts is not None else []):
             g = self.group_of(t["key"])
-            p = out.setdefault(g, {"g": g, "label": self.PLACES.get(g, g), "groups": 0, "channels": 0, "left": 0, "total": 0})
+            p = out.setdefault(g, {"g": g, "label": self.PLACES.get(g, g), "groups": 0, "channels": 0, "left": 0, "total": 0, "done": 0})
             if t.get("layout") == "stream":
                 p["channels"] += 1
                 continue
@@ -240,6 +395,7 @@ class StorageCrew:
             left, total = self.left(t["key"])
             p["left"] += left
             p["total"] += total
+            p["done"] += self.done(t["key"])
         return list(out.values())
 
     def rebuild_all(self, places: set[str] | None = None) -> int:
@@ -249,15 +405,33 @@ class StorageCrew:
         if posts is None:
             return 0
         n = 0
+        self.last_skipped = {"done": 0, "adult": 0}
+        moving = self._moving_adults()
         for t in posts.targets():
             if t.get("layout") == "stream":
                 continue
             if places is not None and self.group_of(t["key"]) not in places:
                 continue
+            # 2.51.0: no double work - a post built the current way (rebuilt, or new since) is left as it is, and an adult
+            # title in the main storage / private group is not rebuilt there, since it moves to the adult group anyway
+            skip_adult = moving if t["key"] in ("v", "o") else set()
             with self.db._lock:
-                cur = self.db.conn.execute("UPDATE vp_posts SET layout=1 WHERE tkey=? AND layout>=2", (t["key"],))
+                done = self.db.conn.execute("SELECT COUNT(*) FROM vp_posts p WHERE p.tkey=? AND p.layout>=2 AND EXISTS "
+                                            "(SELECT 1 FROM vp_done d WHERE d.tkey=p.tkey AND d.movie_id=p.movie_id)",
+                                            (t["key"],)).fetchone()[0]
+                ids = [r[0] for r in self.db.conn.execute(
+                    "SELECT movie_id FROM vp_posts p WHERE p.tkey=? AND p.layout>=2 AND NOT EXISTS "
+                    "(SELECT 1 FROM vp_done d WHERE d.tkey=p.tkey AND d.movie_id=p.movie_id)", (t["key"],)).fetchall()]
+                adult = [pid for pid in ids if pid in skip_adult]
+                todo = [pid for pid in ids if pid not in skip_adult]
+                for k in range(0, len(todo), 500):
+                    part = todo[k:k + 500]
+                    self.db.conn.execute(f"UPDATE vp_posts SET layout=1 WHERE tkey=? AND movie_id IN ({','.join('?' * len(part))})",
+                                         (t["key"], *part))
                 self.db.conn.commit()
-            n += cur.rowcount or 0
+            n += len(todo)
+            self.last_skipped["done"] += int(done or 0)
+            self.last_skipped["adult"] += len(adult)
         self.db.meta_set("crew:rebuild", str(time.time()))
         rl = getattr(self.hub, "relayout", None)
         if rl is not None:
@@ -267,13 +441,37 @@ class StorageCrew:
                 pass
         return n
 
+    def _moving_adults(self) -> set[int]:
+        """Adult titles that will leave the main storage and the private group (adult_move_purge with an adult group)."""
+        am = getattr(self.hub, "adultmove", None)
+        ad = getattr(self.hub, "adult", None)
+        posts = getattr(self.hub, "vault_posts", None)
+        if am is None or ad is None or not am.on() or posts is None or posts.target("a") is None:
+            return set()
+        try:
+            return set(ad.adult_ids())
+        except Exception:  # noqa: BLE001
+            return set()
+
     def left(self, tkey: str = "") -> tuple[int, int]:
         where, args = ("WHERE tkey=?", (tkey,)) if tkey else ("", ())
-        r = self.db.one(f"SELECT SUM(CASE WHEN layout<2 THEN 1 ELSE 0 END) l, COUNT(*) t FROM vp_posts {where}", args)
+        r = self.db.one("SELECT SUM(CASE WHEN layout<2 AND NOT (layout=1 AND EXISTS (SELECT 1 FROM vp_done d WHERE d.tkey=p.tkey "
+                        f"AND d.movie_id=p.movie_id)) THEN 1 ELSE 0 END) l, COUNT(*) t FROM vp_posts p {where.replace('tkey', 'p.tkey')}", args)
         return int(r["l"] or 0), int(r["t"] or 0)
 
+    def done(self, tkey: str) -> int:
+        """2.51.0: posts already built the current way, which nobody rebuilds again."""
+        return int(self.db.one("SELECT COUNT(*) c FROM vp_done d JOIN vp_posts p ON p.tkey=d.tkey AND p.movie_id=d.movie_id "
+                               "WHERE d.tkey=?", (tkey,))["c"] or 0)
+
     # ------------------------------------------------------------------ the screen
-    def screen(self) -> tuple[str, dict]:
+    def adult_ok(self, uid: int) -> bool:
+        """2.51.0: the adult lines and buttons, only for the one user who sees the adult module (or the owner)."""
+        rs = getattr(self.hub, "restrict", None)
+        ad = getattr(self.hub, "adult", None)
+        return bool(uid) and ((rs is not None and rs.is_owner(uid)) or (ad is not None and ad.visible_uid(uid)))
+
+    def screen(self, uid: int = 0) -> tuple[str, dict]:
         hb = getattr(self.hub, "helpers", None)
         rows = hb.rows() if hb is not None else []
         left, total = self.left()
@@ -281,6 +479,8 @@ class StorageCrew:
                  f"בוטים עוזרים: {len(rows)}" + (" · " + ", ".join("@" + (r["username"] or str(r["bot_id"])) for r in rows[:8]) if rows else ""),
                  "כל בוט מכניס בערך 20 קבצים בדקה לכל קבוצה, אז כל עוזר מוסיף עוד 20. העוזרים נהיים מנהלים בכל המקומות: "
                  "המחסן הראשי, הקבוצה הפרטית, המבוגרים והז'אנרים.",
+                 " · ".join(f"{ACCOUNTS[a]} יצר {self.made_by(a)}" + (" (מלא, 20)" if self.full(a) else "") for a, _u in self.accounts())
+                 + (" · כל חשבון יכול ליצור עד 20 בוטים." if self.accounts() else ""),
                  "",
                  (f"🧱 סידור מחדש: נשארו {left:,} פוסטים מתוך {total:,}" if left else "🧱 כל הפוסטים מסודרים."),
                  "הסידור מעתיק כל כותר מחדש לפי הסדר, עם הכיתוב המקורי בלי קישורים, ומוחק את הישן."]
@@ -288,28 +488,104 @@ class StorageCrew:
         for p in places:
             if p["groups"]:
                 lines.append(f"• {p['label']}: " + (f"נשארו {p['left']:,} מתוך {p['total']:,}" if p["left"] else f"{p['total']:,} פוסטים מסודרים")
+                             + (f" · ✅ {p['done']:,} כבר בנויים נכון ולא ייגעו בהם שוב" if p["done"] else "")
                              + (f" ({p['groups']} קבוצות)" if p["groups"] > 1 else ""))
             if p["channels"]:
                 lines.append(f"• {p['label']}: {p['channels']} ערוצים. בערוץ אין סידור מחדש, רק תיקון כיתובים.")
+        if self.running():                                            # 2.51.0
+            at = int(self.db.meta_get("crew:resume_at", "0") or 0)
+            lines += ["", "⏳ יוצר עכשיו כמה בוטים שאפשר" + (f", ממשיך ב-{time.strftime('%H:%M', time.localtime(at))}"
+                                                             if at > time.time() else "") + "."]
+        ad = self.adult_counts() if self.adult_ok(uid) else None      # 2.51.0
+        if ad is not None:
+            lines += ["", f"🔞 בקבוצת המבוגרים: {ad['there']:,} כותרים מתוך {ad['all']:,} למבוגרים"
+                      + (f" · בתור: {ad['queued']:,}" if ad["queued"] else "")]
+            hunt = getattr(self.hub, "adulthunt", None)
+            if hunt is not None and hunt.line():
+                lines.append(hunt.line())
         an = getattr(self.hub, "anon", None)
         anon = an is not None and an.on()
         lines += ["", "🕶 במחסן הקבצים נשלחים בשם הקבוצה (אנונימי)." if anon
                   else "👤 במחסן רואים איזה חשבון או בוט שלח כל קובץ."]
         each = [{"text": f"🧱 {p['label']}", "callback_data": f"crew:t:{p['g']}"} for p in places if p["groups"]]
-        more = min(7, max(0, MAX_HELPERS - len(rows)))                 # 2.50.0: more bots, up to BotFather's 20
-        kb = [[{"text": ("🤖 ליצור עוד " if rows else "🤖 ליצור ") + f"{more} בוטים עוזרים", "callback_data": f"crew:make:{more}"}]] if more else []
+        accts = [a for a, _u in self.accounts()]                       # 2.51.0: both accounts, 20 bots each
+        open_ = [a for a in accts if not self.full(a)]
+        if self.running():
+            kb = [[{"text": "⏹ לעצור את יצירת הבוטים", "callback_data": "crew:stopmax"}]]
+        elif open_ or not accts:
+            kb = [[{"text": "🤖 ליצור כמה שאפשר", "callback_data": "crew:max"},
+                   {"text": "🤖 עוד 7" if rows else "🤖 ליצור 7", "callback_data": "crew:make:7"}]]
+        else:
+            kb = []
         if rows:
             kb += [[{"text": "📥 להכניס את העוזרים לכל המקומות", "callback_data": "crew:join"}]]
         kb += [
               [{"text": "🧱 לסדר את כל המחסן מחדש", "callback_data": "crew:all"}]]
         kb += [each[i:i + 2] for i in range(0, len(each), 2)] if len(each) > 1 else []
+        if ad is not None:
+            kb += [[{"text": "🔞 לשלוח את כל המבוגרים למבוגרים", "callback_data": "crew:adult"}]]
+            hunt = getattr(self.hub, "adulthunt", None)
+            if hunt is not None and hunt.ready():
+                kb += [[{"text": "🔎 לחפש מבוגרים מ-TMDB עכשיו", "callback_data": "crew:hunt"}]]
         kb += [[{"text": "👤 לבטל אנונימיות" if anon else "🕶 להפוך את כולם לאנונימיים במחסן",
                  "callback_data": "crew:unanon" if anon else "crew:anon"}]]
+        bl = getattr(self.hub, "botlinks", None)
+        if bl is not None:
+            kb += [[{"text": "🔗 קישורים לקבוצות של הבוט", "callback_data": "crew:links"}]]
         return "\n".join(lines), {"inline_keyboard": kb}
 
     async def show(self, chat: int) -> None:
-        text, kb = self.screen()
+        text, kb = self.screen(chat)                                 # a private chat: its id is the user's
         await self.hub.tg.send_message(chat, text, reply_markup=kb)
+
+    # ------------------------------------------------------------------ 2.51.0: 🔞 every adult title to the adult group
+    def adult_counts(self) -> dict | None:
+        posts = getattr(self.hub, "vault_posts", None)
+        ad = getattr(self.hub, "adult", None)
+        if posts is None or ad is None or not features.on("adult_module") or posts.target("a") is None:
+            return None
+        return {"all": len(ad.adult_ids()),
+                "there": int(self.db.one("SELECT COUNT(DISTINCT movie_id) c FROM vp_files WHERE tkey='a'")["c"] or 0),
+                "queued": int(self.db.one("SELECT COUNT(*) c FROM vp_queue WHERE tkey='a' AND prio>=0")["c"] or 0)}
+
+    def push_adults(self) -> int:
+        """Every adult title that is not whole in the adult group goes into its queue first (prio 1). -> how many."""
+        am = getattr(self.hub, "adultmove", None)
+        if am is not None:
+            return am.fill(force=True)
+        return 0
+
+    async def _hunt_and_report(self, chat: int) -> None:
+        tg = self.hub.tg
+        hunt = self.hub.adulthunt
+        msg = await tg.send_message(chat, "🔎 מחפש כותרים למבוגרים מ-TMDB בעברית, באנגלית ובשם שלהם בישראל…")
+        msg_id = int((msg or {}).get("message_id") or 0) if isinstance(msg, dict) else 0
+        last = [0.0]
+
+        async def say(o: dict):
+            if msg_id and time.monotonic() - last[0] > 5:
+                last[0] = time.monotonic()
+                try:
+                    await tg.call("editMessageText", chat_id=chat, message_id=msg_id,
+                                  text=f"🔎 מחפש בטלגרם… נבדקו {o['titles']} כותרים, {o['queries']} חיפושים, נמצאו {o['files']} קבצים")
+                except Exception:  # noqa: BLE001
+                    pass
+        try:
+            r = await hunt.round(say=say, force_full=True)
+        except Exception as e:  # noqa: BLE001
+            r = None
+            log.warning("hunt now: %s", e)
+        text = ("❌ החיפוש נעצר. אפשר לנסות שוב בעוד כמה דקות." if r is None else
+                f"🔎 סיימתי סבב: {r['names']} שמות חדשים מ-TMDB, {r['local']} קבצים נמצאו במה שכבר נסרק, "
+                f"{r['queries']} חיפושים בטלגרם, ובסך הכול {r['files']} קבצים חדשים בדרך לקבוצת המבוגרים.\n"
+                "החיפוש ממשיך לבד כל 20 דקות, עד 150 חיפושים ביום לכל חשבון.\n" + hunt.line())
+        if msg_id:
+            try:
+                await tg.call("editMessageText", chat_id=chat, message_id=msg_id, text=text)
+                return
+            except Exception:  # noqa: BLE001
+                pass
+        await tg.send_message(chat, text)
 
     async def _join_and_report(self, chat: int, places: set[str] | None) -> None:
         tg = self.hub.tg
@@ -357,6 +633,52 @@ class StorageCrew:
             except Exception as e:  # noqa: BLE001
                 return await say_anon(f"❌ {e}")
             return await say_anon(an.report(res, want))
+        if act == "max":                                          # 2.51.0: as many bots as possible, both accounts
+            if not self.accounts():
+                return await tg.call("answerCallbackQuery", callback_query_id=cb_id, show_alert=True,
+                                     text="צריך חשבון מחובר: ‎/login או ‎/scanlogin.")
+            ok = self.start_max(chat)
+            return await tg.call("answerCallbackQuery", callback_query_id=cb_id,
+                                 text="🤖 מתחיל. זה ממשיך לבד גם כש-BotFather מבקש לחכות." if ok else "כבר יוצר בוטים.")
+        if act == "stopmax":
+            self.stop_max()
+            return await tg.call("answerCallbackQuery", callback_query_id=cb_id, text="⏹ עוצר אחרי הבוט הנוכחי")
+        if act == "adult":                                        # 2.51.0
+            rs = getattr(self.hub, "restrict", None)
+            if rs is not None and not rs.is_owner(uid):
+                return await tg.call("answerCallbackQuery", callback_query_id=cb_id, text="רק הבעלים.")
+            if self.adult_counts() is None:
+                return await tg.call("answerCallbackQuery", callback_query_id=cb_id, show_alert=True,
+                                     text="אין קבוצת מבוגרים מוגדרת. מגדירים אותה ב-‎/adult.")
+            n = await asyncio.to_thread(self.push_adults)
+            await tg.call("answerCallbackQuery", callback_query_id=cb_id, text=f"🔞 {n:,} כותרים בתור")
+            am = getattr(self.hub, "adultmove", None)
+            gone = am is not None and am.on()
+            await tg.send_message(chat, f"🔞 {n:,} כותרים למבוגרים נכנסו לתור של קבוצת המבוגרים, לפני כל השאר.\n"
+                                        "• מה שכבר במחסן, הבוטים מעתיקים משם.\n"
+                                        "• מה שרק בקבוצות, חשבון הסריקה והחשבון האישי מעבירים ישר מהקבוצות.\n"
+                                        + ("• 5 דקות אחרי שכותר שלם בקבוצת המבוגרים, הוא נמחק מהמחסן הראשי ומהקבוצה הפרטית."
+                                           if gone else "• הם נשארים גם במקומות הקודמים. למחוק משם: ‎/feat adult_move_purge on")
+                                        + "\nההתקדמות ב-📣 וב-‎/crew.")
+            return
+        if act == "hunt":                                         # 2.51.0: adult titles from TMDB, looked for now
+            if not self.adult_ok(uid):
+                return await tg.call("answerCallbackQuery", callback_query_id=cb_id, text="רק הבעלים.")
+            hunt = getattr(self.hub, "adulthunt", None)
+            if hunt is None or not hunt.ready():
+                return await tg.call("answerCallbackQuery", callback_query_id=cb_id, show_alert=True,
+                                     text="צריך את המודול למבוגרים ואת קבוצת המבוגרים (‎/adult), ואת המתג adult_hunt.")
+            if hunt.lock.locked():
+                return await tg.call("answerCallbackQuery", callback_query_id=cb_id, text="🔎 כבר מחפש עכשיו.")
+            await tg.call("answerCallbackQuery", callback_query_id=cb_id, text="🔎 מתחיל לחפש")
+            asyncio.get_running_loop().create_task(self._hunt_and_report(chat))
+            return
+        if act == "links":                                        # 2.51.0
+            bl = getattr(self.hub, "botlinks", None)
+            await tg.call("answerCallbackQuery", callback_query_id=cb_id, text="🔗 אוסף")
+            if bl is not None:
+                await bl.send(chat)
+            return
         if act == "join":                                         # 2.50.0
             await tg.call("answerCallbackQuery", callback_query_id=cb_id, text="📥 מתחיל")
             await self._join_and_report(chat, None)
@@ -364,10 +686,14 @@ class StorageCrew:
         if act in ("all", "t"):
             only = {parts[2]} if act == "t" and len(parts) > 2 else None   # 2.50.0: one place (v / o / a / m)
             n = self.rebuild_all(only)
+            sk = getattr(self, "last_skipped", {"done": 0, "adult": 0})
             where = self.PLACES.get(parts[2], parts[2]) if only else "כל המחסן"
             await tg.call("answerCallbackQuery", callback_query_id=cb_id, text=f"🧱 {n:,} פוסטים בתור לסידור")
             await tg.send_message(chat, f"🧱 {where}: {n:,} פוסטים יסודרו מחדש, לפי הסדר ועם הכיתוב המקורי. "
-                                        "ההתקדמות ב-📣. ⏸ בהודעה הנעוצה עוצר את זה.")
+                                        "ההתקדמות ב-📣. ⏸ בהודעה הנעוצה עוצר את זה."
+                                        + (f"\n✅ {sk['done']:,} פוסטים כבר מסודרים, אז אף בוט לא נוגע בהם שוב." if sk["done"] else "")
+                                        + (f"\n🔞 {sk['adult']:,} כותרים למבוגרים לא מסודרים כאן, כי הם עוברים לקבוצת המבוגרים."
+                                           if sk["adult"] else ""))
             if self.missing(only) and self.hub.tguser.configured():   # 2.50.0: the helpers go there first
                 await self._join_and_report(chat, only)
             return

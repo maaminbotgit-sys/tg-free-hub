@@ -1,0 +1,432 @@
+"""2.51.0 adult_hunt: adult titles that TMDB knows about but the catalog has no file for are looked for, and what is found
+goes to the adult group.
+
+1. The titles: adult_titles (the adult module's TMDB discover) that no catalog title with that tmdb_id has a file for.
+2. The names of each one: its Hebrew title, its English title, its title in Israel (TMDB's alternative titles for IL)
+   and its original title (Latin or Hebrew letters only). Asked from TMDB once and kept.
+3. Two searches:
+   - in what was already scanned (tg_messages: file name and caption), every name at once, word by word: once every
+     6 hours over everything, and in between only over what came in since;
+   - in Telegram, by the scan account and the personal account (Telegram's search over all the groups and channels the
+     account is in), one name at a time, slowly: a search every 12 seconds, at most 150 a day per account, and when
+     Telegram asks to wait, that account waits.
+   A file counts only when a whole name appears in it, and when a year appears too it must be the title's year (one year
+   off is allowed). A name of one word must be 6 letters or more and must come with the year.
+4. A file that is found becomes a source of the title (made from TMDB when the catalog has none), the title is marked
+   adult (the adult module), and it goes first in the adult group's queue. From there the accounts forward it into the
+   adult group (fwd_all_places), and adult_move_purge keeps it out of everywhere else.
+"""
+from __future__ import annotations
+
+import asyncio
+import json
+import logging
+import re
+import time
+import unicodedata
+
+from . import features
+from .movies import parse as P
+
+log = logging.getLogger("hub.adulthunt")
+
+KEY = "adult_hunt"
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS adult_hunt(
+  tmdb_id INTEGER PRIMARY KEY, names TEXT NOT NULL DEFAULT '', year INTEGER NOT NULL DEFAULT 0,
+  searched REAL NOT NULL DEFAULT 0, found INTEGER NOT NULL DEFAULT 0
+);
+CREATE TABLE IF NOT EXISTS adult_hits(
+  chat_id INTEGER NOT NULL, msg_id INTEGER NOT NULL, tmdb_id INTEGER NOT NULL, how TEXT NOT NULL DEFAULT '',
+  at REAL NOT NULL DEFAULT 0, PRIMARY KEY(chat_id, msg_id)
+) WITHOUT ROWID;
+"""
+EVERY = 20 * 60
+NAMES_PER_ROUND = 100
+FULL_EVERY = 6 * 3600
+CHUNK = 5000
+GAP = 12.0                       # seconds between two Telegram searches
+PER_DAY = 150                    # Telegram searches a day, per account
+PER_ROUND = 30
+AGAIN_DAYS = 14                  # a title with nothing found is searched again after this
+LIMIT = 40                       # messages read per Telegram search
+YEAR = re.compile(r"\b(19[2-9]\d|20[0-4]\d)\b")
+ACCTS = ("scan", "me")
+
+
+def norm(s: str) -> list[str]:
+    """Words, the same way for a name and for a file: lower case, no niqqud, digits as digits, separators gone."""
+    t = unicodedata.normalize("NFKC", P.digits(s or "")).lower()
+    t = re.sub(r"[\u0591-\u05c7]", "", t)
+    t = re.sub(r"['\"`\u05f3\u05f4\u2019]", "", t)
+    t = t.replace("&", " and ")
+    t = re.sub(r"[^\w]+|_", " ", t)
+    return t.split()
+
+
+def good_script(s: str) -> bool:
+    return bool(re.search(r"[A-Za-z\u0590-\u05ff]", s or "")) and not re.search(r"[^\x00-\u024f\u0590-\u05ff\s\W\d]", s or "")
+
+
+class AdultHunt:
+    def __init__(self, hub):
+        self.hub = hub
+        self.db = hub.db
+        self.db.conn.executescript(SCHEMA)
+        self.sleep = asyncio.sleep
+        self.lock = asyncio.Lock()
+        self.state = ""
+
+    @staticmethod
+    def on() -> bool:
+        return features.on(KEY) and features.on("adult_module")
+
+    def _has(self, table: str) -> bool:
+        return bool(self.db.one("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (table,)))
+
+    def ready(self) -> bool:
+        posts = getattr(self.hub, "vault_posts", None)
+        return self.on() and self._has("adult_titles") and posts is not None and posts.target("a") is not None
+
+    # ------------------------------------------------------------------ 1. which titles
+    def missing(self, limit: int = 0) -> list[dict]:
+        """TMDB adult titles without a file in the catalog, the most popular first."""
+        rows = self.db.q("SELECT a.tmdb_id, a.title, a.orig_title, a.year FROM adult_titles a WHERE a.kind='movie' AND NOT EXISTS "
+                         "(SELECT 1 FROM movies m JOIN movie_sources s ON s.movie_id=m.id WHERE m.tmdb_id=a.tmdb_id AND m.type='movie') "
+                         "ORDER BY a.popularity DESC" + (f" LIMIT {int(limit)}" if limit else ""))
+        return [dict(r) for r in rows]
+
+    # ------------------------------------------------------------------ 2. the names
+    def names_of(self, tid: int) -> list[str]:
+        r = self.db.one("SELECT names FROM adult_hunt WHERE tmdb_id=?", (int(tid),))
+        try:
+            return json.loads(r["names"]) if r and r["names"] else []
+        except (TypeError, ValueError):
+            return []
+
+    @staticmethod
+    def usable(name: str) -> bool:
+        w = norm(name)
+        return bool(w) and (len(w) > 1 or len(w[0]) >= 6) and sum(len(x) for x in w) >= 4
+
+    async def fetch_names(self, row: dict, tmdb) -> list[str]:
+        """Hebrew, English, the title in Israel, the original. -> the usable ones, each once (by its words)."""
+        tid = int(row["tmdb_id"])
+        cands = [row.get("title") or ""]
+        if tmdb is not None:
+            for path, kw in ((f"/movie/{tid}", {"language": "en-US"}), (f"/movie/{tid}/alternative_titles", {"country": "IL"}),
+                             (f"/movie/{tid}/translations", {})):
+                try:
+                    data = await tmdb.get(path, **kw)
+                except Exception as e:  # noqa: BLE001 - the names we have
+                    log.info("hunt names %s %s: %s", tid, path, e)
+                    continue
+                if "alternative_titles" in path:
+                    cands += [t.get("title") or "" for t in data.get("titles") or [] if (t.get("iso_3166_1") or "IL") == "IL"]
+                elif "translations" in path:
+                    cands += [(t.get("data") or {}).get("title") or "" for t in data.get("translations") or []
+                              if t.get("iso_639_1") in ("he", "en")]
+                else:
+                    cands.append(data.get("title") or "")
+        cands.append(row.get("orig_title") or "")
+        out, seen = [], set()
+        for c in cands:
+            c = (c or "").strip()
+            key = " ".join(norm(c))
+            if c and key not in seen and good_script(c) and self.usable(c):
+                seen.add(key)
+                out.append(c)
+        self.db.x("INSERT INTO adult_hunt(tmdb_id, names, year) VALUES(?,?,?) ON CONFLICT(tmdb_id) DO UPDATE SET names=excluded.names, "
+                  "year=excluded.year", (tid, json.dumps(out, ensure_ascii=False), int(row.get("year") or 0)), mark_dirty=False)
+        return out
+
+    async def name_round(self, limit: int = NAMES_PER_ROUND) -> int:
+        tmdb = None
+        try:
+            tmdb = self.hub.movies.tmdb()
+        except Exception:  # noqa: BLE001
+            tmdb = None
+        have = {int(r["tmdb_id"]) for r in self.db.q("SELECT tmdb_id FROM adult_hunt WHERE names!=''")}
+        todo = [r for r in self.missing() if int(r["tmdb_id"]) not in have][:limit]
+        for r in todo:
+            await self.fetch_names(r, tmdb)
+        if todo:
+            self.db.meta_set("ahunt:full_at", "0")                   # new names: everything scanned is read again
+        return len(todo)
+
+    # ------------------------------------------------------------------ matching
+    def index(self) -> dict[str, list[tuple[int, tuple[str, ...], int]]]:
+        """first word -> [(tmdb_id, the name's words, year)] for every missing title."""
+        miss = {int(r["tmdb_id"]): int(r["year"] or 0) for r in self.missing()}
+        idx: dict[str, list] = {}
+        for r in self.db.q("SELECT tmdb_id, names, year FROM adult_hunt WHERE names!=''"):
+            tid = int(r["tmdb_id"])
+            if tid not in miss:
+                continue
+            try:
+                names = json.loads(r["names"])
+            except (TypeError, ValueError):
+                continue
+            for n in names:
+                w = tuple(norm(n))
+                if w:
+                    idx.setdefault(w[0], []).append((tid, w, int(r["year"] or miss[tid] or 0)))
+        return idx
+
+    @staticmethod
+    def match(idx: dict, text: str) -> int:
+        """-> the tmdb_id whose whole name is in the text (the year rule too), or 0."""
+        words = norm(text)
+        if not words:
+            return 0
+        years = {int(y) for y in YEAR.findall(P.digits(text or ""))}
+        for i, w in enumerate(words):
+            for tid, name, year in idx.get(w, ()):
+                if tuple(words[i:i + len(name)]) != name:
+                    continue
+                if years and year and not any(abs(y - year) <= 1 for y in years):
+                    continue
+                if len(name) == 1 and not (year and any(abs(y - year) <= 1 for y in years)):
+                    continue
+                return tid
+        return 0
+
+    # ------------------------------------------------------------------ 3a. what was already scanned
+    def scan_local(self, full: bool = False) -> list[tuple[int, dict]]:
+        """-> [(tmdb_id, message row)] for files in tg_messages that match a missing title's name."""
+        idx = self.index()
+        if not idx or not self._has("tg_messages"):
+            return []
+        cols = {r[1] for r in self.db.conn.execute("PRAGMA table_info(tg_messages)")}
+        extra = [c for c in ("file_name", "mime", "size", "duration", "doc_id") if c in cols]
+        sel = "rowid AS rid, chat_id, msg_id, text, kind, ts" + "".join(f", {c}" for c in extra)
+        last = 0 if full else int(self.db.meta_get("ahunt:rowid", "0") or 0)
+        out = []
+        top = last
+        while True:
+            rows = self.db.q_side(f"SELECT {sel} FROM tg_messages WHERE rowid>? AND kind IN ('video','file','other') "
+                                  "ORDER BY rowid LIMIT ?", (top, CHUNK))
+            if not rows:
+                break
+            for r in rows:
+                top = max(top, int(r["rid"]))
+                r = dict(r)
+                fname = r.get("file_name") or ""
+                if not P.is_video(r["kind"], r.get("mime") or "", fname):
+                    continue
+                tid = self.match(idx, f"{fname}\n{(r['text'] or '')[:300]}")
+                if tid:
+                    out.append((tid, r))
+            if len(rows) < CHUNK:
+                break
+        self.db.meta_set("ahunt:rowid", str(top))
+        return out
+
+    # ------------------------------------------------------------------ 3b. Telegram's search
+    def left_today(self, acct: str) -> int:
+        return max(0, PER_DAY - int(self.db.meta_get(f"ahunt:q:{acct}:{features.today()}", "0") or 0))
+
+    def _count(self, acct: str) -> None:
+        k = f"ahunt:q:{acct}:{features.today()}"
+        self.db.meta_set(k, str(int(self.db.meta_get(k, "0") or 0) + 1))
+
+    def accounts(self) -> list[tuple[str, object]]:
+        out = []
+        g2 = getattr(self.hub, "g2", None)
+        su = getattr(g2, "scan_user", None) if g2 is not None else None
+        if su is not None and features.on("scan_account") and su.configured():
+            out.append(("scan", su))
+        tgu = getattr(self.hub, "tguser", None)
+        if tgu is not None and tgu.configured():
+            out.append(("me", tgu))
+        return [(a, u) for a, u in out if float(self.db.meta_get(f"ahunt:wait:{a}", "0") or 0) < time.time()]
+
+    async def search(self, user, q: str) -> list:
+        """Telegram's search over every chat the account is in (messages.searchGlobal)."""
+        c = await user.client()
+        return [m async for m in c.iter_messages(None, search=q, limit=LIMIT)]
+
+    @staticmethod
+    def _row_of(m) -> dict | None:
+        """A Telethon message -> the fields of a group file, or None when it is not a video in a group / channel."""
+        chat = int(getattr(m, "chat_id", 0) or 0)
+        f = getattr(m, "file", None)
+        if chat >= 0 or f is None:
+            return None
+        fname = getattr(f, "name", None) or ""
+        mime = getattr(f, "mime_type", None) or ""
+        kind = "video" if getattr(m, "video", None) is not None else "file"
+        if not P.is_video(kind, mime, fname):
+            return None
+        d = getattr(m, "date", None)
+        doc = getattr(m, "document", None)
+        return {"chat_id": chat, "msg_id": int(m.id), "text": getattr(m, "message", "") or "", "kind": kind,
+                "ts": d.timestamp() if d is not None else time.time(), "file_name": fname, "mime": mime,
+                "size": int(getattr(f, "size", 0) or 0), "duration": int(getattr(f, "duration", 0) or 0),
+                "doc_id": int(getattr(doc, "id", 0) or 0) if doc is not None else 0}
+
+    async def search_round(self, limit: int = PER_ROUND, say=None) -> dict:
+        out = {"queries": 0, "titles": 0, "files": 0}
+        idx = self.index()
+        accts = self.accounts()
+        if not idx or not accts:
+            return out
+        again = time.time() - AGAIN_DAYS * 86400
+        rows = self.db.q("SELECT tmdb_id, names FROM adult_hunt WHERE names!='' AND searched<? ORDER BY searched", (again,))
+        miss = {int(r["tmdb_id"]) for r in self.missing()}
+        rows = [r for r in rows if int(r["tmdb_id"]) in miss]
+        for r in rows:
+            if out["queries"] >= limit:
+                break
+            tid = int(r["tmdb_id"])
+            names = json.loads(r["names"] or "[]")[:3]
+            got = 0
+            for q in names:
+                accts = [(a, u) for a, u in self.accounts() if self.left_today(a) > 0]
+                if not accts or out["queries"] >= limit:
+                    break
+                acct, user = accts[out["queries"] % len(accts)]
+                self._count(acct)
+                out["queries"] += 1
+                try:
+                    msgs = await self.search(user, q)
+                except asyncio.CancelledError:
+                    raise
+                except Exception as e:  # noqa: BLE001
+                    from .tguser.governor import flood_of
+                    secs = flood_of(e)
+                    if secs is not None:
+                        self.db.meta_set(f"ahunt:wait:{acct}", str(time.time() + secs + 5))
+                    log.info("hunt search %s: %s", acct, e)
+                    msgs = []
+                hits = []
+                for m in msgs:
+                    row = self._row_of(m)
+                    if row and self.match(idx, f"{row['file_name']}\n{row['text'][:300]}") == tid:
+                        hits.append(row)
+                got += self.attach(tid, hits, f"tg:{acct}")
+                if say is not None:
+                    await say(out)
+                await self.sleep(GAP)
+            self.db.x("UPDATE adult_hunt SET searched=?, found=found+? WHERE tmdb_id=?", (time.time(), got, tid), mark_dirty=False)
+            out["titles"] += 1
+            out["files"] += got
+        return out
+
+    # ------------------------------------------------------------------ 4. a found file becomes a source
+    def _movie_for(self, tid: int) -> int:
+        m = self.db.one("SELECT id FROM movies WHERE tmdb_id=? AND type='movie' ORDER BY id LIMIT 1", (tid,))
+        if m:
+            return int(m["id"])
+        a = self.db.one("SELECT * FROM adult_titles WHERE tmdb_id=? AND kind='movie'", (tid,))
+        if a is None:
+            return 0
+        a = dict(a)
+        names = self.names_of(tid)
+        he = a.get("title") or ""
+        en = next((n for n in names if re.search(r"[A-Za-z]", n) and not re.search(r"[\u0590-\u05ff]", n)), "") or a.get("orig_title") or he
+        year = int(a.get("year") or 0)
+        keys = []
+        for t in (en, he):
+            n = P.norm(t)
+            if n:
+                keys += ([f"movie:{n}:{year}"] if year else []) + [f"movie:{n}"]
+        keys = list(dict.fromkeys(keys)) or [f"movie:tmdb{tid}"]
+        for k in keys:
+            row = self.db.one("SELECT movie_id FROM movie_keys WHERE key=?", (k,))
+            if row:
+                mid = int(row["movie_id"])
+                self.db.x("UPDATE movies SET tmdb_id=? WHERE id=? AND (tmdb_id IS NULL OR tmdb_id=0)", (tid, mid))
+                return mid
+        self.db.x("INSERT OR IGNORE INTO movies(key,type,title,title_en,orig_title,year,poster,overview,added,enriched,tmdb_id) "
+                  "VALUES(?,?,?,?,?,?,?,?,?,?,?)",
+                  (keys[0], "movie", he or en, en, a.get("orig_title") or en, year, a.get("poster") or "", a.get("overview") or "",
+                   time.time(), 1, tid))
+        mid = int(self.db.one("SELECT id FROM movies WHERE key=?", (keys[0],))["id"])
+        for k in keys:
+            self.db.x("INSERT OR IGNORE INTO movie_keys(key, movie_id) VALUES(?,?)", (k, mid))
+        return mid
+
+    def attach(self, tid: int, rows: list[dict], how: str) -> int:
+        """The found files become sources of the title; it is marked adult and queued for the adult group. -> new files."""
+        new = []
+        for r in rows:
+            ref = f"g:{r['chat_id']}:{r['msg_id']}"
+            if self.db.one("SELECT 1 FROM movie_sources WHERE ref=?", (ref,)):
+                continue                                         # the catalog already put it somewhere
+            new.append(r)
+        if not new:
+            return 0
+        mid = self._movie_for(tid)
+        if not mid:
+            return 0
+        from .movies.admin_tools import flags_of
+        for r in new:
+            fname, cap = r.get("file_name") or "", r.get("text") or ""
+            p = P.parse(fname, cap) or {}
+            self.db.x("INSERT OR IGNORE INTO movie_sources(movie_id,ref,src,chat_id,msg_id,file_row,name,size,duration,quality,season,"
+                      "episode,part,ts,flags) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                      (mid, f"g:{r['chat_id']}:{r['msg_id']}", "grp", r["chat_id"], r["msg_id"], 0, (fname or cap[:80] or "video")[:300],
+                       int(r.get("size") or 0), int(r.get("duration") or 0), p.get("quality") or P.quality(fname, cap),
+                       int(p.get("season") or 0), int(p.get("episode") or 0), int(p.get("part") or 0), float(r.get("ts") or time.time()),
+                       flags_of(fname, cap)))
+            self.db.x("INSERT OR IGNORE INTO adult_hits(chat_id,msg_id,tmdb_id,how,at) VALUES(?,?,?,?,?)",
+                      (r["chat_id"], r["msg_id"], tid, how, time.time()), mark_dirty=False)
+            if how.startswith("tg:") and self._has("src_keep") and cap:   # a chat that was never scanned: its caption is kept
+                self.db.x("INSERT OR IGNORE INTO src_keep(chat_id,msg_id,cap,doc) VALUES(?,?,?,?)",
+                          (r["chat_id"], r["msg_id"], cap[:1024], int(r.get("doc_id") or 0)), mark_dirty=False)
+        self.db.x("UPDATE movies SET n_sources=(SELECT COUNT(*) FROM movie_sources WHERE movie_id=?) WHERE id=?", (mid, mid))
+        ad = getattr(self.hub, "adult", None)
+        if ad is not None:
+            ad.classify(mid)
+        self.db.x("INSERT INTO vp_queue(tkey,movie_id,prio,added) VALUES('a',?,1,?) ON CONFLICT(tkey,movie_id) DO UPDATE "
+                  "SET prio=CASE WHEN prio>=0 THEN MAX(prio, 1) ELSE prio END", (mid, time.time()), mark_dirty=False)
+        self.db.meta_set("ahunt:files", str(int(self.db.meta_get("ahunt:files", "0") or 0) + len(new)))
+        return len(new)
+
+    # ------------------------------------------------------------------ the round, the loop, the numbers
+    async def round(self, say=None, force_full: bool = False) -> dict:
+        out = {"names": 0, "local": 0, "queries": 0, "files": 0}
+        if not self.ready() or self.lock.locked():
+            return out
+        async with self.lock:
+            out["names"] = await self.name_round()
+            full_at = float(self.db.meta_get("ahunt:full_at", "0") or 0)
+            full = force_full or time.time() - full_at >= FULL_EVERY
+            hits = await asyncio.to_thread(self.scan_local, full)
+            if full:
+                self.db.meta_set("ahunt:full_at", str(time.time()))
+            by: dict[int, list] = {}
+            for tid, r in hits:
+                by.setdefault(tid, []).append(r)
+            for tid, rows in by.items():
+                out["local"] += self.attach(tid, rows, "local")
+            s = await self.search_round(say=say)
+            out["queries"], out["files"] = s["queries"], out["local"] + s["files"]
+        return out
+
+    async def loop(self) -> None:
+        await self.sleep(240)
+        while True:
+            try:
+                await self.round()
+            except asyncio.CancelledError:
+                raise
+            except Exception as e:  # noqa: BLE001
+                log.warning("adult hunt: %s", e)
+            await self.sleep(EVERY)
+
+    def counts(self) -> dict:
+        total = int(self.db.one("SELECT COUNT(*) c FROM adult_titles WHERE kind='movie'")["c"] or 0) if self._has("adult_titles") else 0
+        miss = len(self.missing()) if self._has("adult_titles") else 0
+        searched = int(self.db.one("SELECT COUNT(*) c FROM adult_hunt WHERE searched>0")["c"] or 0)
+        return {"tmdb": total, "missing": miss, "searched": searched,
+                "files": int(self.db.meta_get("ahunt:files", "0") or 0),
+                "queries": sum(PER_DAY - self.left_today(a) for a in ACCTS)}
+
+    def line(self) -> str:
+        if not self.ready():
+            return ""
+        c = self.counts()
+        return (f"🔎 חיפוש מבוגרים מ-TMDB: {c['tmdb']:,} כותרים, ל-{c['missing']:,} אין עדיין קובץ · נבדקו בטלגרם {c['searched']:,} · "
+                f"נמצאו {c['files']:,} קבצים · חיפושים היום {c['queries']}/{PER_DAY * 2}")

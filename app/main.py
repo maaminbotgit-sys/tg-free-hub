@@ -226,6 +226,8 @@ def create_app(settings: Settings | None = None, client: httpx.AsyncClient | Non
             bg.append(asyncio.create_task(later(hub.scansetup.watch_loop())))  # 2.46.0: approvals seen within 2 minutes
             bg.append(asyncio.create_task(later(hub.origrecap.loop())))        # 2.49.0: original captions, also the old ones
             bg.append(asyncio.create_task(later(hub.anon.loop())))             # 2.50.0: anonymous stays on (new helpers too)
+            bg.append(asyncio.create_task(later(hub.crew.loop())))             # 2.51.0: a make-all-bots run goes on after a restart
+            bg.append(asyncio.create_task(later(hub.adulthunt.loop())))        # 2.51.0: adult titles from TMDB, looked for
             bg.append(asyncio.create_task(hub.perf.loop()))          # wave 8 B: guards, file checks, cache prune
             bg.append(asyncio.create_task(hub.more.loop()))          # wave 7 C: scheduled broadcasts
             bg.append(asyncio.create_task(hub.aix.loop()))           # wave 8 A: weekly digests, night mood tags

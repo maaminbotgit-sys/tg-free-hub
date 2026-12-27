@@ -45,6 +45,9 @@ COLL_OLD = 900                    # ...and never older than this
 INLINE = 200                      # a title with more files than this is worked out in a thread
 
 SCHEMA = """
+CREATE TABLE IF NOT EXISTS vp_done(                -- 2.51.0: posts built the current way (order + original captions)
+  tkey TEXT NOT NULL, movie_id INTEGER NOT NULL, at REAL NOT NULL DEFAULT 0, PRIMARY KEY(tkey, movie_id)
+) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS vp_posts(
   tkey TEXT NOT NULL,
   movie_id INTEGER NOT NULL,                 -- a TMDB collection: -collection id
@@ -203,6 +206,15 @@ class TitlePosts(StreamMixin, LayoutMixin):
 
     def target(self, tkey: str) -> dict | None:
         return next((t for t in self.targets() if t["key"] == tkey), None)
+
+    def mark_done(self, tkey: str, pid: int) -> None:
+        """2.51.0: this post is built the current way (in order, original captions): a full rebuild skips it."""
+        if features.on("orig_captions"):
+            self.db.x("INSERT OR REPLACE INTO vp_done(tkey, movie_id, at) VALUES(?,?,?)", (tkey, int(pid), time.time()),
+                      mark_dirty=False)
+
+    def is_done(self, tkey: str, pid: int) -> bool:
+        return bool(self.db.one("SELECT 1 FROM vp_done WHERE tkey=? AND movie_id=?", (tkey, int(pid))))
 
     def wants(self, t: dict, mid: int) -> bool:
         """Which titles go where. 20.6: restricted titles only to the owner's group; 20.8: never a minor."""
@@ -908,6 +920,7 @@ class TitlePosts(StreamMixin, LayoutMixin):
             sig = (self.db.one("SELECT sig FROM vp_seps WHERE tkey=? AND movie_id=? AND label=?", (tkey, pid, label)) or {"sig": "photo"})["sig"]
             self.db.x("INSERT OR REPLACE INTO vp_posts(tkey,movie_id,chat_id,thread,post_id,toc_id,updated,sig,layout) "
                       "VALUES(?,?,?,?,?,0,?,?,?)", (tkey, pid, chat, thread, mid, time.time(), sig, LAYOUT_FLAT), mark_dirty=False)
+            self.mark_done(tkey, pid)
             return self.db.one("SELECT * FROM vp_posts WHERE tkey=? AND movie_id=?", (tkey, pid))
         cap, _rest = self.flat_caption(t, pid, mem, coll, "")
         kb = self.keyboard(tkey, pid)
@@ -940,6 +953,7 @@ class TitlePosts(StreamMixin, LayoutMixin):
         self.db.x("INSERT OR REPLACE INTO vp_posts(tkey,movie_id,chat_id,thread,post_id,toc_id,updated,sig,layout) "
                   "VALUES(?,?,?,?,?,0,?,?,?)", (tkey, pid, chat, thread, post_id, time.time(),
                                                 "photo" if m.get("photo") is not None else "text", LAYOUT_FLAT), mark_dirty=False)
+        self.mark_done(tkey, pid)
         return self.db.one("SELECT * FROM vp_posts WHERE tkey=? AND movie_id=?", (tkey, pid))
 
     async def _separator(self, t: dict, pid: int, label: str, post, thread: int, stickers) -> int:

@@ -69,7 +69,8 @@ class OrigRecap:
         tkey = t["key"]
         mark = self._mark(tkey)
         pids = [int(r["post"]) for r in self.db.q(
-            "SELECT DISTINCT post FROM vp_files WHERE tkey=? AND post>? ORDER BY post LIMIT ?", (tkey, mark, int(n_posts)))]
+            "SELECT DISTINCT post FROM vp_files WHERE tkey=? AND post>? AND post NOT IN (SELECT movie_id FROM vp_done WHERE tkey=?) "
+            "ORDER BY post LIMIT ?", (tkey, mark, tkey, int(n_posts)))]       # 2.51.0: a rebuilt post has its captions already
         if not pids:
             self.db.meta_set(f"origcap:done:{tkey}", "1")
             return {"posts": 0, "fixed": 0, "end": True}

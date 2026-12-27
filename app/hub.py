@@ -130,6 +130,10 @@ class Hub:
         self.scansetup = ScanSetup(self)                 # 2.45.0: the scan account gets into the storage and the sources
         from .group_links import GroupLinks
         self.grouplinks = GroupLinks(self)               # 2.47.0: /grouplinks
+        from .bot_links import BotLinks
+        self.botlinks = BotLinks(self)                   # 2.51.0: /botlinks, the groups the bot itself is in
+        from .adult_hunt import AdultHunt
+        self.adulthunt = AdultHunt(self)                 # 2.51.0: adult titles from TMDB looked for by name
         from .orig_recap import OrigRecap
         self.origrecap = OrigRecap(self)                 # 2.49.0: the files already in the storage get their own captions
         from .storage_anon import StorageAnon

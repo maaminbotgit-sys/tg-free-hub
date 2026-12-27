@@ -135,7 +135,8 @@ class Relayout:
 
     def _next_old(self, tkey: str, limit: int) -> list[int]:
         skip = [pid for (k, pid), c in self._failed.items() if k == tkey and c >= 3]
-        q = "SELECT movie_id FROM vp_posts WHERE tkey=? AND layout<2"
+        q = ("SELECT movie_id FROM vp_posts WHERE tkey=? AND layout<2 AND NOT (layout=1 AND EXISTS "   # 2.51.0: built already
+             "(SELECT 1 FROM vp_done d WHERE d.tkey=vp_posts.tkey AND d.movie_id=vp_posts.movie_id))")
         if skip:
             q += f" AND movie_id NOT IN ({','.join('?' * len(skip))})"
         return [int(r["movie_id"]) for r in self.db.q(q + " ORDER BY post_id LIMIT ?", (tkey, *skip, int(limit)))]
@@ -149,6 +150,8 @@ class Relayout:
             return False
         try:
             await posts.reorder(t["key"], pid)
+            if hasattr(posts, "mark_done"):
+                posts.mark_done(t["key"], pid)                      # 2.51.0: nobody rebuilds it again
             return True
         except Exception as e:  # noqa: BLE001 - tried again later (3 times at most in this run)
             k = (t["key"], pid)
