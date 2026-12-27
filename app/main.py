@@ -945,7 +945,8 @@ def create_app(settings: Settings | None = None, client: httpx.AsyncClient | Non
 
     @app.get("/api/admin/dashboard")
     async def dashboard(request: Request, user: dict = Depends(admin_user)):
-        return insights.dashboard(hub_of(request))
+        # 2.51.3: in a thread - while a catalog build holds the database, it waited there and stopped the whole bot
+        return await asyncio.to_thread(insights.dashboard, hub_of(request))
 
     @app.get("/api/admin/routing")
     async def routing_get(request: Request, user: dict = Depends(admin_user)):

@@ -518,6 +518,7 @@ function prevNext(list, cur, go, what) {
 }
 window.prevNext = prevNext;
 function adminShell(content) {
+  if (state.tab !== "admin") return;                                      // 2.51.3: the user went to another tab meanwhile
   const bar = h("div", { class: "seg", role: "tablist" }, ADMIN_TABS.map(([id, label]) =>
     h("button", { class: "seg-b", role: "tab", "aria-selected": String(state.adminTab === id), onclick: () => { state.adminTab = id; loadAdmin(); } }, label)));
   const nav = prevNext(ADMIN_TABS, state.adminTab, (id) => { state.adminTab = id; loadAdmin(); }, "מעבר בין מסכי הניהול");
@@ -532,21 +533,26 @@ function adminShell(content) {
 window.onHubShare = (text, link) => { if (!link) return toast("לא נמצא קישור במה ששותף"); window.HUB_SHARED = link; setTab("make"); toast("הקישור מוכן. בחרו הורדה"); };
 async function loadAdmin() {
   state.adminTab = state.adminTab || "overview";
-  if (window.ApkX && !(await ApkX.unlockAdmin())) {                       // apk_biometric: fingerprint / face first
+  const seq = state.adminSeq = (state.adminSeq || 0) + 1;                  // 2.51.3: a late answer never paints over another screen
+  if (state.tab === "admin") $("#view").replaceChildren(h("div", { class: "empty", role: "status" }, h("p", {}, "טוען את הניהול…")));
+  const unlock = window.ApkX ? Promise.race([ApkX.unlockAdmin(), new Promise((r) => setTimeout(() => r(false), 20000))]) : Promise.resolve(true);
+  if (!(await unlock)) {                                                    // apk_biometric: fingerprint / face first (20s at most)
+    if (state.tab !== "admin" || seq !== state.adminSeq) return;
     return adminShell(h("div", { class: "empty" }, h("p", {}, "🔒 הפאנל נעול"), h("button", { class: "btn", onclick: loadAdmin }, "פתיחה בטביעת אצבע")));
   }
+  const show = (c) => (seq === state.adminSeq ? adminShell(c) : undefined);   // only the newest answer
   try {
-    if (state.adminTab === "overview") return adminShell(h("div", {}, window.adminHomeCards ? window.adminHomeCards() : null, await viewOverview(),
+    if (state.adminTab === "overview") return show(h("div", {}, window.adminHomeCards ? window.adminHomeCards() : null, await viewOverview(),
       window.QuickNew ? QuickNew.card({ api, toast, compact: true }) : null));   // wave 7 C: admin_home_cards
-    if (state.adminTab === "models") return adminShell(await viewModels());
-    if (state.adminTab === "convs") return adminShell(await viewConvs());
-    if (state.adminTab === "movies") return adminShell(await viewMoviesAdmin());
-    if (state.adminTab === "features") return adminShell(h("div", {}, window.QuickNew ? QuickNew.card({ api, toast }) : null, await viewFeatures()));   // 2.30.0: ✨ החדשים
-    if (state.adminTab === "community") return adminShell(await viewCommunity());
-    if (state.adminTab === "tools") return adminShell(await window.viewTools());
-    return adminShell(await viewGroups());
+    if (state.adminTab === "models") return show(await viewModels());
+    if (state.adminTab === "convs") return show(await viewConvs());
+    if (state.adminTab === "movies") return show(await viewMoviesAdmin());
+    if (state.adminTab === "features") return show(h("div", {}, window.QuickNew ? QuickNew.card({ api, toast }) : null, await viewFeatures()));   // 2.30.0: ✨ החדשים
+    if (state.adminTab === "community") return show(await viewCommunity());
+    if (state.adminTab === "tools") return show(await window.viewTools());
+    return show(await viewGroups());
   } catch (e) {
-    adminShell(h("div", { class: "empty", role: "alert" }, h("p", {}, e.message || "משהו השתבש"),
+    show(h("div", { class: "empty", role: "alert" }, h("p", {}, e.message || "משהו השתבש"),
       h("button", { class: "btn", onclick: () => loadAdmin() }, "נסה שוב")));
   }
 }
